@@ -170,13 +170,13 @@ def pb_norm(s: Any) -> str:
 
 MULT = {"trillion": 1e12, "trn": 1e12, "t": 1e12, "billion": 1e9, "bn": 1e9, "b": 1e9, "g": 1e9}
 MULT |= {"million": 1e6, "mln": 1e6, "m": 1e6, "k": 1e3}
-_NUM = re.compile(r"([-+]?[0-9]*\.?[0-9]+)(trillion|trn|t|billion|bn|b|g|million|mln|m|k)?\Z", _I)
+_NUM = re.compile(r"([-+]?[0-9]*\.?[0-9]+(?:e[-+]?[0-9]+)?)(trillion|trn|t|billion|bn|b|g|million|mln|m|k)?\Z", _I)
 _PAREN_ALL = re.compile(f"\\({_DOT}*\\)\\Z")
 _COMMA_DEC = re.compile(",(?! )")
 
 
 def num_cands(raw: Any) -> list[float]:
-    """Numeric readings of a cell: thousands separators, decimal comma, accounting negatives, k/m/bn suffixes."""
+    """Numeric readings: grouping, decimal comma, exponents, accounting negatives and k/m/bn suffixes."""
     s = pb_norm(raw)
     if s[:1] in ("~", "≈"):
         s = s[1:]
@@ -199,7 +199,8 @@ def num_cands(raw: Any) -> list[float]:
         if m:
             suf = (m.group(2) or "").lower()
             x = float(m.group(1)) * (MULT[suf] if suf and (suf != "g" or cur) else 1)  # "26 g" is grams, "$5g" is 5e9
-            out.append(-x if neg else x)
+            if math.isfinite(x):
+                out.append(-x if neg else x)
     return out
 
 
@@ -413,11 +414,20 @@ def ctx_bind(label: str, line: str) -> bool:
 # Cell readings
 # ---------------------------------------------------------------------------
 
-_RANGE = re.compile(rf"{_S}*[~≈]?\(?{_S}*(-?[0-9.,]+){_S}*%?{_S}*(?:–|-|to){_S}*(-?[0-9.,]+){_S}*\)?{_S}*(%?){_S}*\Z")
+_RANGE_NUM = r"-?[0-9.,]+(?:[eE][-+−]?[0-9]+)?"
+_RANGE = re.compile(
+    rf"{_S}*[~≈]?\(?{_S}*({_RANGE_NUM}){_S}*%?{_S}*(?:–|-|to){_S}*({_RANGE_NUM}){_S}*\)?{_S}*(%?){_S}*\Z"
+)
 _SUFFIX = re.compile(rf"{_S}*(trillion|billion|million|thousand|trn|bn|mn|mln|k|m|b|t)\.?\Z", _I)
 _TAG = re.compile("<[^>]+>")
-_NUM_TOKEN = re.compile(rf"[-+−]?\$?[0-9](?:[0-9,]*[0-9])?(?:\.[0-9]+)?{_S}*%?")
-_RULE_NUM = re.compile(rf"[-+−]?\$?[0-9][0-9,]*(?:\.[0-9]+)?{_S}*%?")
+_NUM_TOKEN = re.compile(
+    # Complete exponents must not be borrowed from identifiers. The other arm
+    # preserves ordinary embedded readings ("10kg", "Q1") without splitting an exponent.
+    rf"(?<![A-Za-z0-9_.+−-])[-+−]?\$?(?:[0-9][0-9,]*(?:\.[0-9]+)?|\.[0-9]+)"
+    rf"[eE][-+−]?[0-9]+{_S}*%?(?![A-Za-z0-9_.])"
+    rf"|(?<![0-9.eE+−-])[-+−]?\$?[0-9](?:[0-9,]*[0-9])?(?:\.[0-9]+)?{_S}*%?(?![0-9.eE])"
+)
+_RULE_NUM = _NUM_TOKEN
 
 
 @dataclass
