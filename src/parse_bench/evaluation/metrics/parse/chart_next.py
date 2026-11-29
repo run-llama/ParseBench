@@ -420,14 +420,23 @@ _RANGE = re.compile(
 )
 _SUFFIX = re.compile(rf"{_S}*(trillion|billion|million|thousand|trn|bn|mn|mln|k|m|b|t)\.?\Z", _I)
 _TAG = re.compile("<[^>]+>")
-_NUM_TOKEN = re.compile(
-    # Complete exponents must not be borrowed from identifiers. The other arm
-    # preserves ordinary embedded readings ("10kg", "Q1") without splitting an exponent.
-    rf"(?<![A-Za-z0-9_.+−-])[-+−]?\$?(?:[0-9][0-9,]*(?:\.[0-9]+)?|\.[0-9]+)"
-    rf"[eE][-+−]?[0-9]+{_S}*%?(?![A-Za-z0-9_.])"
-    rf"|(?<![0-9.eE+−-])[-+−]?\$?[0-9](?:[0-9,]*[0-9])?(?:\.[0-9]+)?{_S}*%?(?![0-9.eE])"
-)
-_RULE_NUM = _NUM_TOKEN
+_SCI_NUMBER = rf"[-+−]?\$?(?:[0-9][0-9,]*(?:\.[0-9]+)?|\.[0-9]+)[eE][-+−]?[0-9]+{_S}*%?"
+_NUM_TOKEN = re.compile(rf"{_SCI_NUMBER}|[-+−]?\$?[0-9](?:[0-9,]*[0-9])?(?:\.[0-9]+)?{_S}*%?")
+_RULE_NUM = re.compile(rf"{_SCI_NUMBER}|[-+−]?\$?[0-9][0-9,]*(?:\.[0-9]+)?{_S}*%?")
+_NUMERIC_ATOM = re.compile(r"[A-Za-z0-9_.,$+−-]+")
+_SCI_HINT = re.compile(r"[0-9.,][eE](?![A-Za-z_])")
+
+
+def _fallback_numeric_text(s: str) -> str:
+    """Hide malformed/identifier exponent tokens without changing ordinary fallback text ("10EUR", "June10")."""
+
+    def keep(m: re.Match[str]) -> str:
+        token = m.group(0)
+        if _SCI_HINT.search(token) and not num_cands(token) and not _RANGE.match(token):
+            return " "
+        return token
+
+    return _NUMERIC_ATOM.sub(keep, s)
 
 
 @dataclass
@@ -445,10 +454,12 @@ def interps(raw: str) -> Reading:
     if rng:
         a, b = num_cands(rng.group(1)), num_cands(rng.group(2))
         if a and b:
-            return Reading([(a[0] + b[0]) / 2], range=True, pct=bool(rng.group(3)))
+            total = a[0] + b[0]
+            midpoint = total / 2 if math.isfinite(total) else a[0] / 2 + b[0] / 2
+            return Reading([midpoint], range=True, pct=bool(rng.group(3)))
     out = dict.fromkeys(num_cands(s))
     out |= dict.fromkeys(num_cands(_SUFFIX.sub("", s, count=1)))
-    toks = _NUM_TOKEN.findall(_TAG.sub(" ", s))
+    toks = _NUM_TOKEN.findall(_fallback_numeric_text(_TAG.sub(" ", s)))
     compound = False
     if not out and len(toks) == 1:
         out |= dict.fromkeys(num_cands(toks[0]))
@@ -478,7 +489,7 @@ def rule_number(value: str) -> float | None:
     c = num_cands(value)
     if c:
         return c[0]
-    m = _RULE_NUM.search(value)
+    m = _RULE_NUM.search(_fallback_numeric_text(value))
     c = num_cands(m.group(0) if m else "")
     return c[0] if c else None
 
