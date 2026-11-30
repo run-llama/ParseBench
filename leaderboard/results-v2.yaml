@@ -248,6 +248,11 @@ rows:
   status: verified
   pipeline: kdl_frontier_nano_v2
   results_revision: 51019a731db013cae959b71d64413964ddf7aae9
+- provider: rakedoc-nano-2
+  status: verified
+  pipeline: rakedoc_nano_2
+  results_revision: refs/pr/23
+  run_dates: '2026-11-30'
 - provider: MiniCPM-OCR-1.0
   status: verified
   pipeline: minicpm_ocr_sdk
