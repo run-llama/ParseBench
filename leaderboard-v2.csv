@@ -15,7 +15,7 @@ Datalab (Balanced),Document Parsers,83.83,90.23,92.56,89.62,67.50,82.48,80.59,0.
 GPT-6.2 sol (medium),Vision Models,82.14,90.64,90.54,94.91,78.87,53.92,83.94,2.468,yes
 Gemini 4 neon (low),Vision Models,81.69,91.38,88.44,95.23,41.45,90.31,83.30,6.204,yes
 KDL-Frontier-Parser-nano-v2,Open Weight,80.10,80.23,84.58,80.54,73.34,88.28,73.61,,yes
-rakedoc-nano-2,Open Weight,80.64,80.45,83.86,80.37,74.44,88.36,76.36,,yes
+rakedoc-nano-2,Open Weight,80.31,80.30,83.85,80.34,74.44,88.36,74.56,,yes
 Datalab (Fast),Document Parsers,81.06,87.09,92.06,84.15,61.36,81.46,80.27,0.400,yes
 GPT-6.2 sol (low),Vision Models,79.15,90.75,90.24,93.86,63.52,52.91,83.62,2.289,yes
 Infinity-Parser2 Pro,Open Weight,78.48,85.50,78.69,86.27,55.56,87.04,77.79,,yes
