@@ -313,3 +313,8 @@ rows:
   pipeline: hy4_flash_parse_with_layout
   results_revision: refs/pr/21
   run_dates: 2026-11-20 to 2026-11-23
+- provider: schift-ocr-2-20261201
+  status: verified
+  pipeline: schift_ocr_2_20261201
+  results_revision: refs/pr/24
+  run_dates: '2026-12-01'
