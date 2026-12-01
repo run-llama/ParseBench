@@ -194,3 +194,48 @@ def test_question_results_do_not_join_a_slot() -> None:
     )
     question = doc.model_copy(update={"test_id": "forms/a#q1", "success": False, "error": "LLM API error"})
     assert split_by_subset([doc, question], lambda _test_id: "forms") == {"forms": [doc]}
+
+
+def test_cli_next_subsets_aborts_immediately_on_keyboard_interrupt(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Ctrl-C (exit code 130) stops multi-subset --next scoring instead of advancing to remaining subsets."""
+    cli = EvaluationCLI()
+    seen_subsets: list[str] = []
+
+    def fake_evaluate(**kwargs: Any) -> tuple[int, Any]:
+        seen_subsets.append(str(kwargs["next"]))
+        return 130, None
+
+    monkeypatch.setattr(cli, "_evaluate", fake_evaluate)
+    sources = parse_next_option("tables=a,charts=b,text=c", tmp_path)[1]
+    report_base = tmp_path / "reports"
+
+    code = cli._evaluate_next_subsets(sources, report_base, {})
+
+    assert code == 130
+    assert seen_subsets == ["tables"]
+    assert not (report_base / NEXT_SCORE_FILE).exists()
+
+
+def test_cli_next_subsets_resets_per_subset_state_between_runs(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Stale subset metrics from an earlier run must not bleed into a subsequent subset evaluation."""
+    cli = EvaluationCLI()
+    cli._next_subset_metrics = {"tables": {"avg_table_next": 0.99}}
+    cli._next_subset_documents = {"tables": 5}
+
+    def fake_evaluate(**kwargs: Any) -> tuple[int, Any]:
+        # Simulate a run that returns success without populating _next_subset_metrics.
+        return 0, object()
+
+    monkeypatch.setattr(cli, "_evaluate", fake_evaluate)
+    sources = parse_next_option("tables=a", tmp_path)[1]
+    report_base = tmp_path / "reports"
+
+    code = cli._evaluate_next_subsets(sources, report_base, {})
+
+    assert code == 0
+    combined = json.loads((report_base / NEXT_SCORE_FILE).read_text())
+    tables = {s["subset"]: s for s in combined["dimensions"]["tables"]["slots"]}
+    assert tables["tables"]["score"] is None
+    assert tables["tables"]["documents"] == 0
