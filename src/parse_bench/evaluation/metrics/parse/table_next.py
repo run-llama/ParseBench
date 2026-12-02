@@ -158,9 +158,7 @@ _RE_LATEX_SUP = re.compile(r"\$?\^\{([^{}$\n]{1,12})\}\$?")
 # (``parse_tables``) and whether labels equal once spaces are removed match (``key_sim``). Both default on.
 _ATTACH_MARKS: ContextVar[bool] = ContextVar("table_next_attach_marks", default=True)
 _SPACELESS_KEYS: ContextVar[bool] = ContextVar("table_next_spaceless_keys", default=True)
-_RE_HEX_ENT = re.compile(r"&#x([0-9a-f]{1,8});", re.IGNORECASE)
-_RE_DEC_ENT = re.compile(r"&#([0-9]{1,8});")
-_RE_NAMED_ENT = re.compile(r"&([A-Za-z][A-Za-z0-9]{1,31});")
+_RE_ENTITY = re.compile(r"&#[xX]([0-9a-fA-F]{1,8});|&#([0-9]{1,8});|&[A-Za-z][A-Za-z0-9]{1,31};")
 # a blank table cell: an HTML cell holding only space, or a Markdown cell between two pipes holding only space
 _RE_BLANK_CELL = re.compile(r"<t[hd](?:\s[^>]*)?>(?:\s|&nbsp;|<br\s*/?>)*</t[hd]\s*>|\|[ \t]*(?=\|)", re.IGNORECASE)
 _RE_MD_PIPE = re.compile(r"(?<!\\)\|")
@@ -176,9 +174,15 @@ def _code_point(m: re.Match[str], n: int) -> str:
 def decode_entities(s: str) -> str:
     """Numeric and HTML5 named character references ("&#36;", "&dollar;", "&amp;"), each decoded once. Only a
     reference closed by ";" decodes ("&parent" stays text), and an unknown name stays as written."""
-    s = _RE_HEX_ENT.sub(lambda m: _code_point(m, int(m.group(1), 16)), s)
-    s = _RE_DEC_ENT.sub(lambda m: _code_point(m, int(m.group(1))), s)
-    return _RE_NAMED_ENT.sub(lambda m: html.unescape(m.group(0)), s)
+
+    def decode(m: re.Match[str]) -> str:
+        if m.group(1) is not None:
+            return _code_point(m, int(m.group(1), 16))
+        if m.group(2) is not None:
+            return _code_point(m, int(m.group(2)))
+        return html.unescape(m.group(0))
+
+    return _RE_ENTITY.sub(decode, s)
 
 
 def _place(rows: list[list[dict[str, Any]]]) -> list[Cell]:
