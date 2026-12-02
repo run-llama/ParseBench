@@ -3,20 +3,79 @@
 [![Website](https://img.shields.io/badge/Website-parsebench.ai-blue)](https://parsebench.ai)
 [![arXiv](https://img.shields.io/badge/arXiv-2604.08538-b31b1b.svg)](https://arxiv.org/abs/2604.08538)
 [![Dataset](https://img.shields.io/badge/HuggingFace-Dataset-yellow)](https://huggingface.co/datasets/llamaindex/ParseBench)
+[![ParseBench 2](https://img.shields.io/badge/HuggingFace-ParseBench_2-orange)](https://huggingface.co/datasets/llamaindex/ParseBench-2)
 [![Papers with Code: SOTA on ParseBench](https://paperswithcode.co/api/v1/papers/2604.08538/leaderboard-badge.svg?eval=32432&live=1)](https://paperswithcode.co/api/v1/papers/2604.08538/leaderboard-badge-link?eval=32432)
 [![License](https://img.shields.io/badge/License-Apache_2.0-green.svg)](LICENSE)
+
+> **New: [ParseBench 2](#parsebench-2)** — 4,317 test cases in six dimensions (now with forms), scored with
+> severity-aware metrics. Run it with `parse-bench run <pipeline> --dataset parsebench-2`.
 
 > **Related:** For schema-guided enterprise document extraction, see our companion benchmark [ExtractBench](https://github.com/run-llama/ExtractBench).
 
 **ParseBench** is a benchmark for evaluating how well document parsing tools convert PDFs into structured output that AI agents can reliably act on. It tests whether parsed output preserves the structure and meaning needed for autonomous decisions — not just whether it looks similar to a reference text.
 
-The benchmark covers ~2,000 human-verified pages from real enterprise documents (insurance, finance, government), organized around five capability dimensions, each targeting a failure mode that breaks production agent workflows.
+The original benchmark (ParseBench v1) covers ~2,000 human-verified pages from real enterprise documents (insurance, finance, government), organized around five capability dimensions, each targeting a failure mode that breaks production agent workflows. [ParseBench 2](#parsebench-2) extends it with more pages, a forms dimension and metrics that score each error using human-aligned severity classes.
 
 <p align="center">
-  <img src="docs/parsebench_teaser.png" alt="ParseBench overview: five capability dimensions" width="100%">
+  <img src="docs/severity_scoring.png" alt="ParseBench overview: five capability dimensions" width="100%">
 </p>
 
-## Leaderboard
+## ParseBench 2
+
+[ParseBench 2](https://huggingface.co/datasets/llamaindex/ParseBench-2) combines broad coverage of real-world documents with metrics calibrated to how much each error matters:
+
+- **Six dimensions.** Text, formatting, tables, charts, layout (visual grounding) and the new forms dimension, with 600 form pages.
+- **Severity-aware scoring.** A page score is the lower of a content-recovery score and a severity cap, so recovering most of a page cannot hide a serious error — a changed number, a flipped negation, swapped table headers or a misread form value. Changes between supported formats that keep the same information cost nothing.
+- **Calibrated against stated priorities.** The metrics are tuned against 330 controlled scenarios in six severity test suites, each with a target score drop (critical, major, minor or harmless), and check for over 140 error types.
+- **4,317 page-level test cases from 2,645 documents.** The revised ParseBench v1 pages, with more complete answer keys (every chart has its full data table), plus targeted datasets of hard cases: complex table headers, financial, insurance and dense tables, headings, strikeout, underline and government forms.
+
+One command downloads the dataset to `./data_parsebench-2`, runs a pipeline on every subset and writes the six dimension scores and the overall score to `output/parsebench-2/_score/<pipeline>/_next_score.json`:
+
+```bash
+uv run parse-bench run llamaparse_agentic --dataset parsebench-2
+
+# Only some subsets; every subset that already has results is still scored
+uv run parse-bench run llamaparse_agentic --dataset parsebench-2 --group charts,tables
+
+# Check the download and see the case count of each subset
+uv run parse-bench status --dataset parsebench-2
+```
+
+The overall score is the unweighted mean of the six dimensions. Within a dimension, page scores are averaged per dataset and the datasets are combined with fixed weights, so collecting more pages for one capability does not give it more influence:
+
+| Dimension | Datasets (`--group` name) | Cases | Metric |
+|---|---|---:|---|
+| Text | `text` | 508 | `text_next` |
+| Formatting | `text` (3/4), `headings` (1/8), `strikeout` (1/16), `underline` (1/16) | 508 + 353 | `formatting_v2` |
+| Tables | `tables` (1/2), `complex_table_headers`, `financial_tables`, `insurance_filing_tables`, `dense_tables` (1/8 each) | 1,753 | `table_next` |
+| Charts | `charts` | 568 | `chart_next` |
+| Layout | `layout` | 535 | `layout_grounding_pass_rate` |
+| Forms | `forms` (7/8), `fillable_forms` (1/8) | 600 | `forms_v2` |
+
+To score outputs from your own parser, write them in the ParseBench results layout and run `parse-bench evaluation run <dir> --next=SUBSET=RESULTS_DIR::TEST_CASES_DIR,... --next_only` (`--next_only` skips the ParseBench v1 metrics, which the ParseBench 2 score does not use). ParseBench 2 scores are not comparable with ParseBench v1 scores.
+
+### Leaderboard
+
+<!-- LEADERBOARD-V2:START -->
+_Top 10 by Overall score. For the full sortable, filterable leaderboard, see [parsebench.ai](https://parsebench.ai); for raw data, see [leaderboard-v2.csv](leaderboard-v2.csv)._
+
+| Rank | Provider | Category | Overall | Text | Formatting | Tables | Charts | Visual Ground. | Forms | ¢ / Page |
+|---:|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | LlamaParse (Agentic Plus) | Document Parsers | 90.95 | 90.26 | 93.59 | 94.72 | 92.65 | 88.23 | 86.24 | 2.81¢ |
+| 2 | Claude Opus 5.5 | Vision Models | 87.13 | 92.62 | 89.37 | 94.20 | 74.24 | 89.17 | 83.18 | 6.49¢ |
+| 3 | LlamaParse (Agentic) | Document Parsers | 86.96 | 86.97 | 92.74 | 89.90 | 77.33 | 89.17 | 85.65 | 1.25¢ |
+| 4 | Reducto (r-1) | Document Parsers | 86.29 | 82.43 | 92.45 | 90.97 | 78.40 | 89.90 | 83.58 | 1.00¢ |
+| 5 | LlamaParse (Cost Effective) | Document Parsers | 85.50 | 85.47 | 91.94 | 87.22 | 72.96 | 89.49 | 85.93 | 0.38¢ |
+| 6 | Gemini 4 argon (low) | Vision Models | 85.33 | 89.66 | 89.22 | 92.85 | 68.22 | 89.75 | 82.31 | 2.68¢ |
+| 7 | OCRia-1 | Open Weight | 85.24 | 87.87 | 91.58 | 86.28 | 77.66 | 85.96 | 82.10 | — |
+| 8 | Reducto | Document Parsers | 84.94 | 81.80 | 82.59 | 84.92 | 89.21 | 85.96 | 85.19 | 3.00¢ |
+| 9 | Extend (Parse 2) | Document Parsers | 84.17 | 80.17 | 83.39 | 84.20 | 85.27 | 85.47 | 86.55 | 2.50¢ |
+| 10 | Datalab (Accurate) | Document Parsers | 84.12 | 91.09 | 92.54 | 90.38 | 67.72 | 82.37 | 80.62 | 1.00¢ |
+<!-- LEADERBOARD-V2:END -->
+
+Verified rows are re-scored from their published outputs in [ParseBench-2-results](https://huggingface.co/datasets/llamaindex/ParseBench-2-results) whenever the scorers change (see [leaderboard/README.md](leaderboard/README.md)); rows marked † carry the scores reported in the ParseBench 2 paper until their outputs are published. Systems that do not score all six dimensions are not ranked. To add an open-weight model to the [Hugging Face leaderboard](https://huggingface.co/datasets/llamaindex/ParseBench-2), see [Submit Results to the Leaderboard](https://huggingface.co/datasets/llamaindex/ParseBench-2#submit-results-to-the-leaderboard).
+
+## Leaderboard (ParseBench v1)
 
 <!-- LEADERBOARD:START -->
 _Top 10 by Overall score. For the full sortable, filterable leaderboard, see [parsebench.ai](https://parsebench.ai); for raw data, see [leaderboard.csv](leaderboard.csv)._
@@ -24,15 +83,15 @@ _Top 10 by Overall score. For the full sortable, filterable leaderboard, see [pa
 | Rank | Provider | Category | Overall | Tables | Charts | Content Faith. | Sem. Format. | Visual Ground. | ¢ / Page |
 |---:|---|---|---:|---:|---:|---:|---:|---:|---:|
 | 1 | LlamaParse Agentic Plus | LlamaParse | 86.69 | 93.27 | 92.19 | 89.74 | 82.84 | 75.43 | 5.62¢ |
-| 2 | Nutrient DWS (Agentic) | Commercial - IDP | 83.77 | 86.16 | 86.07 | 88.73 | 77.75 | 80.13 | 1.80¢ |
-| 3 | LlamaParse Agentic | LlamaParse | 82.83 | 90.90 | 81.20 | 87.84 | 84.81 | 69.42 | 1.25¢ |
-| 4 | Pulse Ultra 2 † | Commercial - Startup APIs | 81.60 | 90.35 | 89.70 | 87.63 | 73.97 | 66.35 | 1.50¢ |
-| 5 | Upstage Document Parse 2 (Enhanced) | VLM - Proprietary | 80.64 | 89.48 | 77.50 | 87.68 | 76.68 | 71.84 | 3.00¢ |
-| 6 | anyformat (Standard) | Commercial - Startup APIs | 80.05 | 86.84 | 85.01 | 86.39 | 79.25 | 62.74 | 4.30¢ |
-| 7 | KDL-Frontier-Parser-nano-v2 | VLM - Open Weight | 79.07 | 86.19 | 69.14 | 87.77 | 76.91 | 75.33 | — |
-| 8 | Anthropic Opus 5.5 (Effort High) | VLM - Proprietary | 78.80 | 94.26 | 70.89 | 91.25 | 77.06 | 60.56 | 6.13¢ |
-| 9 | oi-parser † | Commercial - Startup APIs | 78.30 | 92.62 | 78.28 | 86.17 | 66.88 | 67.53 | — |
-| 10 | Anthropic Fable 5.1 | VLM - Proprietary | 77.81 | 91.53 | 66.93 | 90.77 | 76.02 | 63.81 | 16.05¢ |
+| 2 | OCRia-1 | VLM - Open Weight | 84.65 | 91.80 | 82.47 | 90.27 | 85.50 | 73.23 | — |
+| 3 | Nutrient DWS (Agentic) | Commercial - IDP | 83.77 | 86.16 | 86.07 | 88.73 | 77.75 | 80.13 | 1.80¢ |
+| 4 | LlamaParse Agentic | LlamaParse | 82.83 | 90.90 | 81.20 | 87.84 | 84.81 | 69.42 | 1.25¢ |
+| 5 | Pulse Ultra 2 † | Commercial - Startup APIs | 81.60 | 90.35 | 89.70 | 87.63 | 73.97 | 66.35 | 1.50¢ |
+| 6 | Upstage Document Parse 2 (Enhanced) | VLM - Proprietary | 80.64 | 89.48 | 77.50 | 87.68 | 76.68 | 71.84 | 3.00¢ |
+| 7 | anyformat (Standard) | Commercial - Startup APIs | 80.05 | 86.84 | 85.01 | 86.39 | 79.25 | 62.74 | 4.30¢ |
+| 8 | KDL-Frontier-Parser-nano-v2 | VLM - Open Weight | 79.03 | 86.19 | 69.14 | 87.59 | 76.91 | 75.33 | — |
+| 9 | Anthropic Opus 5.5 (Effort High) | VLM - Proprietary | 78.80 | 94.26 | 70.89 | 91.25 | 77.06 | 60.56 | 6.13¢ |
+| 10 | oi-parser † | Commercial - Startup APIs | 78.30 | 92.62 | 78.28 | 86.17 | 66.88 | 67.53 | — |
 
 † Unverified: no published outputs in [ParseBench-results](https://huggingface.co/datasets/llamaindex/ParseBench-results); scores as submitted.
 <!-- LEADERBOARD:END -->
@@ -65,6 +124,9 @@ uv run parse-bench run llamaparse_agentic --test
 
 # Full benchmark run (replace llamaparse_agentic with any pipeline name, see "Available Pipelines" below)
 uv run parse-bench run llamaparse_agentic
+
+# ParseBench 2: all 13 subsets, scored into six dimensions and an overall score
+uv run parse-bench run llamaparse_agentic --dataset parsebench-2
 
 # View interactive reports in your browser
 uv run parse-bench serve llamaparse_agentic
@@ -103,7 +165,7 @@ A **pipeline** is a document parsing tool or configuration that you want to eval
 
 </details>
 
-## Dataset
+## Dataset (ParseBench v1)
 
 Hosted on HuggingFace: [`llamaindex/ParseBench`](https://huggingface.co/datasets/llamaindex/ParseBench)
 
@@ -360,7 +422,34 @@ src/parse_bench/
 
 - **Paper**: [arXiv:2604.08538](https://arxiv.org/abs/2604.08538)
 - **HuggingFace Dataset**: [llamaindex/ParseBench](https://huggingface.co/datasets/llamaindex/ParseBench)
+- **ParseBench 2 Dataset**: [llamaindex/ParseBench-2](https://huggingface.co/datasets/llamaindex/ParseBench-2)
 - **Code**: [run-llama/ParseBench](https://github.com/run-llama/ParseBench)
 - **ExtractBench**: [run-llama/ExtractBench](https://github.com/run-llama/ExtractBench) - A Benchmark for Schema-Guided Enterprise Document Extraction
 
 
+
+### Rescore with a Metric Lab policy
+
+Set your weights and error classes in [Metric Lab](https://www.parsebench.ai/lab/index.html),
+then click **Export policy JSON**. Use the downloaded file with saved evaluation results:
+
+```bash
+# Generate extended scores and retain the counts needed for later policy changes.
+parse-bench evaluation run ./output/parser --next=text --next_only
+parse-bench rescore ./output/parser --policy parsebench-policy.json --next=text
+
+# Combine separately evaluated subsets using the same mapping as evaluation.
+parse-bench rescore ./output/parser --policy parsebench-policy.json \
+  --next='text=text-results,tables=table-results,charts=chart-results'
+```
+
+`rescore` reads `_evaluation_report.json` in each directory and writes `_policy_score.json`.
+Use `--report_dir` to choose its destination. The output contains the policy, per-page scores,
+dimension scores and overall score, all on a 0–1 scale. Original evaluation reports stay unchanged.
+It makes no inference requests. Missing dimensions with positive weights leave the overall score
+unavailable; dimensions weighted zero are excluded.
+
+The versioned JSON includes severity weights, dimension weights, scaling constants and error classes.
+Older reports without exact counts must be regenerated with `evaluation run --next --next_only`
+using saved parser outputs. The CLI preserves exact mixed-severity counts and per-chart omission
+limits, so custom scores can differ from Metric Lab's legacy data where those details were estimated.

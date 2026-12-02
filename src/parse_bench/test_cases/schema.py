@@ -82,6 +82,23 @@ class LayoutAnnotation(BaseModel):
     tags: list[str] = Field(default_factory=list, description="Optional per-rule tags")
 
 
+class LayoutBboxTolerance(BaseModel):
+    """Opt-in outward margins in normalized page units, ordered left/top/right/bottom.
+
+    The dataset generator resolves letter height, aspect ratio and neighbor caps.
+    Margins change tightness only; the annotated box remains the matching target.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    version: Literal["outward-word-height-10-v1"]
+    outward_normalized: tuple[
+        Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)],
+        Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)],
+        Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)],
+        Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)],
+    ]
+
+
 class LayoutTestRule(BaseModel):
     """Layout annotation as test rule with normalized bbox."""
 
@@ -105,6 +122,21 @@ class LayoutTestRule(BaseModel):
     ro_index: int | None = Field(
         default=None,
         description="Reading order index (0-based position in reading sequence)",
+    )
+    granularity: Literal["region", "line", "word", "cell"] | None = Field(
+        default=None,
+        description=(
+            "Geometric granularity of the box: None or 'region' for a semantic region (paragraph, table, "
+            "figure, ...), 'line' for one text line, 'word' for one word, 'cell' for one table cell"
+        ),
+    )
+    parent_test_id: str | None = Field(
+        default=None,
+        description="Id of the layout rule this line or word box belongs to",
+    )
+
+    bbox_tolerance: LayoutBboxTolerance | None = Field(
+        default=None, description="Optional word-level outward tightness allowance; absent preserves legacy scoring"
     )
 
     def to_layout_annotation(self) -> LayoutAnnotation:
@@ -316,6 +348,13 @@ class ParseTestCase(BaseTestCase):
             "strip is independent and not governed by this field."
         ),
     )
+    allow_merged_sub_rows: bool = Field(
+        default=False,
+        description=(
+            "When True, table_next also accepts one output row per first-column rowspan "
+            "group of the reference, with the sub-rows stacked as lines in its cells."
+        ),
+    )
 
     metadata: dict[str, Any] | None = Field(
         default=None,
@@ -353,9 +392,13 @@ class LayoutDetectionTestCase(BaseTestCase):
     bounding boxes in [0,1] range. This enables unified loading with other test types.
     """
 
-    test_rules: list[LayoutTestRule | ParseRule] = Field(
+    test_rules: list[LayoutTestRule | ParseRule | ExtractFieldTestRule] = Field(
         default_factory=list,
         description="Test rules including layout annotations (type='layout')",
+    )
+    data_schema: dict[str, Any] | None = Field(
+        default=None,
+        description="Extraction schema for pages that also carry extract_field rules",
     )
     ontology: str | None = Field(
         default=None,
@@ -374,13 +417,15 @@ class LayoutDetectionTestCase(BaseTestCase):
 
     @field_validator("test_rules", mode="before")
     @classmethod
-    def _coerce_layout_or_parse_rules(cls, value: list[dict[str, Any]] | None) -> list[LayoutTestRule | ParseRule]:
+    def _coerce_layout_or_parse_rules(
+        cls, value: list[dict[str, Any]] | None
+    ) -> list[LayoutTestRule | ParseRule | ExtractFieldTestRule]:
         if value is None:
             return []
 
-        typed_rules: list[LayoutTestRule | ParseRule] = []
+        typed_rules: list[LayoutTestRule | ParseRule | ExtractFieldTestRule] = []
         for rule in value:
-            if isinstance(rule, (LayoutTestRule,)):
+            if isinstance(rule, (LayoutTestRule, ExtractFieldTestRule)):
                 typed_rules.append(rule)
                 continue
 
@@ -388,6 +433,8 @@ class LayoutDetectionTestCase(BaseTestCase):
                 rule_type = rule.get("type")
                 if rule_type == "layout":
                     typed_rules.append(LayoutTestRule.model_validate(rule))
+                elif rule_type == "extract_field":
+                    typed_rules.append(ExtractFieldTestRule.model_validate(rule))
                 else:
                     typed_rules.append(coerce_parse_rule(rule))
                 continue
@@ -408,6 +455,10 @@ class LayoutDetectionTestCase(BaseTestCase):
                 if page is None or rule.page == page:
                     layout_rules.append(rule)
         return layout_rules
+
+    def get_extract_field_rules(self) -> list[ExtractFieldTestRule]:
+        """Return only the typed ``extract_field`` rules from ``test_rules``."""
+        return [rule for rule in self.test_rules if isinstance(rule, ExtractFieldTestRule)]
 
     def get_layout_annotations(self, page: int | None = None) -> list[LayoutAnnotation]:
         """Get layout annotations as LayoutAnnotation objects.

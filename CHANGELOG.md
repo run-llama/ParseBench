@@ -4,16 +4,232 @@ All notable changes to `parse-bench` are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
-## [1.0.4] - 2026-09-04
-
-### Added
-- `LayoutDetectionModel.FIRECRAWL_LAYOUT` (with a `LAYOUT_MODEL_INFO` entry) so
-  Firecrawl parse output can be cross-evaluated on the layout-attribution
-  datasets, matching the other layout-capable parse providers.
-
 ## [Unreleased]
 
+## [2.2.4] - 2026-11-27
+
+### Scoring
+- Forms: with the page's printed text (`metadata.printed_text`, added to every Forms page in dataset v2.11), a field answer made only of printed form text (an instruction, a caption, an input mask) is not charged as a claimed value. Every word must be on the page and none may be a word of any expected value. In a blank field it is printed text in a blank field (minor) rather than an invented value (critical). Where a value is due it is a lost value (major) rather than a wrong value (critical). Without the page text, verdicts are unchanged. On the v2.11 Forms pages this raises every pipeline's forms score by 1.2–2.9 points (fillable_forms 0.4–1.8). Rescore saved outputs with the same dataset to compare.
+- Forms: a field whose best copy states no value while another copy states a wrong one is charged that wrong value once, not as a lost value plus a contradicting copy.
+
+## [2.2.3] - 2026-11-26
+
+### Scoring
+- Text: page text an output writes inside image alt text is matched when the page prints the line more than once and the body has fewer copies than the reference (a line under a logo that the first paragraph repeats was read as a repeat of the body and reported omitted). When alt text holds an unbroken copy of page text with description around it and no number or identifier outside the copy, only the copy is read as text. This can change existing text scores; rescore saved outputs with the same dataset to compare.
+- Text: redaction markers read the same whatever their spelling. `[REDACTED]`, `[redacted]`, `[censored]`, `[redaction]`, `[blacked out]` and a bar drawn as a run of `█` all read as `[REDACTED]`; `[illegible]` and a marker left out are still charged, as a wrong or missing word: an upper-case `[REDACTED]` in a reference no longer makes another marker in its place a changed name (critical) per redaction. This can change existing text scores on pages with redactions; rescore saved outputs with the same dataset to compare.
+
+## [2.2.2] - 2026-11-24
+
+### Scoring
+- Text: separate explicitly quoted lettering from surrounding image-alt narration when recovering printed text. Preserve errors inside the quotation and its adjacent parenthetical citation. This can change existing text scores; rescore saved outputs with the same dataset to compare.
+
+## [2.2.1] - 2026-11-23
+
+### Scoring
+- Charts: accept explicit per-point relative and absolute tolerances in GT; annotations without overrides keep existing scoring. Overrides remain attached to their points when color groups are merged.
+
+## [2.2.0] - 2026-11-22
+
+### Scoring
+- Layout: block HTML returned as element text by vendor adapters (Datalab, Chandra) is reduced to plain text before
+  word matching; tags and attributes (`<p block-type="Text">`) were counted as words. Only lowercase HTML tags are
+  stripped (inline tags without a space, block tags as a space; `<sub>` / `<sup>` kept for the metric), so template
+  placeholders such as `<PL Number>` and XML samples in document text are unchanged. Re-scoring the published
+  ParseBench-2 outputs raises layout for `datalab_accurate` (73.3 -> 82.4) and `chandra2_vllm` (72.4 -> 80.6); every
+  other published system moves by at most 0.02.
+- LiteParse: `merged_table` (learned-table), `page_header` and `page_footer` blocks now reach the layout metric
+  (they were dropped).
+
+### Providers
+- `indra`: Indra (`indra-ocr`) run locally through its CLI (`INDRA_OCR_BIN`); pipeline `indra`.
+- `marker`: Marker (`marker-pdf`) run locally (`MARKER_PYTHON`), as opposed to Datalab's hosted API; pipeline
+  `marker_fast`.
+- `liteparse`: `ocr_backend` and `keep_headers_footers` options; pipelines `liteparse_tesseract` and
+  `liteparse_ocria_nano` (LiteParse with its OCRia-nano-1 models, `lit models pull ocria-nano`).
+- New optional dependency group `indra` (Pillow, for image inputs).
+
+## [2.1.3] - 2026-11-19
+
+### Scoring
+- Forms accepts an explicitly annotated `printed_value_prefix` alone in an otherwise blank field
+  (for example the preprinted `DE` in a blank IBAN). Omission or spaced character boxes are accepted;
+  additional digits or other entered content still fail. Unannotated fields and the existing external
+  subtraction-operator behavior are unchanged. This opt-in support is required by the v2.07 dataset candidate.
+
+## [2.1.2] - 2026-11-18
+
+### Scoring
+- Text/TAL scores complete Mermaid `flowchart` / `graph` blocks by their visible node, group and edge
+  labels. Directives, internal IDs and repeated edge references no longer count as document text.
+  Incorrect, missing and additional labels remain scored. Unsupported, malformed and unclosed blocks
+  retain their previous treatment; ordinary code blocks are unchanged. This can move existing Text
+  scores on Mermaid outputs; compare runs using the same scorer version. No GT migration is required.
+- Resolve explicitly labelled flowchart nodes declared after an edge reference when their IDs contain
+  underscores, keeping the identifier out of the visible label.
+
+## [2.1.1] - 2026-11-18
+
+### Scoring
+- Form rules support a source-verified `printed_value_prefix` for a subtraction operator outside an
+  unsigned answer box. This is opt-in; unannotated and entered negative signs remain significant.
+- Form matching handles split caption hints, explicitly numbered two-row field grids and date-header
+  tiers without skipping blank answer rows. Unambiguous OCR/LaTeX checkbox marks retain option ownership.
+  Printed instructions before a currency-marked answer and numbered blank-slot markers stay outside values.
+- Preserve numeric signs in form values through token extraction and printed-frame normalization.
+  Wrong explicit signs now fail; telephone-code parentheses, identifier hyphens and Markdown list markers
+  retain their formatting meaning. Digit-box amounts retain their first digit. Numeric parentheses
+  are accepted as an unsigned printed frame or an accounting negative; explicit minus remains significant.
+- Form rule references normalize explicit question/option checkbox labels, tolerate split printed IDs
+  such as `14 a` versus `14a`, and resolve unambiguous numbered table rows against their column captions,
+  including shared Yes/No checkbox headers. Unique captions can match without a section prefix;
+  uniquely owned `caption: value` fields can recover from GT ordering differences.
+  These fixes can move existing Forms scores; compare saved outputs with the same scorer version.
+  Table matching uses captions and row IDs, not expected values; swapped values remain errors.
+  Repeated inline headers and relocated bracketed field codes preserve answer boundaries;
+  ambiguous side-by-side header groups retain contextual matching. Indexed checkbox rows,
+  inherited section headings and explicit numbered subfields preserve local ownership. Reordered
+  possessive parent sections and mixed Yes/No question labels retain their own answers. Printed
+  field codes and date-format header hints no longer become entered values in the audited cases.
+- A layout page the provider returned no layout for scores 0 instead of being left out of the average, as a document
+  with no layout at all already did; a provider that skips hard pages no longer scores above one that attempts them.
+  The leaderboard re-score now re-scores those dimensions instead of keeping their old value. Two scorer crashes that
+  left pages out are fixed: layout labels outside the 11 core classes (`Code`, `Document Index`, ...) map to their core
+  class in every `parse_with_layout` adapter, and the TEDS, header-accuracy and structural-consistency table metrics
+  read a malformed `colspan`/`rowspan` as HTML does (GriTS and TRM already count such a table as unparseable). On the
+  ParseBench leaderboard this moves GLM-5.3 Flash Grounding -0.44, PyMuPDF4LLM -0.25, Anthropic Haiku 5.5 -0.04,
+  Infinity-Parser2-Flash Tables -0.16 and Qianfan-OCR -0.14; ParseBench 2 already scored such pages and is unchanged.
+
+## [2.1.0] - 2026-11-17
+
+### Scoring
+- Opt-in word-height outward layout tolerance (`bbox_tolerance`, `outward-word-height-10-v1`). Annotated datasets can allow up to 10% of letter height outside each edge, capped by neighbors. Existing datasets retain their scores; localization, attribution, grouping and extra-box penalties are unchanged. Box-only, table and rotated regions retain legacy tightness. See `docs/layout-outward-tolerance.md` for dataset preparation and compatibility.
+
+## [2.0.4] - 2026-11-16
+
+### Fixed
+- Associate complete checkbox option groups with their GT questions, including reordered questions and clear table marker/label pairs; preserve existing behavior when ownership is ambiguous.
+- Read local printed-ID values after instructions without confusing inline subfields with amount columns, skipping empty answer cells, or splitting currency amounts.
+- Preserve exact parenthesized caption suffixes and support values above explicit footer captions; avoid mistaking row descriptions for table headers.
+- Reuse identical caption-matching windows and avoid unnecessary field-line regex work on pathological repeated output.
+
+- Missing layout-only outputs count as zero in extended layout averages, matching the product type used by
+  successful evaluations. Failed or timed-out pool workers retain identifiable failure rows in evaluation reports,
+  so downstream coverage checks can identify them. Infrastructure failures remain excluded from zero-padding.
+- `chart_next` skips empty HTML rows when combining per-series tables. An empty `<tr></tr>` no longer aborts
+  extended scoring for the document.
+- Evaluation's pipeline-name filter matches the exact name stored in each result. Similarly named pipelines
+  and matching ancestor directories no longer contaminate a selected pipeline's metrics; renamed or flat result
+  directories remain filterable using their saved `pipeline_name` rather than the renamed directory name.
+
+### Added
+- Explicit `metadata.forms.reference_scope: mapped_fields_only` support for partial native form trees; only extra-field detection is disabled.
+- Reviewed v2.03 GT compatibility notes and all-parser sanity-check results: 32,993 saved form outputs across 55 parsers, with coverage gaps and remaining limitations recorded. Blank-field policy remains label required, empty marker optional.
+
+## [2.0.3] - 2026-11-16
+
+### Fixed
+- Add opt-in `section_matching: nested-v1` for header/footer rules; nested formatting and pagination tags no longer cause false failures. Unflagged rules retain legacy behavior.
+- Add dataset metadata `sub_page_handling: transparent-v1` to ignore GT-only `<sub_page>` containers in text and formatting scoring while retaining their content. Required by dataset v2.02; old datasets retain their existing behavior.
+- Bound oversized form-scoring inputs to avoid excessive matching work.
+
+### Added
+- Replay saved evaluations with Metric Lab scoring policies and retain reclassifiable form-coverage events.
+- Add provider configurations and published results for additional OCR pipelines, including Falcon-OCR and TeleOCR.
+
+## [2.0.2] - 2026-11-14
+
+### Added
+- ParseBench 2 leaderboard accountability, as for ParseBench v1: `leaderboard/results-v2.yaml` ties every
+  `leaderboard-v2.csv` row to its published outputs in `llamaindex/ParseBench-2-results`, `leaderboard-v2.csv` gains a
+  `Verified` column (unverified rows are marked † in the README), and the leaderboard scripts take `--board v2`.
+  A verified row is re-scored over all 13 subsets with `evaluation run --next ... --next_only`. The verification and
+  daily re-score workflows cover both leaderboards. All 44 rows are verified.
+- Optional `run_dates` on results-map rows: when the published outputs were produced, from the records'
+  `started_at`/`completed_at`. Filled for every ParseBench 2 row.
+- The remaining ParseBench 2 leaderboard pipelines, under their leaderboard names, so their published outputs replay
+  with the provider's layout adapter: `anthropic_{opus,haiku}_5_5_parse_with_layout`,
+  `openai_gpt_5_6_{terra,luna}_reasoning_low_parse_with_layout`, `openai_gpt_6_luna_reasoning_low_parse_with_layout`,
+  `gemini_4_argon_thinking_low_parse_with_layout_file`, `muse_ember_1_0_reasoning_low_parse_with_layout_file`,
+  `lightonocr3_{4b,0_8b}_vllm` and `infinity_parser2_{pro,flash}_deep`; also `lightonocr3_1b_vllm` (ParseBench
+  leaderboard).
+- `meta` parse provider for Meta Muse models (OpenAI-compatible Responses API, `META_API_KEY`), with a `meta` layout
+  adapter.
+- `lightonocr3` parse provider: the `lightonocr-3` grounding request with labels mapped through the shared layout
+  label map, with a `lightonocr3` layout adapter. Each model size reads its own server URL variable
+  (`LIGHTONOCR_3_4B_SERVER_URL`, `LIGHTONOCR_3_1B_SERVER_URL`, `LIGHTONOCR_3_0_8B_SERVER_URL`).
+- Anthropic provider: `image_resolution` (`"high"` pre-resizes pixel-frame pages to the 2576 px / 4784 token tier)
+  and `layout_bbox_space: "pixels"` (`parse_with_layout`: asks for bboxes in pixels of the uploaded image, stating its
+  exact size in the prompt).
+- Gemini 4 Argon pricing in the Google provider.
+
+### Scoring
+- Layout adapters for the `mineru2605pro` and `mistral_ocr` providers. Their results fell back to the LlamaParse
+  adapter, which re-scaled MinerU2.5-Pro's normalized boxes to the page corner (ParseBench 2 visual grounding 75.81
+  instead of 82.23) and read Mistral OCR's blocks slightly differently (81.86 instead of 81.82).
+- The ParseBench leaderboard's LightOnOCR-3 rows (`lightonocr3_{4b,1b,0_8b}_vllm`) are scored with the new
+  `lightonocr3` layout adapter instead of the LlamaParse fallback. The adapter collapses labels outside the 11 core
+  classes (`Code`, `Document Index`, `Key-Value Region`) to their core class instead of failing the page.
+- `text_next` and `formatting_v2` read an escaped dollar sign (`\$`) as a literal `$`, never as a math delimiter, so
+  escaping currency in Markdown no longer costs points. Real maths (`$x^2$`, `$$…$$`, `\(…\)`, `\[…\]`) reads as
+  before. ParseBench 2 Text: MinerU2.5-Pro +0.29, LightOnOCR-3 0.8B +0.28, LightOnOCR-3 4B +0.26, Claude Opus 5.5
+  +0.02, Qwen3.8 27B -0.01; no Formatting change on the 11 systems most affected.
+- `table_next` reads Markdown pipe-table cells like HTML cells: escaped pipes (`\|`) stay inside the cell, backslash
+  escapes and entities are decoded, and inline tags are stripped. A Markdown table now scores the same as the equivalent
+  HTML table. ParseBench 2 Tables: Nemotron Parse 3.5 +0.10, Qwen3.8 27B +0.02; no other change on the 11 systems
+  most affected.
+
+### Fixed
+- `scripts/leaderboard/rescore.py` resolves `--gt-cache` to an absolute path. The workflows pass a relative one,
+  which `evaluation run --next` resolved against the results folder, so every ParseBench 2 subset came back
+  "not evaluated" and no v2 row could be verified or re-scored in CI.
+
+## [2.0.1] - 2026-11-12
+
+### Added
+- `leaderboard-v2.csv`, the ParseBench 2 leaderboard (the systems ranked in the ParseBench 2 paper, all six dimensions
+  scored), and its top 10 in the README. `scripts/update_readme.py` regenerates both README tables, between
+  `LEADERBOARD:START`/`END` and `LEADERBOARD-V2:START`/`END`.
+
+### Changed
+- Faster scoring, with identical scores. `table_next` caches its label-similarity and digit-normalization helpers,
+  which large tables call millions of times (one dense-tables page goes from 67 s to 5 s). Documents with both layout
+  and parse rules (most ParseBench 2 layout pages) are scored in the worker pool instead of one at a time in the
+  main process, unless an extension registered its own `parse` or `layout_detection` evaluator.
+- `evaluation run --next_only` computes only the extended scorers and skips the ParseBench v1 metrics (GriTS, rule
+  pass rates, v1 visual grounding and the rest), which the ParseBench 2 score does not use. `run --dataset
+  parsebench-2` turns it on. The per-page reports then hold only the extended metrics. A page whose v1 evaluator
+  crashed used to count 0 in the ParseBench 2 aggregates even when its extended metrics were computed; with
+  `--next_only` it keeps them. On one parser's outputs, scoring all 13 subsets drops from about 15.5 to 6 minutes,
+  with identical extended metrics on every page.
+
+## [2.0.0] - 2026-11-11
+
+ParseBench 2: `--dataset parsebench-2` runs the 13 ParseBench 2 subsets and scores them into six dimensions and an
+overall score. The extended scorers are synced with the internal harness. Scores change for
+tables, formatting and layout (see Scoring); ParseBench 2 scores are not comparable with ParseBench v1
+scores.
+
 ### Scoring (changes evaluation numbers)
+- `table_next`: a blank cell drawn as a dash is no longer an error wherever it sits (row label, section row, corner
+  cell), as was already the case for values; a dash written over a value is still a wrong value. A label that takes
+  another name of the reference (headers swapped or shifted, so the values sit under the wrong label) or whose number
+  changes by an inserted decimal point ("2025" read "202.5") is now a critical error, where it was read as a
+  rewording. A `th` row of column numbers that holds a formula is a header row, and a reference whose values are all
+  empty markers ("None", "N/A") is scored. About 1.5% of page scores change on saved outputs; the Tables score of a
+  system moves by about 0.1 point or less.
+- `table_next`: a whole cell holding one of the protocol's bracketed mark words reads as the mark it names:
+  `[yes]`, `[checked]`, `[icon: bullet]` as checked, `[unchecked]` / `[empty]` as unchecked, `[no]` / `[cross]` as `✗`.
+  Against a reference `●` these words scored 0.6, below an empty cell; they now score 0.95 like `✓`.
+- `formatting_v2`: a strike written with a space inside its delimiters (`~~Risk ~~Factors`) reads as struck instead of
+  plain text, and no longer pairs with a later span's `~~`. `a.`, `b)` and `i.` are list markers like `1.`, and a marker
+  inside the item's opening style (`~~a. Violation~~`) reads the same as one outside it (`a. ~~Violation~~`). Scores on
+  strikeout pages written this way rise (four audited LlamaParse pages go from 0.00–0.71 to 1.00).
+- `formatting_v2`: Markdown delimiters inside HTML table cells stay literal (`<td>**x**</td>` is not bold), and a link
+  label counts as underlined only where the reference underlines that text; elsewhere link markup is neutral.
+  `table_next`: a non-numeric cell that only partly matches is charged as "value partly differs", not "unit lost"
+  (same severity).
+- `layout_grounding_pass_rate`: a predicted box on an ignore/optional element inside a table (a checkbox mark) is
+  neutral instead of a garbage child of the table.
 - Visual Grounding attribution for PARSE results no longer depends on whether the raw provider response is
   present. Cross-evaluation evaluated a synthetic layout result and re-resolved its adapter from it, which only
   sees `raw_output`; LlamaParse-style adapters then lost the pages read from `ParseOutput.layout_pages` and fell
@@ -43,26 +259,33 @@ All notable changes to `parse-bench` are recorded here. The format follows
   re-scores rows from those outputs. Two workflows use it: *Leaderboard verification* checks
   leaderboard PRs against a re-score, and *Leaderboard re-score* re-scores every verified row daily when the harness
   changes and opens a PR. See `leaderboard/README.md`.
+- `--dataset parsebench-2` on `download`, `status` and `run` for ParseBench 2 (`llamaindex/ParseBench-2`, 13 subsets,
+  downloaded to `./data_parsebench-2`). `parse-bench run <pipeline> --dataset parsebench-2` runs inference on each
+  subset folder and scores every subset with results with the extended scorers (`evaluation run --next`) into the six
+  dimensions and the overall score, written to `output/parsebench-2/_score/<pipeline>/_next_score.json`. `--group`
+  takes subset names (`charts,tables`) to run only those.
+- The `markdown_attribution` rule and its scorer (`md_attribution_v1_*` metrics, scorer version 2), ported from the
+  internal harness. ParseBench 2's `layout` subset carries one on each of its 86 `markdown_block_layout` pages,
+  which failed to load before. Its metrics are diagnostics: the Layout dimension stays `layout_grounding_pass_rate`.
+  Re-scoring the internal Azure Document Intelligence layout run with this code reproduces all of its layout and
+  attribution aggregates and every page's layout score.
+
+### Fixed
+- `tables_values` rules no longer crash scoring when the table is matched but too few cells match exactly.
+  That failure path returned a third tuple item, which the metric read as a score
+  (`could not convert string to float`), so the page lost every rule result instead of failing this one rule.
+  Such pages are now scored, with the rule reported as failed.
+
+## [1.0.7] - 2026-11-01
+
+Released as 1.0.5 to 1.0.7 without per-version entries; this lists what shipped by 1.0.7.
+
+### Added
 - `repetition_overshoot`, a built-in rule that fails an output repeating anything (a leader, a unit, a token, a line,
   a table row, a whole table) more than the page holds. `parse-bench repetition make <dir>` writes this test next to
   each of your own PDFs, budgeted from its text layer. See `docs/repetition-overshoot.md`.
 - `--dataset` on `download`, `status` and `run` accepts any HuggingFace dataset repo id (`org/name`) in the ParseBench
   layout, downloaded to `./data/<name>`.
-
-### Fixed
-- Layout attribution no longer crashes on layout rules without an `ro_index`.
-  `LayoutDetectionEvaluator` dumps rules with `ro_index=None`, which
-  `parse_gt_elements` kept, so the reading-order sort raised `TypeError` and
-  the page was dropped. A null `ro_index` now reads as `0`, as an absent key
-  already did.
-- `diagram_graph` rules no longer crash when their `reference_image` resolves.
-  The rule reached for `rules_image.thumbnail_data_uri`, a module that only
-  exists in the internal harness, so scoring a diagram with a reference render
-  raised `ModuleNotFoundError` instead of returning a score. The crash was
-  latent until 1.0.1 started forwarding the test case and source paths, which
-  is what lets the reference resolve in the first place.
-
-### Added
 - `ovisocr3_vllm` pipeline and `ovisocr3` provider for OvisOCR3
   (`OVISOCR3_SERVER_URL`). Sends the official structured-parsing prompt, re-reads
   each chart region with the official chart-parsing prompt, and scores layout
@@ -102,6 +325,26 @@ All notable changes to `parse-bench` are recorded here. The format follows
   instead of about 4.8 s in a full install. The provider subpackages expose
   `load_providers()` and the registry `load_builtin_providers()`; code that
   read `_PROVIDER_REGISTRY` directly should call the latter first.
+
+### Fixed
+- Layout attribution no longer crashes on layout rules without an `ro_index`.
+  `LayoutDetectionEvaluator` dumps rules with `ro_index=None`, which
+  `parse_gt_elements` kept, so the reading-order sort raised `TypeError` and
+  the page was dropped. A null `ro_index` now reads as `0`, as an absent key
+  already did.
+- `diagram_graph` rules no longer crash when their `reference_image` resolves.
+  The rule reached for `rules_image.thumbnail_data_uri`, a module that only
+  exists in the internal harness, so scoring a diagram with a reference render
+  raised `ModuleNotFoundError` instead of returning a score. The crash was
+  latent until 1.0.1 started forwarding the test case and source paths, which
+  is what lets the reference resolve in the first place.
+
+## [1.0.4] - 2026-09-04
+
+### Added
+- `LayoutDetectionModel.FIRECRAWL_LAYOUT` (with a `LAYOUT_MODEL_INFO` entry) so
+  Firecrawl parse output can be cross-evaluated on the layout-attribution
+  datasets, matching the other layout-capable parse providers.
 
 ## [1.0.2] - 2026-09-04
 

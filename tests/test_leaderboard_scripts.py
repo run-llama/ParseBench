@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "leader
 
 import apply as lb_apply  # noqa: E402
 import check as lb_check  # noqa: E402
-from common import DIMENSIONS, MapEntry, ResultsMap, load_csv, load_map, overall, save_map  # noqa: E402
+from common import DIMENSIONS, V2, MapEntry, ResultsMap, load_csv, load_map, overall, save_map  # noqa: E402
 
 SHA = "a" * 40
 
@@ -138,10 +138,63 @@ def test_apply_writes_scores_and_records_harness(tmp_path: Path) -> None:
     assert load_map(map_path).scored_with == "b" * 40
 
 
-def test_rows_missing_more_than_one_percent_are_incomplete() -> None:
-    assert lb_apply._incomplete({"coverage": {"Tables": (501, 503)}}) is False  # 2 pages: scored 0, still verified
-    assert lb_apply._incomplete({"coverage": {"Content_Faithfulness": (85, 506)}}) is True
-    assert lb_apply._incomplete({"coverage": {}}) is False
+@pytest.mark.parametrize("board", ["v1", "v2"])
+@pytest.mark.parametrize("published", [0, 1, 85, 99, 100])
+def test_compare_does_not_gate_on_published_page_share(tmp_path: Path, board: str, published: int) -> None:
+    selected = lb_apply.BOARDS[board]
+    csv_path, map_path, rescore_path = (tmp_path / name for name in ("rows.csv", "map.yaml", "rescore.json"))
+    row = _row("A") if board == "v1" else _v2_row("A")
+    csv_path.write_text(",".join(row) + "\n" + ",".join(row.values()) + "\n")
+    save_map(_map(MapEntry("A", "verified", "pa", SHA)), map_path)
+    rescore_path.write_text(
+        json.dumps(
+            {
+                "board": board,
+                "scored_with": SHA,
+                "results": {
+                    "pa": {
+                        "scores": dict.fromkeys(selected.dimensions, 50.0),
+                        "details": {
+                            selected.dimensions[0]: {
+                                "published": published,
+                                "total": 100,
+                                "by_subset": {"sample": [published, 100]},
+                            }
+                        },
+                    }
+                },
+            }
+        )
+    )
+    args = lb_apply.argparse.Namespace(
+        board=board,
+        rescore=rescore_path,
+        csv=csv_path,
+        map=map_path,
+        report=tmp_path / "report.md",
+        tolerance=0.5,
+    )
+    assert lb_apply.cmd_compare(args) == 0
+    assert "Result: pass" in args.report.read_text()
+    payload = json.loads(rescore_path.read_text())
+    payload["results"]["pa"]["scores"][selected.dimensions[0]] = 60.0
+    rescore_path.write_text(json.dumps(payload))
+    assert lb_apply.cmd_compare(args) == 1  # Score validation remains independent of coverage.
+    payload["results"]["pa"] = {"error": "Published outputs unavailable"}
+    rescore_path.write_text(json.dumps(payload))
+    assert lb_apply.cmd_compare(args) == 1
+
+
+def test_hf_results_presence_is_required(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from huggingface_hub import HfApi
+
+    rmap = _map(MapEntry("A", "verified", "pa", SHA))
+    monkeypatch.setattr(HfApi, "list_repo_tree", lambda *a, **kw: [SimpleNamespace(path="results/pa/table.jsonl")])
+    assert lb_check.hf_errors(rmap) == []
+    monkeypatch.setattr(HfApi, "list_repo_tree", lambda *a, **kw: [SimpleNamespace(path="results/pa/README.md")])
+    assert "has no <category>.jsonl files" in lb_check.hf_errors(rmap)[0]
 
 
 def test_merge_combines_shards_from_one_run(tmp_path: Path) -> None:
@@ -190,3 +243,139 @@ def test_ground_truth_download_retries_dropped_connections(tmp_path: Path, monke
     assert len(calls) == 2 and calls[0]["max_workers"] == rescore.GT_DOWNLOAD_WORKERS
     assert (path / ".complete").read_text() == SHA
     assert rescore.ground_truth("org/data", SHA, tmp_path, None) == path and len(calls) == 2  # cached
+
+
+def test_repo_v2_leaderboard_is_consistent_with_its_results_map() -> None:
+    _, rows = load_csv(V2.csv_path)
+    rmap = load_map(V2.map_path)
+    assert lb_check.static_errors(rows, rmap, V2) == []
+    assert lb_check.verified_column_errors(rows, rmap) == []
+    assert rmap.results_repo == "llamaindex/ParseBench-2-results" and rmap.data_repo == "llamaindex/ParseBench-2"
+
+
+def test_v2_board_uses_the_six_parsebench_2_dimensions() -> None:
+    assert V2.dimensions == ("Text", "Formatting", "Tables", "Charts", "Visual_Grounding", "Forms")
+    assert overall(dict(zip(V2.dimensions, [10.0, 20.0, 30.0, 40.0, 50.0, 60.0], strict=True)), V2) == 35.0
+
+
+def test_v2_new_values_average_six_dimensions() -> None:
+    result = {"scores": dict.fromkeys(V2.dimensions, 60.004)}
+    old = dict.fromkeys(["Overall", *V2.dimensions], 50.0)
+    new = lb_apply.new_values(result, old, V2)
+    assert all(new[c] == 60.0 for c in V2.dimensions) and new["Overall"] == 60.0
+
+
+def test_v2_static_errors_name_the_v2_files() -> None:
+    errors = "\n".join(lb_check.static_errors([_v2_row("A"), _v2_row("A")], _map(), V2))
+    assert "leaderboard-v2.csv has duplicate Provider 'A'" in errors
+    assert "has no entry in results-v2.yaml" in errors
+
+
+def test_apply_refuses_a_rescore_of_the_other_board(tmp_path: Path) -> None:
+    rescore = tmp_path / "rescore.json"
+    rescore.write_text(json.dumps({"board": "v1", "results": {}}))
+    args = lb_apply.argparse.Namespace(rescore=rescore, csv=V2.csv_path, map=V2.map_path, report=None, board="v2")
+    with pytest.raises(SystemExit, match="v1 re-score given for --board v2"):
+        lb_apply.cmd_compare(args)
+
+
+def test_v2_map_header_names_the_v2_csv(tmp_path: Path) -> None:
+    path = tmp_path / V2.map_path.name
+    save_map(_map(MapEntry("A", "unverified")), path)
+    assert "every leaderboard-v2.csv row" in path.read_text()
+
+
+def test_map_keeps_run_dates(tmp_path: Path) -> None:
+    path = tmp_path / "results.yaml"
+    entry = MapEntry("A", "verified", "pa", SHA, run_dates="2026-11-02 to 2026-11-04")
+    save_map(_map(entry, MapEntry("U", "unverified")), path)
+    rows = load_map(path).rows
+    assert rows[0].run_dates == "2026-11-02 to 2026-11-04"
+    assert rows[1].run_dates is None
+
+
+def _v2_row(provider: str) -> dict[str, str]:
+    return {"Provider": provider, "Category": "X", "Overall": "50.00", **dict.fromkeys(V2.dimensions, "50.00")}
+
+
+def test_rescore_resolves_a_relative_gt_cache(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """`--next` resolves test_cases_dir against the results folder, so the cache path must be absolute."""
+    import rescore
+
+    seen = {}
+    monkeypatch.setattr(rescore, "cmd_run", lambda args: seen.setdefault("gt_cache", args.gt_cache) and 0)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "argv", ["rescore.py", "run", "--gt-cache", ".cache/gt", "--out", "r.json"])
+    rescore.main()
+    assert seen["gt_cache"] == tmp_path.resolve() / ".cache/gt"
+
+
+def _published(tmp_path: Path, records: dict[str, list[str]], failed: object | None = None) -> Path:
+    results = tmp_path / "hf" / "results" / "p"
+    results.mkdir(parents=True)
+    for category, ids in records.items():
+        lines = [json.dumps({"request": {"example_id": i}}) for i in ids]
+        (results / f"{category}.jsonl").write_text("\n".join(lines) + "\n")
+    if failed is not None:
+        (results / "failed.json").write_text(json.dumps(failed))
+    tools = tmp_path / "hf" / "tools"
+    tools.mkdir()
+    (tools / "explode.py").write_text("")
+    return results
+
+
+def test_recorded_failures_are_validated(tmp_path: Path) -> None:
+    import rescore
+
+    records = {"chart": {"chart/a"}}
+    results = _published(tmp_path, {"chart": ["chart/a"]})
+    assert rescore.recorded_failures(results, records) == {}  # no file: unchanged behaviour
+    ok = {"chart": [{"id": "chart/b", "error": "timeout"}]}
+    (results / "failed.json").write_text(json.dumps(ok))
+    assert rescore.recorded_failures(results, records) == {"chart": {"chart/b"}}
+    for bad in [
+        {"chart": [{"id": "chart/a", "error": "timeout"}]},  # also a published record
+        {"chart": [{"id": "chart/b", "error": "timeout"}, {"id": "chart/b", "error": "timeout"}]},
+        {"chart": [{"id": "text/b", "error": "timeout"}]},
+        {"chart": [{"id": "chart/b", "error": "Timeout after 1800 s"}]},
+        {"chart": [{"id": "chart/b", "error": "timeout", "output": ""}]},
+        {"charts": [{"id": "charts/b", "error": "timeout"}]},
+    ]:
+        (results / "failed.json").write_text(json.dumps(bad))
+        with pytest.raises(ValueError):
+            rescore.recorded_failures(results, records)
+
+
+def _rescore_with(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failed: object | None) -> dict:
+    """Re-score one pipeline whose chart GT is chart/a..chart/d with records for a and b only."""
+    import rescore
+
+    _published(tmp_path, {c: [f"{c}/a", f"{c}/b"] for c in ("table", "chart", "text", "layout")}, failed)
+    monkeypatch.setattr(rescore, "_download", lambda *a, **k: tmp_path / "hf")
+
+    def fake_evaluate(output_dir: Path, data_dir: Path, group: str, report_dir: Path) -> dict:
+        category = rescore.CATEGORY_FOR_GROUP[group]
+        ids = [f"{category}/{s}" for s in "abcd"]
+        per_example = [
+            {"test_id": i, "example_id": i, "pipeline_name": "p", "product_type": "parse", "success": True} for i in ids
+        ]
+        return {"aggregate_metrics": {}, "per_example_results": per_example, "total_examples": 4}
+
+    monkeypatch.setattr(rescore, "_evaluate", fake_evaluate)
+    return rescore.rescore_pipeline("p", results_repo="r", results_revision=SHA, data_dir=tmp_path, work_dir=tmp_path)
+
+
+def test_recorded_failures_count_as_published_but_omissions_stay_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    failed = {"chart": [{"id": "chart/c", "error": "timeout"}, {"id": "chart/d", "error": "timeout"}]}
+    details = _rescore_with(tmp_path, monkeypatch, failed)["details"]
+    assert details["Charts"]["published"] == 4 and details["Charts"]["recorded_failures"] == 2
+    assert details["Tables"]["published"] == 2  # tables c and d have neither a record nor a failure entry
+
+
+def test_recorded_failures_outside_the_ground_truth_are_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with pytest.raises(ValueError, match="not in the ground truth"):
+        _rescore_with(tmp_path, monkeypatch, {"chart": [{"id": "chart/zz", "error": "timeout"}]})

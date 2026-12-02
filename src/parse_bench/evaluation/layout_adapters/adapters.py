@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -34,6 +35,7 @@ from parse_bench.schemas.layout_detection_output import (
     LayoutTableContent,
     LayoutTextContent,
 )
+from parse_bench.schemas.layout_ontology import CANONICAL_TO_CORE, CanonicalLabel
 from parse_bench.schemas.parse_output import ParseLayoutPageIR, ParseOutput
 from parse_bench.schemas.pipeline_io import InferenceResult
 from parse_bench.test_cases.schema import TestCase
@@ -1255,13 +1257,24 @@ class Qwen3VLLayoutAdapter(LayoutAdapter):
         )
 
 
+def _canonical_to_core(label: str) -> CanonicalLabel | None:
+    try:
+        return CANONICAL_TO_CORE.get(CanonicalLabel(label))
+    except ValueError:
+        return None
+
+
 def _parse_with_layout_to_layout_output(
     inference_result: InferenceResult,
     *,
     model: LayoutDetectionModel,
     page_filter: int | None = None,
 ) -> LayoutOutput:
-    """Shared conversion for LLM parse_with_layout adapters (Google/OpenAI/Anthropic)."""
+    """Shared conversion for LLM parse_with_layout adapters (Google/OpenAI/Anthropic).
+
+    Canonical17 labels outside Core11 (``Code``, ``Document Index``, ...) map to their Core11 class; passed
+    through, the label mapper would reject the whole page.
+    """
     # Handle LayoutOutput (e.g. from multi-task re-evaluation)
     if isinstance(inference_result.output, LayoutOutput):
         return filter_layout_output(inference_result.output, page_filter)
@@ -1294,6 +1307,10 @@ def _parse_with_layout_to_layout_output(
 
                 lookup_key = str_label.lower().replace("-", "_")
                 qwen_enum = QWEN3VL_STR_TO_LABEL.get(lookup_key)
+                if qwen_enum is None:
+                    core = _canonical_to_core(str_label)
+                    if core is not None:
+                        qwen_enum = QWEN3VL_STR_TO_LABEL.get(core.value.lower().replace("-", "_"))
                 int_label = str(int(qwen_enum)) if qwen_enum is not None else str_label
 
                 # Convert normalized [0,1] xywh -> pixel xyxy
@@ -1514,6 +1531,28 @@ class DeepSeekLayoutAdapter(LayoutAdapter):
         )
 
 
+@register_layout_adapter("tencent_hy", priority=90)
+class TencentHYLayoutAdapter(DeepSeekLayoutAdapter):
+    """Adapter for the Tencent Hy (TokenHub) ``parse_with_layout`` pipelines.
+
+    The provider reuses the DeepSeek parse path, so its output has the same
+    ``<div data-bbox data-label>`` layout but a ``hy*`` model id, which no
+    other adapter matches.
+    """
+
+    @classmethod
+    def matches(cls, inference_result: InferenceResult) -> bool:
+        if not isinstance(inference_result.output, ParseOutput):
+            return False
+        if not inference_result.output.layout_pages:
+            return False
+        raw_output = inference_result.raw_output
+        if not isinstance(raw_output, dict):
+            return False
+        model = raw_output.get("model", "")
+        return isinstance(model, str) and model.startswith("hy") and raw_output.get("mode") == "parse_with_layout"
+
+
 @register_layout_adapter("nemotron_parse_3_5", priority=90)
 class NemotronParse35LayoutAdapter(HunyuanOcrLayoutAdapter):
     """Project Nemotron 3.5 Parse ``layout_pages`` like HunyuanOCR: Canonical17 labels kept as strings.
@@ -1655,6 +1694,17 @@ class AnthropicLayoutAdapter(LayoutAdapter):
             model=LayoutDetectionModel.ANTHROPIC_LAYOUT,
             page_filter=page_filter,
         )
+
+
+@register_layout_adapter("meta", priority=90)
+class MetaLayoutAdapter(OpenAILayoutAdapter):
+    """Extract LayoutOutput from the Meta Muse ``parse_with_layout*`` PARSE pipelines.
+
+    The ``meta`` provider parses through the OpenAI provider's Responses layout path, so
+    its ``layout_pages`` match OpenAI's. The key must stay registered: the matcher fallback
+    resolves these results to ``LlamaParseLayoutAdapter``, which reads the empty item ``md``
+    and scores every element's attribution as 0.
+    """
 
 
 @register_layout_adapter("reducto", priority=90)
@@ -2683,8 +2733,74 @@ class UnstructuredLayoutAdapter(LayoutAdapter):
         )
 
 
+# Lowercase HTML tags only: document text has its own angle brackets (template placeholders like
+# `<PL Number>`, XML samples like `<MARK Position=...>`), and vendor HTML is lowercase.
+_BLOCK_TAGS = frozenset(
+    {
+        "p",
+        "div",
+        "br",
+        "hr",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "ul",
+        "ol",
+        "li",
+        "dl",
+        "dt",
+        "dd",
+        "table",
+        "thead",
+        "tbody",
+        "tfoot",
+        "tr",
+        "td",
+        "th",
+        "caption",
+        "blockquote",
+        "pre",
+        "figure",
+        "figcaption",
+        "img",
+        "section",
+        "header",
+        "footer",
+        "article",
+        "aside",
+        "nav",
+        "math",
+        "content-ref",
+    }
+)
+# Inline tags vanish without a space ("<b>Net</b>work" stays one word); block tags become a space.
+# <sub> / <sup> stay: the layout metric reads them itself (`L<sub>1</sub>` -> `l1`).
+_INLINE_TAGS = frozenset({"a", "abbr", "b", "code", "em", "font", "i", "mark", "s", "small", "span", "strong", "u"})
+_HTML_TAG = re.compile(r"</?([a-z][a-z0-9-]*)\b[^>]*>")
+
+
+def _block_html_to_text(text: str) -> str:
+    def replace(m: re.Match[str]) -> str:
+        tag = m.group(1)
+        if tag in _INLINE_TAGS:
+            return ""
+        if tag in _BLOCK_TAGS:
+            return " "
+        return m.group(0)  # sub / sup, and anything that is not HTML markup
+
+    return html.unescape(_HTML_TAG.sub(replace, text))
+
+
 def _build_vendor_content(label: str, text: str) -> LayoutTextContent | LayoutTableContent | None:
-    """Build content object from vendor layout element."""
+    """Build content object from vendor layout element.
+
+    Vendors that return block HTML (Datalab, Chandra) carry it as the element text; it is reduced
+    to plain text here, since the layout metric tokenizes text as is and would count tags and
+    attributes (``<p block-type="Text">``) as words.
+    """
     if not text:
         return None
     normalized = label.strip().lower()
@@ -2692,6 +2808,8 @@ def _build_vendor_content(label: str, text: str) -> LayoutTextContent | LayoutTa
         return LayoutTableContent(html=text)
     if normalized == "picture":
         return None
+    if any(m.group(1) in _BLOCK_TAGS or m.group(1) in _INLINE_TAGS for m in _HTML_TAG.finditer(text)):
+        text = _block_html_to_text(text)
     return LayoutTextContent(text=text)
 
 
@@ -3293,6 +3411,36 @@ class QwenLayoutAdapter(LayoutAdapter):
         )
 
 
+@register_layout_adapter("lightonocr3", priority=90)
+class LightOnOcr3LayoutAdapter(Gemma4LayoutAdapter):
+    """Extract LayoutOutput from the ``lightonocr3`` (shared label map) PARSE pipelines.
+
+    The provider fills ``layout_pages`` with Canonical17 labels and normalized boxes, so
+    this reuses the shared parse_with_layout conversion (Qwen3-VL class indices) under the
+    OpenAI-compatible VLM layout model, unlike ``lightonocr-3``, which keeps raw labels.
+    """
+
+    @classmethod
+    def matches(cls, inference_result: InferenceResult) -> bool:
+        if not isinstance(inference_result.output, ParseOutput) or not inference_result.output.layout_pages:
+            return False
+        raw_output = inference_result.raw_output
+        config = raw_output.get("_config", {}) if isinstance(raw_output, dict) else {}
+        return isinstance(config, dict) and str(config.get("model", "")).startswith("lightonocr-3")
+
+    def to_layout_output(
+        self,
+        inference_result: InferenceResult,
+        *,
+        page_filter: int | None = None,
+    ) -> LayoutOutput:
+        return _parse_with_layout_to_layout_output(
+            inference_result,
+            model=LayoutDetectionModel.OPENAI_COMPATIBLE_VLM_LAYOUT,
+            page_filter=page_filter,
+        )
+
+
 @register_layout_adapter("mineru25", priority=90)
 class MinerU25LayoutAdapter(LayoutAdapter):
     """Adapter that extracts LayoutOutput from MinerU 2.5 ParseOutput.layout_pages.
@@ -3385,6 +3533,17 @@ _NANO_LAYOUT_LABEL_TO_CANONICAL = {
     "Chart": "Picture",
     "Flowchart": "Picture",
 }
+
+
+@register_layout_adapter("mineru2605pro", priority=90)
+class MinerU2605ProLayoutAdapter(MinerU25LayoutAdapter):
+    """Extract LayoutOutput from MinerU2.5-Pro ``ParseOutput.layout_pages`` for cross-eval.
+
+    The ``mineru2605pro`` PARSE provider writes the same layout_pages as MinerU 2.5: item
+    boxes normalized to [0,1] on pages whose width and height are in pixels. Without this
+    key the matcher fallback picks ``LlamaParseLayoutAdapter``, which divides those boxes by
+    the pixel size again and reads every block at [0,0,0,0].
+    """
 
 
 @register_layout_adapter(
@@ -3736,7 +3895,7 @@ class InfinityParser2LayoutAdapter(LayoutAdapter):
         )
 
 
-@register_layout_adapter("liteparse", priority=90)
+@register_layout_adapter("liteparse", "indra", "marker", priority=90)
 class LiteParseLayoutAdapter(LayoutAdapter):
     """Extract layout predictions from LiteParse ``--extract-blocks`` output.
 
@@ -4039,6 +4198,18 @@ class NutrientDwsLayoutAdapter(LayoutAdapter):
             predictions=predictions,
             markdown="\n\n".join(markdown_parts),
         )
+
+
+@register_layout_adapter("mistral_ocr", priority=90)
+class MistralOcrLayoutAdapter(NutrientDwsLayoutAdapter):
+    """Extract LayoutOutput from Mistral OCR ``ParseOutput.layout_pages`` for cross-eval.
+
+    The ``mistral_ocr`` PARSE provider maps each page's ``blocks`` into
+    ``layout_pages`` with normalized [0,1] xywh segments, canonical labels and the
+    block text, which is the shape the Nutrient conversion reads. The key must
+    stay registered: the matcher fallback resolves Mistral results to
+    ``LlamaParseLayoutAdapter``, which reads no attribution blocks from them.
+    """
 
 
 @register_layout_adapter("upstage", priority=90)

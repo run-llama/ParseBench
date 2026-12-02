@@ -210,7 +210,12 @@ def _load_jsonl_dataset(root_dir: Path) -> list[TestCase]:
                         pdf_groups[group_key]["tags"].append(t)
 
             # Extract table-specific rule metadata (e.g. allow_splitting_ambiguous_merged_tables)
-            for meta_key in ("allow_splitting_ambiguous_merged_tables", "trm_unsupported", "max_top_title_rows"):
+            for meta_key in (
+                "allow_splitting_ambiguous_merged_tables",
+                "trm_unsupported",
+                "max_top_title_rows",
+                "allow_merged_sub_rows",
+            ):
                 if meta_key in rule_data:
                     pdf_groups[group_key]["rule_meta"][meta_key] = rule_data[meta_key]
 
@@ -271,6 +276,7 @@ def _load_jsonl_dataset(root_dir: Path) -> list[TestCase]:
                 allow_splitting_ambiguous_merged_tables=rule_meta.get("allow_splitting_ambiguous_merged_tables", False),
                 trm_unsupported=rule_meta.get("trm_unsupported", False),
                 max_top_title_rows=rule_meta.get("max_top_title_rows", 1),
+                allow_merged_sub_rows=rule_meta.get("allow_merged_sub_rows", False),
             )
         test_cases.append(tc)
 
@@ -344,8 +350,8 @@ def load_test_case(
     has_layout_rules = any(r.get("type") == "layout" for r in test_rules)
 
     # If data_schema is present, keep it as an EXTRACT test case unless the
-    # caller is explicitly loading this corpus for PARSE/LAYOUT_DETECTION and
-    # the file carries layout rules.
+    # caller is loading for PARSE/LAYOUT_DETECTION and the file carries layout
+    # rules; the layout case then keeps data_schema for its extract_field rules.
     prefer_layout_rules = bool(product_type_hint and product_type_hint.upper() in {"PARSE", "LAYOUT_DETECTION"})
     if data_schema and not (prefer_layout_rules and has_layout_rules):
         extract_case = ExtractTestCase(
@@ -383,6 +389,7 @@ def load_test_case(
             file_path=file_path,
             tags=all_tags,
             test_rules=test_rules,
+            data_schema=data_schema or None,
             ontology=test_config.get("ontology"),
             source_ontology=test_config.get("source_ontology"),
             source_dataset=test_config.get("source_dataset"),
@@ -431,6 +438,8 @@ def load_test_case(
         allow_splitting_ambiguous_merged_tables=test_config.get("allow_splitting_ambiguous_merged_tables", False),
         trm_unsupported=test_config.get("trm_unsupported", False),
         max_top_title_rows=test_config.get("max_top_title_rows", 1),
+        allow_merged_sub_rows=test_config.get("allow_merged_sub_rows", False),
+        metadata=test_config.get("metadata"),
     )
 
 
