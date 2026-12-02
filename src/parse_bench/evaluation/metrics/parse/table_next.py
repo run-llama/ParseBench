@@ -551,7 +551,13 @@ def _commas_dropped(ref: str) -> str | None:
 # A pure function of the cell (nx_norm reads no reading flag); table pairs ask for the same labels millions of times.
 @lru_cache(maxsize=1 << 18)
 def nx_digits(s: str) -> str:
-    return "|".join(_num_key(float(x)) for x in _RE_NUMS.findall(_ungroup(nx_norm(s))))
+    text = _ungroup(nx_norm(s))
+    first = _RE_NUMS.search(text)
+    # Only the leading parsed number gains a zero. Dots in identifiers and the
+    # unit tail keep their existing digit-fingerprint and unit-comparison policy.
+    if first and first.start() > 0 and text[first.start() - 1] == "." and nx_number(text) is not None:
+        text = text[: first.start() - 1] + "0" + text[first.start() - 1 :]
+    return "|".join(_num_key(float(x)) for x in _RE_NUMS.findall(text))
 
 
 @dataclass(frozen=True)
@@ -564,7 +570,7 @@ class Number:
 
 _RE_CURRENCY = re.compile("[$€£¥]")
 _RE_GROUP = re.compile(rf"([0-9])[, ](?=[0-9]{{3}}{_NOT_W})")
-_RE_NUMBER = re.compile(rf"([<>]?){_S}*(-?[0-9]+(?:\.[0-9]+)?){_S}*(%?){_S}*(.*)\Z")
+_RE_NUMBER = re.compile(rf"([<>]?){_S}*(-?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)){_S}*(%?){_S}*(.*)\Z")
 # An accounting negative: the whole cell in parentheses, its percent sign inside or after them ("(9%)", "(9)%").
 _RE_PAREN = re.compile(r"\((.*)\)(%?)\Z")
 
