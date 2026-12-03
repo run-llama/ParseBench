@@ -363,6 +363,20 @@ def register_parse_pipelines(register_fn) -> None:  # type: ignore[no-untyped-de
         )
     )
 
+    # Granite Docling V2 checkpoints served behind the same /predict contract as docling_parse.
+    for granite_pipeline_name in ("granite_docling_v2_2b", "granite_docling_v2_500m"):
+        register_fn(
+            PipelineSpec(
+                pipeline_name=granite_pipeline_name,
+                provider_name="docling_parse",
+                product_type=ProductType.PARSE,
+                config={
+                    "endpoint_url": "",  # Set via environment or override
+                    "timeout": 1200,
+                },
+            )
+        )
+
     # =========================================================================
     # Docling Serve
     # =========================================================================
