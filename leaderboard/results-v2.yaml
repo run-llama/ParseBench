@@ -193,7 +193,7 @@ rows:
 - provider: PaddleOCR-VL 1.8
   status: verified
   pipeline: paddleocr_vl_1_8_pipeline
-  results_revision: b1b9fefc0458e491f90ea46ffc16f6460d9b77f1
+  results_revision: e5ebf26c9332b9c78ab9d41285706702d8e5291e
   run_dates: '2026-12-03'
 - provider: Claude Haiku 5.5
   status: verified
