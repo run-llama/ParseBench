@@ -6,6 +6,9 @@ All notable changes to `parse-bench` are recorded here. The format follows
 
 ## [Unreleased]
 
+### Scoring
+- Forms: a form table whose rows are numbered 1, 2, 3 under column captions printed with the same numbers (`1 Name` | `2 Amount`) is no longer read as a block-per-row layout. Each numbered caption cell looked like "row k's id followed by a caption", so rows 1..k all took the header row as their block and read the first data row's values: a correct output lost 5–16 points on such a table. One output row now opens at most one reference row's block. No page of the v2.11 Forms or Fillable Forms subsets changes score (checked on two pipelines' saved outputs).
+
 ## [2.2.4] - 2026-11-27
 
 ### Scoring

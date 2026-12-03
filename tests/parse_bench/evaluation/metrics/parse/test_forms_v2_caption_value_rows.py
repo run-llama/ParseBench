@@ -116,3 +116,18 @@ def test_rowspan_caption_reads_the_cell_under_its_span():
 
 def test_wrong_value_under_a_rowspan_caption_stays_critical():
     assert _charged(PARENT, _parent_md(("Spouse", "Tanaka", "Nora Lee"))) == [("wrong value", "critical")]
+
+
+def test_numbered_column_captions_over_numbered_rows_are_no_row_blocks():
+    """Bug: a header cell ``1 Kota Domisili`` over rows numbered 1, 2, 3 was read as row 1's printed id followed by a
+    caption, so rows 1..3 shared the header row as their block and all read the first data row's values."""
+    cols = ["1 Kota Domisili", "2 Jumlah Lembar", "3 Tanggal Mulai"]
+    filled = {(2, 0): "Padang", (3, 2): "12.03.2025"}
+    rows = [[str(r), *({"items": [_text("", filled.get((r, c)))]} for c in range(3))] for r in range(1, 7)]
+    ref = _page({"type": "table", "columns": ["", *cols], "rows": rows})
+    head = "<tr><th></th>" + "".join(f"<th>{c}</th>" for c in cols) + "</tr>"
+    body = "".join(
+        f"<tr><th>{r}</th>" + "".join(f"<td>{filled.get((r, c), '[___]')}</td>" for c in range(3)) + "</tr>"
+        for r in range(1, 7)
+    )
+    assert _charged(ref, f"<table>{head}{body}</table>") == []
