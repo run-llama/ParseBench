@@ -61,14 +61,14 @@ _Top 10 by Overall score. For the full sortable, filterable leaderboard, see [pa
 
 | Rank | Provider | Category | Overall | Text | Formatting | Tables | Charts | Visual Ground. | Forms | ¢ / Page |
 |---:|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| 1 | LlamaParse (Agentic Plus) | Document Parsers | 91.25 | 90.56 | 93.62 | 94.75 | 92.65 | 88.23 | 87.72 | 2.81¢ |
-| 2 | Claude Opus 5.5 | Vision Models | 87.55 | 92.95 | 89.40 | 94.23 | 74.24 | 89.17 | 85.29 | 6.49¢ |
-| 3 | LlamaParse (Agentic) | Document Parsers | 87.25 | 87.20 | 92.77 | 89.94 | 77.33 | 89.17 | 87.06 | 1.25¢ |
-| 4 | Reducto (r-1) | Document Parsers | 86.67 | 82.60 | 92.47 | 91.00 | 78.40 | 89.90 | 85.67 | 1.00¢ |
-| 5 | LlamaParse (Cost Effective) | Document Parsers | 85.77 | 85.69 | 91.96 | 87.25 | 72.96 | 89.49 | 87.29 | 0.38¢ |
+| 1 | LlamaParse (Agentic Plus) | Document Parsers | 91.69 | 90.92 | 94.47 | 94.88 | 94.00 | 87.93 | 87.92 | 2.81¢ |
+| 2 | LlamaParse (Agentic) | Document Parsers | 88.48 | 90.16 | 93.72 | 91.65 | 77.46 | 89.36 | 88.53 | 1.25¢ |
+| 3 | Reducto (r-1) | Document Parsers | 87.82 | 88.88 | 92.69 | 91.08 | 78.65 | 89.94 | 85.69 | 1.00¢ |
+| 4 | Claude Opus 5.5 | Vision Models | 87.55 | 92.95 | 89.40 | 94.23 | 74.24 | 89.17 | 85.29 | 6.49¢ |
+| 5 | LlamaParse (Cost Effective) | Document Parsers | 86.63 | 88.35 | 93.28 | 89.01 | 73.14 | 87.81 | 88.15 | 0.38¢ |
 | 6 | Gemini 4 argon (low) | Vision Models | 85.74 | 89.87 | 89.24 | 92.88 | 68.22 | 89.75 | 84.46 | 2.68¢ |
 | 7 | OCRia-1 | Open Weight | 85.59 | 88.04 | 91.61 | 86.31 | 77.66 | 85.96 | 83.98 | — |
-| 8 | Reducto | Document Parsers | 85.23 | 81.95 | 82.61 | 84.95 | 89.21 | 85.96 | 86.71 | 3.00¢ |
+| 8 | Reducto | Document Parsers | 85.29 | 81.83 | 82.55 | 85.13 | 89.47 | 85.80 | 86.96 | 3.00¢ |
 | 9 | Datalab (Accurate) | Document Parsers | 84.53 | 91.32 | 92.57 | 90.41 | 67.72 | 82.37 | 82.82 | 1.00¢ |
 | 10 | Extend (Parse 2) | Document Parsers | 84.44 | 80.27 | 83.40 | 84.22 | 85.27 | 85.47 | 88.01 | 2.50¢ |
 <!-- LEADERBOARD-V2:END -->
