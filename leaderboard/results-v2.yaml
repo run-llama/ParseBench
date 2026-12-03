@@ -313,3 +313,13 @@ rows:
   pipeline: hy4_flash_parse_with_layout
   results_revision: refs/pr/21
   run_dates: 2026-11-20 to 2026-11-23
+- provider: Granite Docling V2 2B
+  status: verified
+  pipeline: granite_docling_v2_2b
+  results_revision: e278d1b8900595dbc65f37aa69ef266c9b821be0
+  run_dates: '2026-12-03'
+- provider: Granite Docling V2 500M
+  status: verified
+  pipeline: granite_docling_v2_500m
+  results_revision: b784a2be25239f9235ea6990396ba6ae9006a4b1
+  run_dates: '2026-12-03'
