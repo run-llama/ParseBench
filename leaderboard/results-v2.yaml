@@ -18,13 +18,13 @@ rows:
 - provider: LlamaParse (Agentic Plus)
   status: verified
   pipeline: llamaparse_agentic_plus
-  results_revision: 23bfeda85210ab620b6302562aaa83c4927bff9e
-  run_dates: 2026-11-02 to 2026-11-11
+  results_revision: refs/pr/27
+  run_dates: 2026-12-02 to 2026-12-03
 - provider: LlamaParse (Agentic)
   status: verified
   pipeline: llamaparse_agentic
-  results_revision: 23bfeda85210ab620b6302562aaa83c4927bff9e
-  run_dates: 2026-11-02 to 2026-11-10
+  results_revision: refs/pr/27
+  run_dates: '2026-12-02'
 - provider: Claude Opus 5.5
   status: verified
   pipeline: anthropic_opus_5_5_parse_with_layout
@@ -33,8 +33,8 @@ rows:
 - provider: LlamaParse (Cost Effective)
   status: verified
   pipeline: llamaparse_cost_effective
-  results_revision: 23bfeda85210ab620b6302562aaa83c4927bff9e
-  run_dates: '2026-11-10'
+  results_revision: refs/pr/27
+  run_dates: '2026-12-02'
 - provider: Gemini 4 argon (low)
   status: verified
   pipeline: gemini_4_argon_thinking_low_parse_with_layout_file
@@ -43,8 +43,8 @@ rows:
 - provider: Reducto
   status: verified
   pipeline: reducto_agentic
-  results_revision: 23bfeda85210ab620b6302562aaa83c4927bff9e
-  run_dates: 2026-10-27 to 2026-11-06
+  results_revision: refs/pr/27
+  run_dates: '2026-12-02'
 - provider: Extend (Parse 2)
   status: verified
   pipeline: extend_parse_2
@@ -98,8 +98,8 @@ rows:
 - provider: Reducto (r-1)
   status: verified
   pipeline: reducto_r1
-  results_revision: 80df59e43b88c4474a1c9b90d0315edc70b2b1f8
-  run_dates: '2026-11-12'
+  results_revision: refs/pr/27
+  run_dates: 2026-12-02 to 2026-12-03
 - provider: Gemini 3 Flash (minimal)
   status: verified
   pipeline: google_gemini_3_flash_thinking_minimal_parse_with_layout_file
@@ -178,8 +178,8 @@ rows:
 - provider: Reducto (r-1-mini)
   status: verified
   pipeline: reducto_r1_mini
-  results_revision: 23bfeda85210ab620b6302562aaa83c4927bff9e
-  run_dates: 2026-11-04 to 2026-11-06
+  results_revision: refs/pr/27
+  run_dates: '2026-12-03'
 - provider: LandingAI
   status: verified
   pipeline: landingai_parse
@@ -218,8 +218,8 @@ rows:
 - provider: Reducto (non-agentic)
   status: verified
   pipeline: reducto
-  results_revision: 23bfeda85210ab620b6302562aaa83c4927bff9e
-  run_dates: 2026-10-27 to 2026-11-06
+  results_revision: refs/pr/27
+  run_dates: '2026-12-02'
 - provider: Azure Document Intelligence (layout)
   status: verified
   pipeline: azure_di_layout
