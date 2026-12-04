@@ -321,10 +321,10 @@ rows:
 - provider: Granite Docling V2 2B
   status: verified
   pipeline: granite_docling_v2_2b
-  results_revision: e278d1b8900595dbc65f37aa69ef266c9b821be0
-  run_dates: '2026-12-03'
+  results_revision: 22b0b68844fcaefd7e4b2fe5406693be157ee86c
+  run_dates: '2026-12-04'
 - provider: Granite Docling V2 500M
   status: verified
   pipeline: granite_docling_v2_500m
-  results_revision: b784a2be25239f9235ea6990396ba6ae9006a4b1
-  run_dates: '2026-12-03'
+  results_revision: 7d678ec75d777fc845d257f73c9df2d7016c7884
+  run_dates: '2026-12-04'

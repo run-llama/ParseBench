@@ -53,12 +53,12 @@ Reducto (non-agentic),Document Parsers,67.72,79.35,79.74,73.49,1.97,85.73,86.04,
 Azure Document Intelligence (layout),Document Parsers,67.17,80.05,77.81,77.60,1.49,83.92,82.17,1.000,yes
 TeleOCR,Open Weight,66.17,65.68,76.79,78.84,14.52,87.02,74.14,,yes
 Unlimited-OCR-2,Open Weight,65.93,78.94,79.30,75.15,1.24,85.38,75.58,,yes
+Granite Docling V2 2B,Open Weight,65.51,76.30,78.77,71.67,0.76,83.79,81.76,,yes
 dots.mocr,Open Weight,64.43,86.46,80.65,83.43,0.78,67.88,67.38,,yes
 Gemini 3.1 Flash-Lite,Vision Models,64.09,84.15,79.30,79.80,12.21,49.95,79.14,0.389,yes
-Granite Docling V2 2B,Open Weight,64.37,76.02,78.81,71.50,0.76,82.44,76.71,,yes
 Qwen3.8 27B,Open Weight,62.84,81.72,77.24,36.74,41.49,66.10,73.78,,yes
 Gemini 3.5 Flash-Lite,Vision Models,62.58,79.41,78.70,72.26,5.05,63.90,76.15,0.717,yes
-Granite Docling V2 500M,Open Weight,61.61,71.11,77.33,67.89,1.28,77.36,74.68,,yes
+Granite Docling V2 500M,Open Weight,62.62,71.25,77.42,67.65,1.28,78.81,79.32,,yes
 LiteParse + OCRia-nano-1,Open Weight,59.74,68.63,82.19,59.50,3.16,72.39,72.55,,yes
 Falcon-OCR,Open Weight,58.19,64.79,75.94,72.58,0.69,64.56,70.58,,yes
 jina-ocr-v1,Open Weight,49.08,75.21,79.89,55.01,8.73,0.00,75.64,,yes
