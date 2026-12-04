@@ -73,7 +73,7 @@ rows:
 - provider: Datalab (Fast)
   status: verified
   pipeline: datalab_fast
-  results_revision: 71a813f6da5cabcaa4d19877a248067b08bf6de7
+  results_revision: d02aa55a3d98be1ddcb185072d635603c5cbd972
   run_dates: '2026-12-03'
 - provider: Infinity-Parser2 Pro
   status: verified
