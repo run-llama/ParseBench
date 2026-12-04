@@ -15,8 +15,8 @@ products, rule types and output models without forking parse-bench:
   provider's layout output maps onto the canonical ontology.
 - :func:`register_pipeline_resolver` — let the package resolve a result's
   ``pipeline_name`` to a provider key through the harness's own pipeline registry.
-- ``EvaluationRunner.register_evaluator(product_type, evaluator)`` — scoring for
-  a registered product.
+- ``runner.register_evaluator(product_type, evaluator)`` on an
+  ``EvaluationRunner`` instance — scoring for a registered product.
 
 Registrations take effect when the extension module is imported, so an
 extension package typically performs them in its top-level ``__init__``.
