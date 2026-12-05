@@ -363,6 +363,20 @@ def register_parse_pipelines(register_fn) -> None:  # type: ignore[no-untyped-de
         )
     )
 
+    # Granite Docling V2 checkpoints served behind the same /predict contract as docling_parse.
+    for granite_pipeline_name in ("granite_docling_v2_2b", "granite_docling_v2_500m"):
+        register_fn(
+            PipelineSpec(
+                pipeline_name=granite_pipeline_name,
+                provider_name="docling_parse",
+                product_type=ProductType.PARSE,
+                config={
+                    "endpoint_url": "",  # Set via environment or override
+                    "timeout": 1200,
+                },
+            )
+        )
+
     # =========================================================================
     # Docling Serve
     # =========================================================================
@@ -608,19 +622,20 @@ def register_parse_pipelines(register_fn) -> None:  # type: ignore[no-untyped-de
         )
     )
 
-    register_fn(
-        PipelineSpec(
-            pipeline_name="pymupdf4llm_markdown",
-            provider_name="pymupdf4llm",
-            product_type=ProductType.PARSE,
-            config={
-                "use_ocr": True,
-                "ocr_backend": "rapidocr",
-                "ocr_dpi": 150,
-                "table_output": "html",
-            },
+    for pipeline_name in ("pymupdf_markdown", "pymupdf4llm_markdown"):
+        register_fn(
+            PipelineSpec(
+                pipeline_name=pipeline_name,
+                provider_name="pymupdf4llm",
+                product_type=ProductType.PARSE,
+                config={
+                    "use_ocr": True,
+                    "ocr_backend": "rapidocr",
+                    "ocr_dpi": 150,
+                    "table_output": "html",
+                },
+            )
         )
-    )
 
     register_fn(
         PipelineSpec(
@@ -796,6 +811,18 @@ def register_parse_pipelines(register_fn) -> None:  # type: ignore[no-untyped-de
     register_fn(
         PipelineSpec(
             pipeline_name="paddleocr_vl_1_6_pipeline",
+            provider_name="paddleocr",
+            product_type=ProductType.PARSE,
+            config={
+                "api_format": "simple",
+            },
+        )
+    )
+
+    # PaddleOCR-VL 1.8 (0.9B) full pipeline (layout detection + per-region routing)
+    register_fn(
+        PipelineSpec(
+            pipeline_name="paddleocr_vl_1_8_pipeline",
             provider_name="paddleocr",
             product_type=ProductType.PARSE,
             config={
@@ -1496,6 +1523,20 @@ def register_parse_pipelines(register_fn) -> None:  # type: ignore[no-untyped-de
             product_type=ProductType.PARSE,
             config={
                 "model": "hy4",
+                "mode": "parse_with_layout",
+                "max_tokens": 32768,
+                "reasoning_effort": "high",
+            },
+        )
+    )
+
+    register_fn(
+        PipelineSpec(
+            pipeline_name="hy4_flash_parse_with_layout",
+            provider_name="tencent_hy",
+            product_type=ProductType.PARSE,
+            config={
+                "model": "hy4-flash",
                 "mode": "parse_with_layout",
                 "max_tokens": 32768,
                 "reasoning_effort": "high",
@@ -3382,7 +3423,7 @@ def register_parse_pipelines(register_fn) -> None:  # type: ignore[no-untyped-de
             pipeline_name="webcite",
             provider_name="webcite",
             product_type=ProductType.PARSE,
-            config={"timeout": 300, "mode": "standard"},
+            config={"timeout": 1500, "mode": "standard"},
         )
     )
     register_fn(
@@ -3390,7 +3431,7 @@ def register_parse_pipelines(register_fn) -> None:  # type: ignore[no-untyped-de
             pipeline_name="webcite_lite",
             provider_name="webcite",
             product_type=ProductType.PARSE,
-            config={"timeout": 300, "mode": "lite"},
+            config={"timeout": 1500, "mode": "lite"},
         )
     )
 

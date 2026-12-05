@@ -34,7 +34,7 @@ jobs:
     timeout-minutes: 300
     steps:
       - name: Check out the base branch (trusted code only)
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           fetch-depth: 0
@@ -50,7 +50,7 @@ jobs:
             if git cat-file -e "pr-head:$f" 2>/dev/null; then git show "pr-head:$f" > "$f"; fi
           done
 
-      - uses: astral-sh/setup-uv@v5
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
         with:
           enable-cache: true
           python-version: "3.12"
@@ -78,7 +78,7 @@ jobs:
 
       - name: Cache the ground truth
         if: steps.check.outputs.pipelines != ''
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .cache/leaderboard-gt
           key: leaderboard-gt-${{ steps.check.outputs.data_revision }}
@@ -97,7 +97,7 @@ jobs:
 
       - name: Cache the ParseBench 2 ground truth
         if: steps.check_v2.outputs.pipelines != ''
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .cache/leaderboard-gt-v2
           key: leaderboard-gt-v2-${{ steps.check_v2.outputs.data_revision }}

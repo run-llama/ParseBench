@@ -12,29 +12,29 @@
 
 results_repo: llamaindex/ParseBench-2-results
 data_repo: llamaindex/ParseBench-2
-data_revision: 2e95407575ba1ad6aa90842258482a561fae1b33
-scored_with: d6209dab930702c63f6dcf23eca02501a948d76b
+data_revision: 1eb046be709727ed0bbd6f8e0f343049123aec60
+scored_with: c9106aa76ddde61fe5ff436cf03850f8172366ea
 rows:
 - provider: Webcite
   status: verified
   pipeline: webcite
   results_revision: refs/pr/14
-  run_dates: '2026-11-18'
-- provider: LlamaParse (Agentic Plus)
-  status: verified
-  pipeline: llamaparse_agentic_plus
-  results_revision: 23bfeda85210ab620b6302562aaa83c4927bff9e
-  run_dates: 2026-11-02 to 2026-11-11
+  run_dates: 2026-11-18 to 2026-12-05
 - provider: Webcite (Lite)
   status: verified
   pipeline: webcite_lite
   results_revision: refs/pr/18
-  run_dates: 2026-11-19 to 2026-11-20
+  run_dates: 2026-11-19 to 2026-12-05
+- provider: LlamaParse (Agentic Plus)
+  status: verified
+  pipeline: llamaparse_agentic_plus
+  results_revision: refs/pr/27
+  run_dates: 2026-12-02 to 2026-12-03
 - provider: LlamaParse (Agentic)
   status: verified
   pipeline: llamaparse_agentic
-  results_revision: 23bfeda85210ab620b6302562aaa83c4927bff9e
-  run_dates: 2026-11-02 to 2026-11-10
+  results_revision: refs/pr/27
+  run_dates: '2026-12-02'
 - provider: Claude Opus 5.5
   status: verified
   pipeline: anthropic_opus_5_5_parse_with_layout
@@ -43,8 +43,8 @@ rows:
 - provider: LlamaParse (Cost Effective)
   status: verified
   pipeline: llamaparse_cost_effective
-  results_revision: 23bfeda85210ab620b6302562aaa83c4927bff9e
-  run_dates: '2026-11-10'
+  results_revision: refs/pr/27
+  run_dates: '2026-12-02'
 - provider: Gemini 4 argon (low)
   status: verified
   pipeline: gemini_4_argon_thinking_low_parse_with_layout_file
@@ -53,8 +53,8 @@ rows:
 - provider: Reducto
   status: verified
   pipeline: reducto_agentic
-  results_revision: 23bfeda85210ab620b6302562aaa83c4927bff9e
-  run_dates: 2026-10-27 to 2026-11-06
+  results_revision: refs/pr/27
+  run_dates: '2026-12-02'
 - provider: Extend (Parse 2)
   status: verified
   pipeline: extend_parse_2
@@ -108,8 +108,8 @@ rows:
 - provider: Reducto (r-1)
   status: verified
   pipeline: reducto_r1
-  results_revision: 80df59e43b88c4474a1c9b90d0315edc70b2b1f8
-  run_dates: '2026-11-12'
+  results_revision: refs/pr/27
+  run_dates: 2026-12-02 to 2026-12-03
 - provider: Gemini 3 Flash (minimal)
   status: verified
   pipeline: google_gemini_3_flash_thinking_minimal_parse_with_layout_file
@@ -188,8 +188,8 @@ rows:
 - provider: Reducto (r-1-mini)
   status: verified
   pipeline: reducto_r1_mini
-  results_revision: 23bfeda85210ab620b6302562aaa83c4927bff9e
-  run_dates: 2026-11-04 to 2026-11-06
+  results_revision: refs/pr/27
+  run_dates: '2026-12-03'
 - provider: LandingAI
   status: verified
   pipeline: landingai_parse
@@ -200,6 +200,11 @@ rows:
   pipeline: paddleocr_vl_1_6_pipeline
   results_revision: 23bfeda85210ab620b6302562aaa83c4927bff9e
   run_dates: 2026-11-01 to 2026-11-06
+- provider: PaddleOCR-VL 1.8
+  status: verified
+  pipeline: paddleocr_vl_1_8_pipeline
+  results_revision: 923c14a06e91b2d64a36e017c8e002ac65de0a07
+  run_dates: '2026-12-04'
 - provider: Claude Haiku 5.5
   status: verified
   pipeline: anthropic_haiku_5_5_parse_with_layout
@@ -223,8 +228,8 @@ rows:
 - provider: Reducto (non-agentic)
   status: verified
   pipeline: reducto
-  results_revision: 23bfeda85210ab620b6302562aaa83c4927bff9e
-  run_dates: 2026-10-27 to 2026-11-06
+  results_revision: refs/pr/27
+  run_dates: '2026-12-02'
 - provider: Azure Document Intelligence (layout)
   status: verified
   pipeline: azure_di_layout
@@ -318,3 +323,18 @@ rows:
   pipeline: liteparse_ocria_nano
   results_revision: e7cd5e1b785f617409416af564ceafeb2f43776d
   run_dates: '2026-11-23'
+- provider: Tencent Hy4 Flash (high)
+  status: verified
+  pipeline: hy4_flash_parse_with_layout
+  results_revision: refs/pr/21
+  run_dates: 2026-11-20 to 2026-11-23
+- provider: Granite Docling V2 2B
+  status: verified
+  pipeline: granite_docling_v2_2b
+  results_revision: 22b0b68844fcaefd7e4b2fe5406693be157ee86c
+  run_dates: '2026-12-04'
+- provider: Granite Docling V2 500M
+  status: verified
+  pipeline: granite_docling_v2_500m
+  results_revision: 7d678ec75d777fc845d257f73c9df2d7016c7884
+  run_dates: '2026-12-04'

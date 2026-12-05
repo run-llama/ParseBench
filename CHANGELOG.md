@@ -6,6 +6,18 @@ All notable changes to `parse-bench` are recorded here. The format follows
 
 ## [Unreleased]
 
+## [2.2.4] - 2026-11-27
+
+### Scoring
+- Forms: with the page's printed text (`metadata.printed_text`, added to every Forms page in dataset v2.11), a field answer made only of printed form text (an instruction, a caption, an input mask) is not charged as a claimed value. Every word must be on the page and none may be a word of any expected value. In a blank field it is printed text in a blank field (minor) rather than an invented value (critical). Where a value is due it is a lost value (major) rather than a wrong value (critical). Without the page text, verdicts are unchanged. On the v2.11 Forms pages this raises every pipeline's forms score by 1.2–2.9 points (fillable_forms 0.4–1.8). Rescore saved outputs with the same dataset to compare.
+- Forms: a field whose best copy states no value while another copy states a wrong one is charged that wrong value once, not as a lost value plus a contradicting copy.
+
+## [2.2.3] - 2026-11-26
+
+### Scoring
+- Text: page text an output writes inside image alt text is matched when the page prints the line more than once and the body has fewer copies than the reference (a line under a logo that the first paragraph repeats was read as a repeat of the body and reported omitted). When alt text holds an unbroken copy of page text with description around it and no number or identifier outside the copy, only the copy is read as text. This can change existing text scores; rescore saved outputs with the same dataset to compare.
+- Text: redaction markers read the same whatever their spelling. `[REDACTED]`, `[redacted]`, `[censored]`, `[redaction]`, `[blacked out]` and a bar drawn as a run of `█` all read as `[REDACTED]`; `[illegible]` and a marker left out are still charged, as a wrong or missing word: an upper-case `[REDACTED]` in a reference no longer makes another marker in its place a changed name (critical) per redaction. This can change existing text scores on pages with redactions; rescore saved outputs with the same dataset to compare.
+
 ## [2.2.2] - 2026-11-24
 
 ### Scoring
