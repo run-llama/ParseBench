@@ -3,7 +3,7 @@ LlamaParse (Agentic Plus),Document Parsers,91.69,90.92,94.47,94.88,94.00,87.93,8
 LlamaParse (Agentic),Document Parsers,88.48,90.16,93.72,91.65,77.46,89.36,88.53,1.250,yes
 Reducto (r-1),Document Parsers,87.82,88.88,92.69,91.08,78.65,89.94,85.69,1.000,yes
 Claude Opus 5.5,Vision Models,87.55,92.95,89.40,94.23,74.24,89.17,85.29,6.492,yes
-LlamaParse (Cost Effective),Document Parsers,86.63,88.35,93.28,89.01,73.14,87.81,88.15,0.375,yes
+LlamaParse (Cost Effective),Document Parsers,86.62,88.35,93.28,89.01,73.14,87.81,88.15,0.375,yes
 Gemini 4 argon (low),Vision Models,85.74,89.87,89.24,92.88,68.22,89.75,84.46,2.683,yes
 OCRia-1,Open Weight,85.59,88.04,91.61,86.31,77.66,85.96,83.98,,yes
 Reducto,Document Parsers,85.29,81.83,82.55,85.13,89.47,85.80,86.96,3.001,yes
