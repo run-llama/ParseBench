@@ -7,6 +7,7 @@ LlamaParse (Cost Effective),Document Parsers,88.39,88.10,93.36,90.05,80.28,90.02
 Gemini 4 argon (low),Vision Models,86.23,89.87,89.24,92.93,68.22,91.22,85.88,2.683,yes
 OCRia-1,Open Weight,86.02,88.04,91.61,86.35,77.66,87.22,85.21,,yes
 Reducto,Document Parsers,85.66,81.83,82.55,85.14,89.47,86.66,88.30,3.001,yes
+ReadAnyDoc,Document Parsers,85.05,89.52,88.97,92.69,78.90,74.33,85.87,0.541,yes
 Extend (Parse 2),Document Parsers,84.93,80.27,83.40,84.27,85.27,87.18,89.21,2.501,yes
 Pulse (Ultra 2),Document Parsers,84.64,86.17,88.70,84.85,86.89,77.05,84.19,1.500,yes
 Extend (Parse Light),Document Parsers,83.29,78.37,78.67,81.43,85.60,87.01,88.63,0.625,yes

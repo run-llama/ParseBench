@@ -3009,6 +3009,17 @@ def register_parse_pipelines(register_fn) -> None:  # type: ignore[no-untyped-de
         )
     )
 
+    # ReadAnyDoc: open-source library on the user's machine, Claude Haiku 5.5 on the user's key (default model),
+    # chart agent on (same option as reducto_agentic_chart). Needs `pip install "readanydoc[engine]>=0.4.13"`.
+    register_fn(
+        PipelineSpec(
+            pipeline_name="readanydoc",
+            provider_name="readanydoc",
+            product_type=ProductType.PARSE,
+            config={"mode": "engine", "table_output_format": "html", "advanced_chart_agent": True},
+        )
+    )
+
     # =========================================================================
     # MinerU 2.5 (opendatalab/MinerU2.5-2509-1.2B, 1.2B Qwen2-VL derivative)
     # =========================================================================
