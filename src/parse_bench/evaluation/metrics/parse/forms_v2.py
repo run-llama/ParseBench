@@ -3806,6 +3806,10 @@ def row_blocks(
             for r, hk in ids.items():
                 if r not in starts and hk and keys != hk and keys[: len(hk)] == hk and _caption_spans(forms, out, cell):
                     starts[r] = orow
+    # one output row opens one reference row's block: rows numbered 1, 2, 3 under captions printed with the same
+    # numbers (``1 Kota Domisili`` | ``2 Jumlah Lembar``) all "open" at the header row, which is no block layout
+    opened = Counter(starts.values())
+    starts = {r: orow for r, orow in starts.items() if opened[orow] == 1}
     caps: dict[int, tuple[int, int]] = {}  # column -> (output row, output column) of its located caption
     for c, x in enumerate(rt.captions):
         o = occ[x] if x >= 0 else None
