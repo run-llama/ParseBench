@@ -111,7 +111,6 @@ _ANTHROPIC_PRICING_PER_M: dict[str, tuple[float, float, float, float]] = {
     "claude-sonnet-5-5": (2.00, 10.00, 0.20, 2.50),
     "claude-sonnet-5": (2.00, 10.00, 0.20, 2.50),
     "claude-sonnet-4-6": (3.00, 15.00, 0.30, 3.75),
-    "claude-sonnet-4-5": (3.00, 15.00, 0.30, 3.75),
     "claude-sonnet-4": (3.00, 15.00, 0.30, 3.75),
     "claude-haiku-5-5": (0.10, 0.50, 0.01, 0.125),
     "claude-haiku-4-5": (1.00, 5.00, 0.10, 1.25),
