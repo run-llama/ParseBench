@@ -85,7 +85,8 @@ class WebciteProvider(Provider):
         """
         :param base_config: Optional configuration with:
             - base_url: API root (default: WEBCITE_BASE_URL or https://api.webcite.co/api/v1)
-            - timeout: per-request timeout in seconds (default: 900; the ``webcite`` pipelines set 1500, under the runner's 1800-second per-file limit)
+            - timeout: per-request timeout in seconds (default: 900; the ``webcite`` pipelines set 1500,
+              under the runner's 1800-second per-file limit)
             - max_attempts: attempts per call for transient failures (default: 3)
             - max_rate_limit_waits: extra waits allowed on HTTP 429 (default: 20)
             - mode: ``standard`` or ``lite``, sent with every ``/extract`` request (default: not sent,
