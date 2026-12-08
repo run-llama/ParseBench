@@ -69,6 +69,13 @@ the self-serve asynchronous API. The service returns authoritative Markdown
 plus a normalized layout JSON (0..1000 bounding boxes per page); the provider
 maps layout boxes back to PDF point coordinates for the layout metrics.
 
+For ad-hoc checks without the provider, the service also accepts direct PDF
+upload (`POST /v1/parse/pdf-jobs`: single PDF ≤ 50 MB / ≤ 50 pages, rendered
+server-side with the same 300-DPI recipe; repeated uploads of the same file
+reuse the same job via content-hash idempotency). The scoring path above is
+unchanged. Endpoint and a rate-limited token are issued on request — see the
+leaderboard PR.
+
 ```bash
 uv run parse-bench run veknowseed_seed21pro_300dpi --test --max_concurrent 4
 ```
