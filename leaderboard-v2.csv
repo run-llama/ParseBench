@@ -64,3 +64,4 @@ Falcon-OCR,Open Weight,58.19,64.79,75.94,72.58,0.69,64.56,70.58,,yes
 jina-ocr-v1,Open Weight,49.08,75.21,79.89,55.01,8.73,0.00,75.64,,yes
 Qwen3.5-4B,Open Weight,43.14,77.41,74.77,12.86,6.88,16.14,70.76,,yes
 gemma-4-E4B-it,Open Weight,43.02,65.23,70.57,30.84,5.39,22.74,63.38,,yes
+VeKnowSeed-Parse (Seed 2.1 Pro),Vision Models,89.29,90.97,91.57,90.63,88.45,87.15,86.98,,yes

@@ -3429,3 +3429,24 @@ def register_parse_pipelines(register_fn) -> None:  # type: ignore[no-untyped-de
             },
         )
     )
+
+    # =========================================================================
+    # VeKnowSeed-Parse (self-serve async API; ParseBench 2 leaderboard)
+    # =========================================================================
+
+    register_fn(
+        PipelineSpec(
+            pipeline_name="veknowseed_seed21pro_300dpi",
+            provider_name="veknowseed",
+            product_type=ProductType.PARSE,
+            config={
+                # ParseBench 2 leaderboard configuration: keep header/footer,
+                # chart understanding on, layout JSON export on, 300 DPI.
+                "dpi": 300,
+                "drop_header_footer": False,
+                "enable_chart_understanding": True,
+                "export_layout_json": True,
+                "timeout": 7200,
+            },
+        )
+    )

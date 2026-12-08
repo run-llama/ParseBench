@@ -56,6 +56,23 @@ uv run parse-bench run upstage_dpe_v2 --test --max_concurrent 2
 | **`llamaparse_cost_effective`** | Cost-effective tier (In paper: *LlamaParse Cost Effective*) | `LLAMA_CLOUD_API_KEY` |
 | `llamaparse_agentic_plus` | Agentic plus tier | `LLAMA_CLOUD_API_KEY` |
 
+### VeKnowSeed-Parse
+
+| Pipeline | Description | Env Var |
+|---|---|---|
+| `veknowseed_seed21pro_300dpi` | VeKnowSeed-Parse (Seed 2.1 Pro), pure-vision pipeline, image mode (ParseBench 2 leaderboard) | `VEKNOWSEED_API_KEY` |
+
+Install with `uv sync --extra veknowseed`. Requires `VEKNOWSEED_BASE_URL` and
+`VEKNOWSEED_API_KEY` in `.env`. PDFs are rendered locally to 300-DPI RGB page
+images (PDF text layers are never read) and uploaded as one idempotent job to
+the self-serve asynchronous API. The service returns authoritative Markdown
+plus a normalized layout JSON (0..1000 bounding boxes per page); the provider
+maps layout boxes back to PDF point coordinates for the layout metrics.
+
+```bash
+uv run parse-bench run veknowseed_seed21pro_300dpi --test --max_concurrent 4
+```
+
 ### OpenAI
 
 | Pipeline | Description | Env Var |
