@@ -1,4 +1,4 @@
-"""Provider for VeKnowSeed-Parse PARSE.
+"""Provider for VeKnow-Parser PARSE.
 
 VeKnowSeed-Parse is a pure-vision document parsing pipeline: a fine-tuned
 layout-detection model (VeKnowLayoutV1) locates reading-order blocks, and an

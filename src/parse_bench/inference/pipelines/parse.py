@@ -3431,7 +3431,7 @@ def register_parse_pipelines(register_fn) -> None:  # type: ignore[no-untyped-de
     )
 
     # =========================================================================
-    # VeKnowSeed-Parse (self-serve async API; ParseBench 2 leaderboard)
+    # VeKnow-Parser (self-serve async API; ParseBench 2 leaderboard)
     # =========================================================================
 
     register_fn(
@@ -3447,6 +3447,7 @@ def register_parse_pipelines(register_fn) -> None:  # type: ignore[no-untyped-de
                 "enable_chart_understanding": True,
                 "export_layout_json": True,
                 "timeout": 7200,
+                "cost_per_page_usd": 0.052,
             },
         )
     )
