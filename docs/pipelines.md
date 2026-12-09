@@ -143,6 +143,8 @@ uv run parse-bench run upstage_dpe_v2 --test --max_concurrent 2
 | Pipeline | Description | Env Var |
 |---|---|---|
 | `muse_ember_1_0_reasoning_low_parse_with_layout_file` | Muse Ember 1.0, low reasoning + layout, file mode via the Responses API (ParseBench 2 leaderboard) | `META_API_KEY` |
+| `muse_ember_1_1_reasoning_low_parse_with_layout_file` | Muse Ember 1.1, low reasoning + layout, file mode via the Responses API (ParseBench 2 leaderboard) | `META_API_KEY` |
+| `muse_ember_1_1_reasoning_high_parse_with_layout_file` | Muse Ember 1.1, high reasoning + layout, file mode via the Responses API (ParseBench 2 leaderboard) | `META_API_KEY` |
 
 ### GLM (z.ai)
 
