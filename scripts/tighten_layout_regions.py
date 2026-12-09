@@ -3,10 +3,11 @@
 Usage: python scripts/tighten_layout_regions.py DATASET_ROOT [--report changes.json]
 Requires PyMuPDF. Word boxes are ink-tight; region boxes drawn around them often carry 0.5-3 pt of
 blank margin, which the tightness score charges to predictions that sit on the ink. Each edge of a
-scored text region moves inward to the hull of its member words, or to the outermost non-word ink
-(bullets, rules, unannotated marks) between the old edge and that hull. Boxes never grow. Pictures,
-Tables, box-only and rotated regions, word and line boxes are unchanged. A page whose word-to-region
-assignment would change keeps its original boxes.
+scored text region moves inward to the hull of its member words and of the word and line rules nested
+under it, or to the outermost other ink between the old edge and that hull (bullets, badges, light or
+gradient glyphs). Ink is any pixel that differs from the region's background, so pale marks count.
+Boxes never grow. Pictures, Tables, box-only regions, regions with rotated text, and word and line
+boxes are unchanged. A page whose word-to-region assignment would change keeps its original boxes.
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ from parse_bench.evaluation.metrics.parse.layout_grounding_score import Page
 from parse_bench.test_cases.schema import LayoutTestRule
 
 DPI = 216
-INK_LEVEL = 128  # grey level below which a rendered pixel counts as ink
+INK_CONTRAST = 40  # grey levels from the region's background (median of its old border) that count as ink
 MIN_SHRINK_PT = 0.25  # word boxes sit within ~0.25 pt of the ink; smaller gaps are annotation noise
 NONMEMBER_PAD_PT = 0.5  # ink of other regions' words, plus antialiasing, is not this region's ink
 MIN_TEXT_COVERAGE = 0.95  # share of the region's content tokens its member words must hold
@@ -33,7 +34,28 @@ MIN_TEXT_COVERAGE = 0.95  # share of the region's content tokens its member word
 
 def _render(page: fitz.Page) -> np.ndarray:
     pix = page.get_pixmap(dpi=DPI, colorspace=fitz.csGRAY)
-    return np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.width) < INK_LEVEL
+    return np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.width).astype(np.int16)
+
+
+def _nested(raw: list[dict[str, Any]], size: tuple[float, float]) -> dict[str, tuple[np.ndarray, bool]]:
+    """Per region id: xyxy boxes (points) of the line and word rules nested under it, and whether any is rotated."""
+    pw, ph = size
+    by_id = {r["id"]: r for r in raw if r.get("id")}
+    out: dict[str, tuple[list[np.ndarray], bool]] = {}
+    for r in raw:
+        if r.get("granularity") not in ("line", "word"):
+            continue
+        node, seen = r, set()
+        while node.get("parent_test_id") in by_id and node["parent_test_id"] not in seen:
+            seen.add(node["parent_test_id"])
+            node = by_id[node["parent_test_id"]]
+            if node.get("granularity") not in ("line", "word"):
+                x, y, w, h = r["bbox"]
+                boxes, rotated = out.get(node["id"], ([], False))
+                boxes.append(np.array([x * pw, y * ph, (x + w) * pw, (y + h) * ph]))
+                out[node["id"]] = (boxes, rotated or bool(r.get("r")))
+                break
+    return {k: (np.array(b).reshape(-1, 4), rot) for k, (b, rot) in out.items()}
 
 
 def _owners(model: Page) -> list[str]:
@@ -44,8 +66,12 @@ def _owners(model: Page) -> list[str]:
     return owner
 
 
-def _tight_box(model: Page, i: int, ink: np.ndarray) -> np.ndarray | None:
-    """Return the shrunk xyxy box of element ``i`` in points, or None when no edge moves."""
+def _tight_box(model: Page, i: int, gray: np.ndarray, nested: np.ndarray) -> np.ndarray | None:
+    """Return the shrunk xyxy box of element ``i`` in points, or None when no edge moves.
+
+    ``gray`` is the page render; ``nested`` holds the boxes of the line and word rules under the region,
+    which can extend past the words the scorer assigns to it when an overlapping region claims some lines.
+    """
     e = model.elements[i]
     # Words that cover only part of the region's text (other lines claimed by an overlapping region,
     # unannotated words) would shrink the box onto part of its content.
@@ -53,12 +79,17 @@ def _tight_box(model: Page, i: int, ink: np.ndarray) -> np.ndarray | None:
     if e.tokens and sum((Counter(e.tokens) & words).values()) < MIN_TEXT_COVERAGE * len(e.tokens):
         return None
     old = np.array(e.box, dtype=float)
-    hull = np.r_[model.word_boxes[e.words, :2].min(axis=0), model.word_boxes[e.words, 2:].max(axis=0)]
+    members = np.r_[model.word_boxes[e.words], nested]
+    hull = np.r_[members[:, :2].min(axis=0), members[:, 2:].max(axis=0)]
     s = DPI / 72
-    # Free ink: ink inside the old box (pixel crop) minus the boxes of words that belong to other regions.
+    # Free ink: pixels inside the old box that differ from its border colour, minus other regions' words.
     x0, y0 = np.maximum(0, np.floor(old[:2] * s).astype(int))
     x1, y1 = np.ceil(old[2:] * s).astype(int) + 1
-    free = ink[y0:y1, x0:x1].copy()
+    crop = gray[y0:y1, x0:x1]
+    if crop.size == 0:
+        return None
+    background = np.median(np.r_[crop[0], crop[-1], crop[:, 0], crop[:, -1]])
+    free = np.abs(crop - background) > INK_CONTRAST
     pad = np.r_[-NONMEMBER_PAD_PT, -NONMEMBER_PAD_PT, NONMEMBER_PAD_PT, NONMEMBER_PAD_PT]
     near = model.word_boxes[np.setdiff1d(np.arange(len(model.word_boxes)), e.words)]
     near = near[(near[:, 0] < old[2]) & (near[:, 2] > old[0]) & (near[:, 1] < old[3]) & (near[:, 3] > old[1])]
@@ -98,12 +129,16 @@ def tighten(root: Path) -> dict[str, Any]:
                 by_id = {r["id"]: r for r in raw if r.get("id")}
                 model, _ = _build_page([LayoutTestRule.model_validate(r) for r in raw], [], number, size)
                 before = _owners(model)
-                ink = _render(page)
+                gray = _render(page)
+                nested = _nested(raw, size)
                 edits = {}
                 for i, e in enumerate(model.elements):
                     if not e.words or e.caption or e.angle or e.cls in ("Picture", "Table") or e.id not in by_id:
                         continue
-                    new = _tight_box(model, i, ink)
+                    boxes, rotated = nested.get(e.id, (np.zeros((0, 4)), False))
+                    if rotated:
+                        continue
+                    new = _tight_box(model, i, gray, boxes)
                     if new is not None:
                         edits[e.id] = (np.array(e.box, dtype=float), new)
                 if not edits:
