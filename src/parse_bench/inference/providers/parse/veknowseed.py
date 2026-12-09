@@ -1,8 +1,8 @@
 """Provider for VeKnow-Parser PARSE.
 
-VeKnowSeed-Parse is a pure-vision document parsing pipeline: a fine-tuned
+VeKnow-Parser is an in-house pure-vision document parsing pipeline: a fine-tuned
 layout-detection model (VeKnowLayoutV1) locates reading-order blocks, and an
-orchestrated Seed VLM chain performs full-page transcription, cross-checking,
+orchestrated pure-vision VLM pipeline performs full-page transcription, cross-checking,
 chart extraction and markdown-to-layout alignment. The service is consumed
 through a self-serve asynchronous HTTP API: callers upload pre-rendered
 300-DPI page images, poll the job, and receive markdown plus a normalized
@@ -15,8 +15,9 @@ schemas.
 
 Configuration:
 
-- Environment: ``VEKNOWSEED_BASE_URL`` (service root), ``VEKNOWSEED_API_KEY``
-  (bearer token, self-serve).
+- Environment: ``VEKNOWSEED_API_KEY`` (bearer token, self-serve sign-up).
+  ``VEKNOWSEED_BASE_URL`` optionally overrides the service root (default:
+  https://cdp-api.console.volcengine.com/cdp-staging/marketing_agent/veknowparser).
 - Pipeline config: ``dpi`` (default 300), ``timeout`` (per-document job
   deadline, seconds), ``poll_interval`` (seconds), the three parsing switches
   (``drop_header_footer``, ``enable_chart_understanding``,
@@ -64,20 +65,21 @@ from parse_bench.schemas.product import ProductType
 _MIME = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}
 _POLL_INTERVAL_S = 30.0
 _SUBMIT_TIMEOUT_S = 600.0
+_DEFAULT_BASE_URL = "https://cdp-api.console.volcengine.com/cdp-staging/marketing_agent/veknowparser"
 
 
 @register_provider("veknowseed")
 class VeKnowSeedProvider(Provider):
-    """Provider for the VeKnowSeed-Parse asynchronous parsing API."""
+    """Provider for the VeKnow-Parser asynchronous parsing API."""
 
     def __init__(self, provider_name: str, base_config: dict[str, Any] | None = None) -> None:
         super().__init__(provider_name, base_config)
-        self.base_url = (os.environ.get("VEKNOWSEED_BASE_URL") or "").rstrip("/")
+        self.base_url = (os.environ.get("VEKNOWSEED_BASE_URL") or _DEFAULT_BASE_URL).rstrip("/")
         self.api_key = os.environ.get("VEKNOWSEED_API_KEY") or ""
-        if not self.base_url or not self.api_key:
+        if not self.api_key:
             raise ProviderConfigError(
-                "VeKnowSeed-Parse requires VEKNOWSEED_BASE_URL and VEKNOWSEED_API_KEY "
-                "(self-serve token, see the pipeline docs)."
+                "VeKnow-Parser requires VEKNOWSEED_API_KEY "
+                "(self-serve sign-up, see the pipeline docs)."
             )
 
     # ------------------------------------------------------------------ #
@@ -91,7 +93,7 @@ class VeKnowSeedProvider(Provider):
             import pymupdf
         except ImportError as exc:
             raise ProviderConfigError(
-                "pymupdf is required to render PDFs for VeKnowSeed-Parse "
+                "pymupdf is required to render PDFs for VeKnow-Parser "
                 "(install with `uv sync --extra local` or `pip install pymupdf`)."
             ) from exc
         work_dir = Path(tempfile.mkdtemp(prefix="veknowseed_pages_"))

@@ -328,7 +328,7 @@ rows:
   pipeline: granite_docling_v2_500m
   results_revision: 7d678ec75d777fc845d257f73c9df2d7016c7884
   run_dates: '2026-12-04'
-- provider: VeKnow-Parser (Seed 2.1 Pro)
+- provider: VeKnow-Parser
   status: verified
   pipeline: veknowseed_seed21pro_300dpi
   results_revision: refs/pr/32

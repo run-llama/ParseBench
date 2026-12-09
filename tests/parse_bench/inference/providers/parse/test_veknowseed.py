@@ -1,4 +1,4 @@
-"""Tests for the VeKnowSeed-Parse provider wiring, normalization and cost accounting."""
+"""Tests for the VeKnow-Parser provider wiring, normalization and cost accounting."""
 
 from __future__ import annotations
 
@@ -86,9 +86,16 @@ def test_pipeline_spec_is_registered() -> None:
     assert spec.config["export_layout_json"] is True
 
 
-def test_missing_env_raises_config_error(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_missing_api_key_raises_config_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """BASE_URL now has a service default; a missing API key raises ProviderConfigError."""
     with pytest.raises(ProviderConfigError):
         VeKnowSeedProvider("veknowseed")
+
+
+def test_default_base_url_is_service_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("VEKNOWSEED_API_KEY", "token")
+    provider = VeKnowSeedProvider("veknowseed")
+    assert provider.base_url == "https://cdp-api.console.volcengine.com/cdp-staging/marketing_agent/veknowparser"
 
 
 def test_create_provider_wiring(monkeypatch: pytest.MonkeyPatch) -> None:
