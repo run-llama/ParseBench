@@ -78,8 +78,7 @@ class VeKnowSeedProvider(Provider):
         self.api_key = os.environ.get("VEKNOWSEED_API_KEY") or ""
         if not self.api_key:
             raise ProviderConfigError(
-                "VeKnow-Parser requires VEKNOWSEED_API_KEY "
-                "(self-serve sign-up, see the pipeline docs)."
+                "VeKnow-Parser requires VEKNOWSEED_API_KEY (self-serve sign-up, see the pipeline docs)."
             )
 
     # ------------------------------------------------------------------ #
