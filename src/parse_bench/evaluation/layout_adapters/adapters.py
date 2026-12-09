@@ -1798,6 +1798,21 @@ class ReductoLayoutAdapter(LayoutAdapter):
         )
 
 
+@register_layout_adapter("readanydoc", priority=90)
+class ReadAnyDocLayoutAdapter(ReductoLayoutAdapter):
+    """Layout from ReadAnyDoc's block boxes. ReadAnyDoc returns Reducto's response shape and block types."""
+
+    @classmethod
+    def matches(cls, inference_result: InferenceResult) -> bool:
+        if not isinstance(inference_result.output, ParseOutput) or not inference_result.output.layout_pages:
+            return False
+        raw_output = inference_result.raw_output
+        if isinstance(raw_output, dict):
+            config = raw_output.get("_config", {})
+            return isinstance(config, dict) and "readanydoc_version" in config
+        return False
+
+
 @register_layout_adapter("oi_parser", priority=90)
 class OIParserLayoutAdapter(LayoutAdapter):
     """Adapter that extracts LayoutOutput from oi-parser ParseOutput.layout_pages.

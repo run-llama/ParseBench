@@ -194,6 +194,15 @@ uv run parse-bench run upstage_dpe_v2 --test --max_concurrent 2
 | `reducto_agentic_table` | Agentic on text + table scopes | `REDUCTO_API_KEY` |
 | `reducto_agentic_chart` | Agentic on text + table + figure scopes with advanced chart agent | `REDUCTO_API_KEY` |
 
+### ReadAnyDoc
+
+Open-source (Apache-2.0) library that runs on your machine and reads each page with Claude Haiku 5.5 on your own key.
+Install with `pip install "readanydoc[engine]>=0.4.13"`.
+
+| Pipeline | Description | Env Var |
+|---|---|---|
+| `readanydoc` | Default model, HTML tables, chart agent on | `ANTHROPIC_API_KEY` |
+
 ### Mistral OCR
 
 | Pipeline | Description | Env Var |
