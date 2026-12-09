@@ -145,6 +145,16 @@ rows:
   pipeline: muse_ember_1_0_reasoning_low_parse_with_layout_file
   results_revision: 23bfeda85210ab620b6302562aaa83c4927bff9e
   run_dates: '2026-11-09'
+- provider: Muse Ember 1.1 (high)
+  status: verified
+  pipeline: muse_ember_1_1_reasoning_high_parse_with_layout_file
+  results_revision: 3499fb9446c5e8fb4ccb0d42c47ccea2eace9ed6
+  run_dates: '2026-12-08'
+- provider: Muse Ember 1.1 (low)
+  status: verified
+  pipeline: muse_ember_1_1_reasoning_low_parse_with_layout_file
+  results_revision: 170dd9c20a05a425ba588460c9fb8b0ed5ca49c4
+  run_dates: '2026-12-08'
 - provider: Infinity-Parser2 Flash
   status: verified
   pipeline: infinity_parser2_flash_deep
