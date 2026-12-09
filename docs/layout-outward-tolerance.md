@@ -17,6 +17,10 @@ The scorer transfers the outward growth of a region's member-word hull to the ex
 
 A clipped prediction receives no new inward allowance. It can still receive partial/full credit under the existing IoU ramp. The allowance does not repair missing text, incorrect word boxes, bad grouping or missing regions.
 
+## Region boxes
+
+Word boxes sit on the ink (median edge within 0.1 pt of the rendered glyphs). The margin is meant to forgive predictions that sit slightly outside the ink, so the region boxes it extends must sit on the ink too. `python scripts/tighten_layout_regions.py DATASET_ROOT --report changes.json` (requires PyMuPDF) moves each edge of a scored text region inward to the hull of its member words, or to the outermost other ink between the old edge and that hull (bullets, badges, rules). It never grows a box. It leaves a region unchanged when its member words hold less than 95% of its text. Pictures, Tables, box-only and rotated regions, and all word and line boxes are unchanged. A page whose word-to-region assignment would change keeps its boxes.
+
 ## Compatibility
 
 The dataset must opt in; updating the CLI alone does not change old scores. CLI 2.0.4 and earlier ignore this new field and score using legacy tightness. To reproduce scores from an annotated dataset, record both its revision and a scorer revision that implements this contract. This support is available in CLI 2.1.0 and later; CLI 2.0.4 does not apply the allowance.
