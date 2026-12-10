@@ -56,6 +56,34 @@ uv run parse-bench run upstage_dpe_v2 --test --max_concurrent 2
 | **`llamaparse_cost_effective`** | Cost-effective tier (In paper: *LlamaParse Cost Effective*) | `LLAMA_CLOUD_API_KEY` |
 | `llamaparse_agentic_plus` | Agentic plus tier | `LLAMA_CLOUD_API_KEY` |
 
+### VeKnow-Parser
+
+| Pipeline | Description | Env Var |
+|---|---|---|
+| `veknowseed_seed21pro_300dpi` | VeKnow-Parser, pure-vision pipeline, image mode (ParseBench 2 leaderboard) | `VEKNOWSEED_API_KEY` |
+
+Install with `uv sync --extra veknowseed`. Only `VEKNOWSEED_API_KEY` is
+required in `.env` (`VEKNOWSEED_BASE_URL` optionally overrides the service
+URL, which defaults to
+https://cdp-api.console.volcengine.com/cdp-staging/marketing_agent/veknowparser).
+Self-serve sign-up: https://cdp-api.console.volcengine.com/cdp-staging/marketing_agent/veknowparser/register ·
+English API manual: https://cdp-api.console.volcengine.com/cdp-staging/marketing_agent/veknowparser/api-docs-en.
+PDFs are rendered locally to 300-DPI RGB page images (PDF text layers are never
+read) and uploaded as one idempotent job to the self-serve asynchronous API.
+The service returns authoritative Markdown plus a normalized layout JSON
+(0..1000 bounding boxes per page); the provider maps layout boxes back to PDF
+point coordinates for the layout metrics.
+
+For ad-hoc checks without the provider, the service also accepts direct PDF
+upload (`POST /v1/parse/pdf-jobs`: single PDF ≤ 50 MB / ≤ 200 pages, rendered
+server-side with the same 300-DPI recipe; repeated uploads of the same file
+reuse the same job via content-hash idempotency). The scoring path above is
+unchanged.
+
+```bash
+uv run parse-bench run veknowseed_seed21pro_300dpi --test --max_concurrent 4
+```
+
 ### OpenAI
 
 | Pipeline | Description | Env Var |
