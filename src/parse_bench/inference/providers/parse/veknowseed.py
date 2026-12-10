@@ -32,7 +32,9 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import tempfile
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -65,6 +67,9 @@ from parse_bench.schemas.product import ProductType
 _MIME = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}
 _POLL_INTERVAL_S = 30.0
 _SUBMIT_TIMEOUT_S = 600.0
+# PyMuPDF's C layer is not safe for concurrent rasterization across threads;
+# serialize renders process-wide (the runner fans out via ThreadPoolExecutor).
+_RENDER_LOCK = threading.Lock()
 _DEFAULT_BASE_URL = "https://cdp-api.console.volcengine.com/cdp-staging/marketing_agent/veknowparser"
 
 
@@ -93,21 +98,34 @@ class VeKnowSeedProvider(Provider):
         except ImportError as exc:
             raise ProviderConfigError(
                 "pymupdf is required to render PDFs for VeKnow-Parser "
-                "(install with `uv sync --extra local` or `pip install pymupdf`)."
+                "(install with `uv sync --extra veknowseed` or `pip install pymupdf`)."
             ) from exc
+        suffix = source_path.suffix.lower()
+        if suffix in _MIME:
+            # Input is already an image: copy it as page 1 without rescaling
+            # (treating it as a 72-DPI document would upscale it ~4.17x).
+            from PIL import Image
+
+            work_dir = Path(tempfile.mkdtemp(prefix="veknowseed_pages_"))
+            out = work_dir / f"page_0001{suffix}"
+            shutil.copyfile(source_path, out)
+            with Image.open(out) as img:
+                page_sizes = {"1": [float(img.width), float(img.height)]}
+            return [out], work_dir, page_sizes
         work_dir = Path(tempfile.mkdtemp(prefix="veknowseed_pages_"))
         page_sizes: dict[str, list[float]] = {}
         paths: list[Path] = []
-        doc = pymupdf.open(str(source_path))
-        try:
-            for i, page in enumerate(doc, start=1):
-                pix = page.get_pixmap(dpi=dpi, colorspace=pymupdf.csRGB)
-                out = work_dir / f"page_{i:04d}.png"
-                pix.save(str(out))
-                paths.append(out)
-                page_sizes[str(i)] = [float(page.rect.width), float(page.rect.height)]
-        finally:
-            doc.close()
+        with _RENDER_LOCK:
+            doc = pymupdf.open(str(source_path))
+            try:
+                for i, page in enumerate(doc, start=1):
+                    pix = page.get_pixmap(dpi=dpi, colorspace=pymupdf.csRGB)
+                    out = work_dir / f"page_{i:04d}.png"
+                    pix.save(str(out))
+                    paths.append(out)
+                    page_sizes[str(i)] = [float(page.rect.width), float(page.rect.height)]
+            finally:
+                doc.close()
         if not paths:
             raise ProviderPermanentError(f"no pages rendered from {source_path}")
         return paths, work_dir, page_sizes
@@ -116,15 +134,24 @@ class VeKnowSeedProvider(Provider):
         files = [
             ("files", (p.name, p.read_bytes(), _MIME.get(p.suffix.lower(), "application/octet-stream"))) for p in paths
         ]
-        resp = httpx.post(
-            f"{self.base_url}/v1/parse/jobs",
-            headers={"Authorization": f"Bearer {self.api_key}"},
-            files=files,
-            data={"options": json.dumps(options, ensure_ascii=False)},
-            timeout=_SUBMIT_TIMEOUT_S,
-        )
+        try:
+            resp = httpx.post(
+                f"{self.base_url}/v1/parse/jobs",
+                headers={"Authorization": f"Bearer {self.api_key}"},
+                files=files,
+                data={"options": json.dumps(options, ensure_ascii=False)},
+                timeout=_SUBMIT_TIMEOUT_S,
+            )
+        except httpx.HTTPError as exc:
+            # ReadTimeout / ConnectTimeout / ConnectError / RemoteProtocolError:
+            # transport-layer failures are retryable — hand them to the runner's
+            # retry ladder instead of failing the whole document.
+            raise ProviderTransientError(f"submit transport error: {exc}") from exc
         if resp.status_code in (200, 202):
             return resp.json()["job_id"]
+        if resp.status_code == 401:
+            # Bad key: fail fast with a config error (no point retrying).
+            raise ProviderConfigError(f"authentication failed (HTTP 401): {resp.text[:200]}")
         if resp.status_code == 429:
             raise ProviderRateLimitError(f"submit rate limited: {resp.text[:200]}")
         if resp.status_code >= 500:
@@ -132,11 +159,14 @@ class VeKnowSeedProvider(Provider):
         raise ProviderPermanentError(f"submit rejected HTTP {resp.status_code}: {resp.text[:200]}")
 
     def _get_job(self, job_id: str) -> dict[str, Any]:
-        resp = httpx.get(
-            f"{self.base_url}/v1/parse/jobs/{job_id}",
-            headers={"Authorization": f"Bearer {self.api_key}"},
-            timeout=60.0,
-        )
+        try:
+            resp = httpx.get(
+                f"{self.base_url}/v1/parse/jobs/{job_id}",
+                headers={"Authorization": f"Bearer {self.api_key}"},
+                timeout=60.0,
+            )
+        except httpx.HTTPError as exc:
+            raise ProviderTransientError(f"poll transport error: {exc}") from exc
         if resp.status_code == 429:
             raise ProviderRateLimitError("poll rate limited")
         if resp.status_code >= 500:
@@ -184,32 +214,38 @@ class VeKnowSeedProvider(Provider):
             "drop_header_footer": bool(cfg.get("drop_header_footer", False)),
             "enable_chart_understanding": bool(cfg.get("enable_chart_understanding", True)),
             "export_layout_json": bool(cfg.get("export_layout_json", True)),
-            # idempotent per benchmark document: safe retries, no duplicate spend
-            "idempotency_key": f"parsebench-2/{request.example_id}",
         }
+        # Idempotent per (document, config) pair: safe retries without
+        # duplicate spend, and config overrides never hit a stale cached job.
+        options["idempotency_key"] = (
+            f"parsebench-2/{request.example_id}:dpi={dpi}"
+            f":hf={int(options['drop_header_footer'])}"
+            f":ch={int(options['enable_chart_understanding'])}"
+            f":lo={int(options['export_layout_json'])}"
+        )
 
         source_path = Path(request.source_file_path)
-        paths: list[Path] = []
+        work_dir: Path | None = None
         try:
             paths, work_dir, page_sizes = self._render_pdf_to_pages(source_path, dpi)
             job_id = self._submit_job(paths, options)
             view = self._wait_for_result(job_id, timeout_s, poll_interval_s)
         finally:
-            for p in paths:
-                try:
-                    p.unlink(missing_ok=True)
-                except OSError:
-                    pass
-            try:
-                paths[0].parent.rmdir()
-            except (OSError, IndexError):
-                pass
+            if work_dir is not None:
+                shutil.rmtree(work_dir, ignore_errors=True)
 
         result = view.get("result") or {}
         completed_at = datetime.now()
         latency_ms = int(round((time.monotonic() - t0) * 1000))
 
         num_pages = int(view.get("pages_total") or len(page_sizes))
+        started_ms = _iso_to_epoch_ms(view.get("started_at"))
+        finished_ms = _iso_to_epoch_ms(view.get("finished_at"))
+        processing_duration_ms = (
+            int(finished_ms - started_ms)
+            if started_ms is not None and finished_ms is not None and finished_ms >= started_ms
+            else None
+        )
         cost_per_page = cfg.get("cost_per_page_usd")
         cost_usd = round(float(cost_per_page) * num_pages, 5) if cost_per_page is not None else None
         raw_output = {
@@ -218,7 +254,7 @@ class VeKnowSeedProvider(Provider):
             "page_sizes": page_sizes,
             "num_pages": num_pages,
             "job_id": view.get("job_id"),
-            "processing_duration_ms": view.get("elapsed_ms"),
+            "processing_duration_ms": processing_duration_ms,
             "cost_usd": cost_usd,
             "cost_per_page_usd": cost_per_page,
         }
@@ -294,3 +330,13 @@ class VeKnowSeedProvider(Provider):
         per_page = raw_output.get("cost_per_page_usd")
         if per_page is not None and raw_output.get("num_pages"):
             raw_output["cost_usd"] = round(float(per_page) * int(raw_output["num_pages"]), 5)
+
+
+def _iso_to_epoch_ms(value: Any) -> float | None:
+    """Parse an ISO-8601 UTC timestamp (as returned by the service) to epoch ms."""
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp() * 1000
+    except (ValueError, TypeError):
+        return None

@@ -3439,6 +3439,9 @@ def register_parse_pipelines(register_fn) -> None:  # type: ignore[no-untyped-de
             pipeline_name="veknowseed_seed21pro_300dpi",
             provider_name="veknowseed",
             product_type=ProductType.PARSE,
+            # The runner resolves this before DEFAULT_PER_FILE_TIMEOUT_S (1800s);
+            # long multi-page jobs must not be killed by the 30-minute default.
+            per_file_timeout=7200.0,
             config={
                 # ParseBench 2 leaderboard configuration: keep header/footer,
                 # chart understanding on, layout JSON export on, 300 DPI.
