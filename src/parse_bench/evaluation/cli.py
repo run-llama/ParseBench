@@ -40,9 +40,10 @@ NEXT_SCORE_FILE = "_next_score.json"
 class EvaluationCLI:
     """Command-line interface for evaluating inference results."""
 
-    # Per-subset aggregates of the last ``--next`` evaluation (read when several subsets are combined).
-    _next_subset_metrics: dict[str, dict[str, float]] = {}
-    _next_subset_documents: dict[str, int] = {}
+    def __init__(self) -> None:
+        # Per-subset aggregates of the last ``--next`` evaluation (read when several subsets are combined).
+        self._next_subset_metrics: dict[str, dict[str, float]] = {}
+        self._next_subset_documents: dict[str, int] = {}
 
     def run(
         self,
@@ -376,6 +377,8 @@ class EvaluationCLI:
         exit_code = 0
         for source in sources:
             print(f"\n=== Subset {source.subset}: {source.output_dir} ===")
+            self._next_subset_metrics = {}
+            self._next_subset_documents = {}
             code, summary = self._evaluate(
                 output_dir=source.output_dir,
                 test_cases_dir=source.test_cases_dir,
@@ -383,6 +386,8 @@ class EvaluationCLI:
                 next=source.subset,
                 **options,
             )
+            if code == 130:
+                return 130
             if code != 0 or summary is None:
                 print(f"Subset {source.subset} failed; it is reported missing", file=sys.stderr)
                 exit_code = exit_code or code or 1
