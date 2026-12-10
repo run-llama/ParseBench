@@ -133,7 +133,7 @@ def test_normalize_maps_bbox_to_pdf_points(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 def test_submit_transport_error_maps_to_transient(monkeypatch: pytest.MonkeyPatch) -> None:
-    """ReadTimeout / ConnectError 等传输异常必须转为可重试的 ProviderTransientError。"""
+    """ReadTimeout / ConnectError must map to the retryable ProviderTransientError."""
     monkeypatch.setenv("VEKNOWSEED_API_KEY", "token")
     provider = VeKnowSeedProvider("veknowseed")
     src = Path(__file__).with_name("test_veknowseed.py")  # 仅需存在的文件路径
@@ -171,7 +171,7 @@ def test_submit_401_maps_to_config_error(monkeypatch: pytest.MonkeyPatch) -> Non
 
 
 def test_spec_per_file_timeout_is_7200() -> None:
-    """Runner 默认 1800s 会杀长任务；pipeline 顶层必须是 7200s。"""
+    """The runner default (1800s) kills long jobs; the pipeline top-level must be 7200s."""
     assert _spec().per_file_timeout == 7200.0
 
 
@@ -204,7 +204,7 @@ def test_processing_duration_computed_from_iso(monkeypatch: pytest.MonkeyPatch, 
 
 
 def test_render_non_pdf_image_passthrough(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """非 PDF 图像输入：直接拷贝为第 1 页，不经 PyMuPDF 放大。"""
+    """Non-PDF image input: copied as page 1 without PyMuPDF rescaling."""
     monkeypatch.setenv("VEKNOWSEED_API_KEY", "token")
     provider = VeKnowSeedProvider("veknowseed")
     src = tmp_path / "photo.png"
