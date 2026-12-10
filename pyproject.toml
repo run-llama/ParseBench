@@ -151,6 +151,7 @@ conflicts = [
     [
         { extra = "runners" },
         { extra = "pymupdf4llm" },
+        { extra = "veknowseed" },
     ],
 ]
 

@@ -104,13 +104,12 @@ class VeKnowSeedProvider(Provider):
         if suffix in _MIME:
             # Input is already an image: copy it as page 1 without rescaling
             # (treating it as a 72-DPI document would upscale it ~4.17x).
-            from PIL import Image
-
             work_dir = Path(tempfile.mkdtemp(prefix="veknowseed_pages_"))
             out = work_dir / f"page_0001{suffix}"
             shutil.copyfile(source_path, out)
-            with Image.open(out) as img:
-                page_sizes = {"1": [float(img.width), float(img.height)]}
+            with pymupdf.open(out) as img_doc:
+                rect = img_doc[0].rect
+            page_sizes = {"1": [float(rect.width), float(rect.height)]}
             return [out], work_dir, page_sizes
         work_dir = Path(tempfile.mkdtemp(prefix="veknowseed_pages_"))
         page_sizes: dict[str, list[float]] = {}
