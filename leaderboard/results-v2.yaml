@@ -15,6 +15,16 @@ data_repo: llamaindex/ParseBench-2
 data_revision: 1eb046be709727ed0bbd6f8e0f343049123aec60
 scored_with: c9106aa76ddde61fe5ff436cf03850f8172366ea
 rows:
+- provider: Webcite
+  status: verified
+  pipeline: webcite
+  results_revision: refs/pr/14
+  run_dates: 2026-11-18 to 2026-12-05
+- provider: Webcite (Lite)
+  status: verified
+  pipeline: webcite_lite
+  results_revision: refs/pr/18
+  run_dates: 2026-11-19 to 2026-12-05
 - provider: LlamaParse (Agentic Plus)
   status: verified
   pipeline: llamaparse_agentic_plus

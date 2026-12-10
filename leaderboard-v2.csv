@@ -1,4 +1,6 @@
 Provider,Category,Overall,Text,Formatting,Tables,Charts,Visual_Grounding,Forms,Cost_Per_Page,Verified
+Webcite,Document Parsers,92.01,91.83,92.70,95.24,93.33,87.69,91.26,3.110,yes
+Webcite (Lite),Document Parsers,89.25,90.45,91.97,90.77,88.80,85.34,88.16,0.511,yes
 LlamaParse (Agentic Plus),Document Parsers,91.69,90.92,94.47,94.88,94.00,87.93,87.92,2.813,yes
 LlamaParse (Agentic),Document Parsers,88.48,90.16,93.72,91.65,77.46,89.36,88.53,1.250,yes
 Reducto (r-1),Document Parsers,87.82,88.88,92.69,91.08,78.65,89.94,85.69,1.000,yes
