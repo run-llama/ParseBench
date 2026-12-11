@@ -36,10 +36,11 @@ three values is also scored on its empty markers ("-", "n/a", "None"): a table o
 
 test.json flags: ``max_top_title_rows`` caps the leading title rows stripped per table (default 1,
 0 = none); ``allow_splitting_ambiguous_merged_tables`` splits side-by-side tables emitted as one
-wide table (on both sides) without a merge penalty; ``trm_unsupported`` lets a cell also match by
+wide table (on both sides, equal-width repeating or adjacent unequal-width) without a merge penalty;
+``trm_unsupported`` lets a cell also match by
 row label and column position (the reference's column headers are not reliable keys) and counts a
-header mismatch once per table; ``allow_merged_sub_rows`` also accepts one output row per first-column
-span group of the reference, its sub-rows stacked as lines in the group's cells, at no cost.
+header mismatch once per table; ``allow_merged_sub_rows`` accepts either side merging first-column
+span groups into one row with stacked lines, at no cost.
 
 Regexes follow JavaScript semantics: ``\\s`` is the ECMAScript white-space set, ``\\d``/``\\b``
 are ASCII, ``$`` is the end of the input, strings sort by UTF-16 code units.
@@ -1340,8 +1341,8 @@ def _grid_cells(g: Grid) -> list[Cell]:
 
 
 def _slice(tg: TableGrid, lo: int, hi: int, first: bool) -> TableGrid:
-    part = ParsedTable(tg.kind, _grid_cells([r[lo:hi] for r in tg.g]), tg.before if first else "", 0)
-    return clean_grid(part)
+    part = clean_grid(ParsedTable(tg.kind, _grid_cells([r[lo:hi] for r in tg.g]), tg.before if first else "", 0))
+    return TableGrid(part.g, part.empty_cols, 0, part.kind, part.before)  # height padding belongs to the merge
 
 
 def _non_empty(parts: list[TableGrid]) -> list[TableGrid] | None:
@@ -1373,26 +1374,45 @@ def split_side_by_side(tg: TableGrid, widths: Iterable[int]) -> list[TableGrid] 
     return None
 
 
+def _adjacent_head_paths(tg: TableGrid) -> tuple[list[str], list[str]]:
+    """Per-column header paths of ``tg`` across (0..T+H) and (T..T+H), for multi-row adjacent-table matching."""
+    g = tg.g
+    c = len(g[0]) if g else 0
+    s = infer_schema(g, 1)
+    top = max(1, min(len(g) - 1, s.T + s.H))
+    t0 = min(s.T, top - 1)
+    full = [path_of(g[r][j] for r in range(top)) for j in range(c)]
+    body = [path_of(g[r][j] for r in range(t0, top)) for j in range(c)]
+    return full, body
+
+
 def split_adjacent(tg: TableGrid, refs: Sequence[TableGrid]) -> list[TableGrid] | None:
-    """Reference tables that continue each other side by side (widths add up), emitted as one table."""
+    """Tables that continue each other side by side (widths add up), emitted as one table."""
     g = tg.g
     c = len(g[0]) if g else 0
     if len(g) < 2:
         return None
+    tg_full, tg_body = _adjacent_head_paths(tg)
+    ref_heads = [(len(r.g[0]), [nx_norm(x.text) for x in r.g[0]], *_adjacent_head_paths(r)) for r in refs]
     for a in range(len(refs)):
         total = 0
         for b in range(a, len(refs)):
-            total += len(refs[b].g[0])
+            total += ref_heads[b][0]
             if total > c:
                 break
             if b == a or total != c:
                 continue
             off, ok = 0, True
             for k in range(a, b + 1):
-                w = len(refs[k].g[0])
-                head = [nx_norm(x.text) for x in refs[k].g[0]]
-                eq = sum(1 for j in range(w) if nx_norm(g[0][off + j].text) == head[j])
-                if eq < 0.8 * w or (off and g[0][off - 1].id >= 0 and g[0][off - 1].id == g[0][off].id):
+                w, r0, r_full, r_body = ref_heads[k]
+                if off and any(row[off - 1].id >= 0 and row[off - 1].id == row[off].id for row in g):
+                    ok = False
+                    break
+                eq0 = sum(1 for j in range(w) if nx_norm(g[0][off + j].text) == r0[j])
+                eq_full = sum(1 for j in range(w) if tg_full[off + j] == r_full[j])
+                eq_body = sum(1 for j in range(w) if tg_body[off + j] == r_body[j])
+                has_text = sum(1 for x in r_full if x) >= min(2, w)
+                if not (eq0 >= 0.8 * w or (has_text and max(eq_full, eq_body) >= 0.8 * w)):
                     ok = False
                     break
                 off += w
@@ -1400,7 +1420,7 @@ def split_adjacent(tg: TableGrid, refs: Sequence[TableGrid]) -> list[TableGrid] 
                 continue
             parts, off = [], 0
             for k in range(a, b + 1):
-                w = len(refs[k].g[0])
+                w = ref_heads[k][0]
                 parts.append(_slice(tg, off, off + w, k == a))
                 off += w
             return _non_empty(parts)
@@ -2156,23 +2176,28 @@ def _score_readings(
         wrapped = run(best_rs, unwrap_groups=True)
         if wrapped is not None and wrapped.score > res.score:
             res = wrapped
-    merged = merge_label_span_groups(expected_markdown) if allow_merged_sub_rows and output_markdown else None
-    if merged is not None and res.score < 1.0:
-        alt = _score_table_next(
-            merged,
-            output_markdown,
-            row_spans=True,
-            max_top_title_rows=max_top_title_rows,
-            allow_splitting_ambiguous_merged_tables=allow_splitting_ambiguous_merged_tables,
-            trm_unsupported=trm_unsupported,
-            merged_subrows=True,
-            join_serials=join_serials,
-            drop_index=drop_index,
-            span_blanks=span_blanks,
-            dash_blanks=dash_blanks,
-        )
-        if alt is not None and alt.score > res.score:
-            res = alt
+    if allow_merged_sub_rows and output_markdown and res.score < 1.0:
+        for ref_md, out_md in (
+            (merge_label_span_groups(expected_markdown), output_markdown),
+            (expected_markdown, merge_label_span_groups(output_markdown)),
+        ):
+            if ref_md is None or out_md is None:
+                continue
+            alt = _score_table_next(
+                ref_md,
+                out_md,
+                row_spans=True,
+                max_top_title_rows=max_top_title_rows,
+                allow_splitting_ambiguous_merged_tables=allow_splitting_ambiguous_merged_tables,
+                trm_unsupported=trm_unsupported,
+                merged_subrows=True,
+                join_serials=join_serials,
+                drop_index=drop_index,
+                span_blanks=span_blanks,
+                dash_blanks=dash_blanks,
+            )
+            if alt is not None and alt.score > res.score:
+                res = alt
     return res
 
 
@@ -2296,7 +2321,9 @@ def _score_table_next(  # noqa: C901 - one scoring pass
         o_grids = new
         if allow_split and len(g_grids) < len(o_grids):  # a reference drawn as one wide table, output split
             o_widths = [len(t.g[0]) for t in o_grids]
-            g_grids = [p for t in g_grids for p in (split_side_by_side(t, o_widths) or [t])]
+            g_grids = [
+                p for t in g_grids for p in (split_side_by_side(t, o_widths) or split_adjacent(t, o_grids) or [t])
+            ]
     if unwrap_groups:  # one major per extra column group, as for a table split into that many parts
         unwrapped: list[TableGrid] = []
         for t in o_grids:
