@@ -2685,6 +2685,36 @@ def register_parse_pipelines(register_fn) -> None:  # type: ignore[no-untyped-de
         )
     )
 
+    # Meta Muse Ember 1.1 - Parse with Layout File - Low Reasoning (ParseBench 2 leaderboard)
+    register_fn(
+        PipelineSpec(
+            pipeline_name="muse_ember_1_1_reasoning_low_parse_with_layout_file",
+            provider_name="meta",
+            product_type=ProductType.PARSE,
+            config={
+                "model": "muse-ember-1.1",
+                "max_tokens": 32768,
+                "mode": "parse_with_layout_file",
+                "reasoning_effort": "low",
+            },
+        )
+    )
+
+    # Meta Muse Ember 1.1 - Parse with Layout File - High Reasoning (ParseBench 2 leaderboard)
+    register_fn(
+        PipelineSpec(
+            pipeline_name="muse_ember_1_1_reasoning_high_parse_with_layout_file",
+            provider_name="meta",
+            product_type=ProductType.PARSE,
+            config={
+                "model": "muse-ember-1.1",
+                "max_tokens": 32768,
+                "mode": "parse_with_layout_file",
+                "reasoning_effort": "high",
+            },
+        )
+    )
+
     # =========================================================================
     # Anthropic - Parse with Layout
     # =========================================================================
