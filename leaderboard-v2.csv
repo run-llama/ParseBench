@@ -61,6 +61,7 @@ Gemini 3.1 Flash-Lite,Vision Models,64.11,84.15,79.30,79.80,12.21,50.03,79.14,0.
 Qwen3.8 27B,Open Weight,62.88,81.72,77.24,36.74,41.49,66.31,73.78,,yes
 Gemini 3.5 Flash-Lite,Vision Models,62.72,79.41,78.70,72.26,5.05,64.75,76.15,0.717,yes
 Granite Docling V2 500M,Open Weight,62.84,71.25,77.42,67.65,1.28,80.12,79.32,,yes
+PyMuPDF 2.2,Document Parsers,60.77,65.13,82.95,62.52,1.27,80.26,72.48,,yes
 LiteParse + OCRia-nano-1,Open Weight,60.22,68.63,82.19,59.50,3.16,75.28,72.55,,yes
 Falcon-OCR,Open Weight,57.88,64.79,75.94,72.58,0.69,62.70,70.58,,yes
 jina-ocr-v1,Open Weight,49.08,75.21,79.89,55.01,8.73,0.00,75.64,,yes
