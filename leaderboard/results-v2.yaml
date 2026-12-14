@@ -12,8 +12,8 @@
 
 results_repo: llamaindex/ParseBench-2-results
 data_repo: llamaindex/ParseBench-2
-data_revision: 1eb046be709727ed0bbd6f8e0f343049123aec60
-scored_with: c9106aa76ddde61fe5ff436cf03850f8172366ea
+data_revision: 66b3830444683607d68ac247b4b0295e101dcc4c
+scored_with: 0725051c78b078a533d6c9c1382e70900185ec7e
 rows:
 - provider: LlamaParse (Agentic Plus)
   status: verified
@@ -145,6 +145,16 @@ rows:
   pipeline: muse_ember_1_0_reasoning_low_parse_with_layout_file
   results_revision: 23bfeda85210ab620b6302562aaa83c4927bff9e
   run_dates: '2026-11-09'
+- provider: Muse Ember 1.1 (high)
+  status: verified
+  pipeline: muse_ember_1_1_reasoning_high_parse_with_layout_file
+  results_revision: 3499fb9446c5e8fb4ccb0d42c47ccea2eace9ed6
+  run_dates: '2026-12-08'
+- provider: Muse Ember 1.1 (low)
+  status: verified
+  pipeline: muse_ember_1_1_reasoning_low_parse_with_layout_file
+  results_revision: 170dd9c20a05a425ba588460c9fb8b0ed5ca49c4
+  run_dates: '2026-12-08'
 - provider: Infinity-Parser2 Flash
   status: verified
   pipeline: infinity_parser2_flash_deep
