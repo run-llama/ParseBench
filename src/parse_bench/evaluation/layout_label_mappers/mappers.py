@@ -454,3 +454,8 @@ class UpstageLabelMapper(LayoutLabelMapper):
         if canonical is None:
             raise UnknownRawLayoutLabelError(f"Unknown Upstage category: {label!r}")
         return canonical
+
+
+@register_layout_label_mapper("paasup_dna", priority=95)
+class PaasupDnaLabelMapper(DoclingParseLabelMapper):
+    """Maps the raw docling labels in PAASUP DNA conversion results to the canonical labels."""

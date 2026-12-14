@@ -3459,3 +3459,20 @@ def register_parse_pipelines(register_fn) -> None:  # type: ignore[no-untyped-de
             },
         )
     )
+
+    # =========================================================================
+    # PAASUP DNA — public self-serve document conversion API (personal API token)
+    # =========================================================================
+    register_fn(
+        PipelineSpec(
+            pipeline_name="paasup_dna",
+            provider_name="paasup_dna",
+            product_type=ProductType.PARSE,
+            config={
+                # PAASUP_DNA_API_URL overrides api_url. Conversions run in a server-side queue, so one
+                # document can take tens of seconds; the wait limit stays under the runner's 1800 s per-file limit.
+                "api_url": "https://paasup.ai/api",
+                "conversion_timeout_seconds": 1500,
+            },
+        )
+    )
