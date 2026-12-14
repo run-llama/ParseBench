@@ -6,6 +6,9 @@ All notable changes to `parse-bench` are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- Anthropic provider: dropped the `claude-sonnet-4-5` pricing row (Sonnet 4.5 was retired on the Anthropic API; use Sonnet 4.6). `claude-sonnet-4-5*` ids still price at $3/$15 via the `claude-sonnet-4` row.
+
 ## [2.2.4] - 2026-11-27
 
 ### Scoring
