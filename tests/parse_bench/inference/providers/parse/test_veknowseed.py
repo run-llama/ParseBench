@@ -136,7 +136,7 @@ def test_submit_transport_error_maps_to_transient(monkeypatch: pytest.MonkeyPatc
     """ReadTimeout / ConnectError must map to the retryable ProviderTransientError."""
     monkeypatch.setenv("VEKNOWSEED_API_KEY", "token")
     provider = VeKnowSeedProvider("veknowseed")
-    src = Path(__file__).with_name("test_veknowseed.py")  # 仅需存在的文件路径
+    src = Path(__file__).with_name("test_veknowseed.py")  # any existing file works as a path
 
     def _raise(request: httpx.Request, **kwargs: object) -> NoReturn:
         raise httpx.ReadTimeout("timed out")
