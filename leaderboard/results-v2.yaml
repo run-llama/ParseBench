@@ -23,7 +23,7 @@ rows:
 - provider: LlamaParse (Agentic)
   status: verified
   pipeline: llamaparse_agentic
-  results_revision: refs/pr/34
+  results_revision: fb5788ede3fcaaab28c2b2a5363d4bed5059cf07
   run_dates: '2026-12-15'
 - provider: Claude Opus 5.5
   status: verified
@@ -33,7 +33,7 @@ rows:
 - provider: LlamaParse (Cost Effective)
   status: verified
   pipeline: llamaparse_cost_effective
-  results_revision: refs/pr/34
+  results_revision: fb5788ede3fcaaab28c2b2a5363d4bed5059cf07
   run_dates: '2026-12-15'
 - provider: Gemini 4 argon (low)
   status: verified
