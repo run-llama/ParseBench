@@ -62,10 +62,10 @@ _Top 10 by Overall score. For the full sortable, filterable leaderboard, see [pa
 | Rank | Provider | Category | Overall | Text | Formatting | Tables | Charts | Visual Ground. | Forms | ¢ / Page |
 |---:|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
 | 1 | LlamaParse (Agentic Plus) | Document Parsers | 92.22 | 90.92 | 94.47 | 94.88 | 94.00 | 91.12 | 87.92 | 2.81¢ |
-| 2 | LlamaParse (Agentic) | Document Parsers | 88.64 | 90.16 | 93.72 | 91.65 | 77.46 | 90.30 | 88.53 | 1.25¢ |
+| 2 | LlamaParse (Agentic) | Document Parsers | 90.09 | 90.60 | 94.24 | 92.36 | 83.60 | 91.33 | 88.38 | 1.25¢ |
 | 3 | Reducto (r-1) | Document Parsers | 88.30 | 88.88 | 92.69 | 91.08 | 78.65 | 92.82 | 85.69 | 1.00¢ |
-| 4 | Claude Opus 5.5 | Vision Models | 87.50 | 92.95 | 89.40 | 94.23 | 74.24 | 88.86 | 85.29 | 6.49¢ |
-| 5 | LlamaParse (Cost Effective) | Document Parsers | 87.06 | 88.35 | 93.28 | 89.01 | 73.14 | 90.41 | 88.15 | 0.38¢ |
+| 4 | LlamaParse (Cost Effective) | Document Parsers | 88.22 | 88.10 | 93.36 | 90.06 | 80.28 | 90.02 | 87.51 | 0.38¢ |
+| 5 | Claude Opus 5.5 | Vision Models | 87.50 | 92.95 | 89.40 | 94.23 | 74.24 | 88.86 | 85.29 | 6.49¢ |
 | 6 | Gemini 4 argon (low) | Vision Models | 85.98 | 89.87 | 89.24 | 92.88 | 68.22 | 91.22 | 84.46 | 2.68¢ |
 | 7 | OCRia-1 | Open Weight | 85.80 | 88.04 | 91.61 | 86.31 | 77.66 | 87.22 | 83.98 | — |
 | 8 | Reducto | Document Parsers | 85.43 | 81.83 | 82.55 | 85.13 | 89.47 | 86.66 | 86.96 | 3.00¢ |
