@@ -388,6 +388,8 @@ class Cell:
     table: int = -1
     row: int = 0
     col: int = 0
+    indent: int = -1  # leading indentation column for non-table lines (-1 = table cell or blank)
+    ancestors: tuple[int, ...] = ()  # cell indices of enclosing indented parent container lines (outer -> inner)
     fill: bool = False  # a fill-in line or cell with no words (____)
     rowspanned: bool = False  # covered by the rowspan of an HTML cell above (no text of its own)
     colspanned: bool = False  # a slot a colspan cell to its left covers
@@ -419,6 +421,34 @@ _BARE_ROW = _rx(r"^(?![ \t]*\|)[^|\n]*(?: \| [^|\n]*)+$")  # "a | b | c" without
 _TABLE_MARK = _rx("^\u0000T([0-9]+)\u0000$")
 _ROWSPANNED = "\u0000R"  # placeholder text of a slot covered by a rowspan from above
 _COLSPANNED = "\u0000S"  # text of a slot covered by a colspan cell to its left
+_MD_HEADING = _rx(r"^[ \t]*#{1,6}[ \t]+")
+_LIST_BULLET = _rx(r"^[ \t]*(?:[-*+]|[0-9]+[.)])[ \t]+")
+_KEY_COLON = _rx(r"^([^:\n]+?)[ \t*]*:(.*)$")
+_SYM_KEY = _rx(r"[$€£¥%]")
+_CONTAINER_MAX_WORDS = 20
+
+
+def _line_indent(raw: str) -> int:
+    expanded = raw.expandtabs(4)
+    return len(expanded) - len(expanded.lstrip(" "))
+
+
+def _is_indent_container(raw: str) -> bool:
+    """Whether a non-table Markdown line opens an indented parent scope (e.g. ``- **Trade 1**:`` or
+    ``- **Commencement Date**:`` or ``Applicant 1:``) with no value on the same line."""
+    if _MD_HEADING.match(raw):
+        return False
+    ct = clean_text(raw)
+    if CHECKED in ct or UNCHECKED in ct or _FILL.search(ct):
+        return False
+    keys = word_keys(ct)
+    if not (1 <= len(keys) <= _CONTAINER_MAX_WORDS):
+        return False
+    m = _KEY_COLON.match(ct)
+    if m:
+        after = m.group(2)
+        return not word_keys(after) and not _SYM_KEY.search(after) and not _FILL.search(after)
+    return bool(_LIST_BULLET.match(raw))
 
 
 def _html_rows(inner: str) -> list[list[str]]:
@@ -478,9 +508,11 @@ def read_output(
     grids: list[list[list[int]]] = []
     line_no = 0
     open_head: list[str] = []  # header row keys of the last grid while only blank lines follow it
+    indent_stack: list[tuple[int, int]] = []  # (indent_col, cell_idx) of active indented parent containers
 
     def add_grid(rows: list[list[str]]) -> None:
         nonlocal line_no, open_head
+        indent_stack.clear()
         # a header row printing one reference table's captions k times side by side (Day | Hours | Day | Hours)
         # holds k blocks of that table: stack them under one header, unless the reference prints it whole
         full = tuple("".join(word_keys(t)) for t in rows[0]) if len(rows) >= 2 else ()
@@ -592,7 +624,23 @@ def read_output(
                 continue
         if _strip(line):
             open_head = []
-        cells.append(Cell(text=line, line=line_no))
+            if _MD_HEADING.match(line):
+                indent_stack.clear()
+                ind = -1
+                anc: tuple[int, ...] = ()
+            else:
+                ind = _line_indent(line)
+                is_container = _is_indent_container(line)
+                while indent_stack and indent_stack[-1][0] >= ind:
+                    indent_stack.pop()
+                if ind == 0 and not _LIST_BULLET.match(line) and not is_container:
+                    indent_stack.clear()
+                anc = tuple(ci for _, ci in indent_stack)
+                if is_container:
+                    indent_stack.append((ind, len(cells)))
+            cells.append(Cell(text=line, line=line_no, indent=ind, ancestors=anc))
+        else:
+            cells.append(Cell(text=line, line=line_no))
         line_no += 1
         i += 1
     toks: list[Tok] = []
@@ -600,6 +648,12 @@ def read_output(
     for ci, cell in enumerate(cells):
         cell.text = clean_text(cell.text)
         ts = tokenize(cell.text)
+        if cell.table < 0 and cell.ancestors:
+            km = _KEY_COLON.match(cell.text)
+            if km and not word_keys(km.group(1)):
+                sm = _SYM_KEY.search(km.group(1))
+                if sm:
+                    ts = [Tok(sm.group(0), sm.start(), sm.end()), *ts]
         cell.first = len(toks)
         cell.last = len(toks) + len(ts) - 1
         if not any(not t.box for t in ts) and _FILL.search(cell.text):
@@ -1339,6 +1393,191 @@ def _local_rule_caption(label: str, out: Out, candidate: Occ, *, require_colon: 
     return candidate
 
 
+_LEAD_SEG = _rx(r"[ \t]*(?:[–—(,]|[ \t]-[ \t])[ \t]*")
+
+
+def _numbered_pairs(keys: Sequence[str]) -> dict[str, set[str]]:
+    """Map block nouns to their immediately following 1–2 digit index (e.g. ``trade 1``, ``applicant 2``)."""
+    pairs: dict[str, set[str]] = {}
+    for i in range(len(keys) - 1):
+        w, n = keys[i], keys[i + 1]
+        if len(w) >= 3 and not _isdigits(w) and _isdigits(n) and len(n) <= 2:
+            pairs.setdefault(w, set()).add(n)
+    return pairs
+
+
+def _numbered_conflict(a: dict[str, set[str]], b: dict[str, set[str]]) -> bool:
+    return any(w in b and not (nums & b[w]) for w, nums in a.items())
+
+
+def _indented_leaves(out: Out) -> list[tuple[int, int, int, list[str], list[str], str, bool, list[list[str]]]]:
+    """Extract indented non-table leaf fields/checkboxes:
+    ``(cell_idx, start_tok, end_tok, leaf_keys, lead_keys, leaf_sym, is_box, anc_key_lists)``."""
+    leaves: list[tuple[int, int, int, list[str], list[str], str, bool, list[list[str]]]] = []
+    anc_cache: dict[int, list[str]] = {}
+    for ci, cell in enumerate(out.cells):
+        if cell.table >= 0 or not cell.ancestors or cell.last < cell.first:
+            continue
+        anc_lists: list[list[str]] = []
+        for a in cell.ancestors:
+            if a not in anc_cache:
+                anc_cache[a] = word_keys(out.cells[a].text)
+            if anc_cache[a]:
+                anc_lists.append(anc_cache[a])
+        if not anc_lists:
+            continue
+        has_box = any(out.toks[t].box for t in range(cell.first, cell.last + 1))
+        if has_box:
+            cap_toks = [t for t in range(cell.first, cell.last + 1) if not out.toks[t].box]
+            if not cap_toks:
+                continue
+            lkeys = [out.toks[t].key for t in cap_toks]
+            raw_opt = cell.text[out.toks[cap_toks[0]].start : out.toks[cap_toks[-1]].end]
+            lead = word_keys(_LEAD_SEG.split(raw_opt, maxsplit=1)[0])
+            leaves.append((ci, cap_toks[0], cap_toks[-1], lkeys, lead, "", True, anc_lists))
+            continue
+        colon = cell.text.find(":")
+        if colon < 0:
+            continue
+        after = cell.text[colon + 1 :]
+        cap_toks = [t for t in range(cell.first, cell.last + 1) if not out.toks[t].box and out.toks[t].end <= colon]
+        if not cap_toks:
+            continue
+        has_val = any(t > cap_toks[-1] for t in range(cell.first, cell.last + 1)) or bool(_FILL.search(after))
+        if not has_val:
+            continue
+        raw_before = cell.text[out.toks[cap_toks[0]].start : colon]
+        lkeys = [out.toks[t].key for t in cap_toks if out.toks[t].key not in "$€£¥%"]
+        lsym = out.toks[cap_toks[0]].key if (not lkeys and out.toks[cap_toks[0]].key in "$€£¥%") else ""
+        lead = word_keys(_LEAD_SEG.split(raw_before, maxsplit=1)[0]) if lkeys else []
+        leaves.append((ci, cap_toks[0], cap_toks[-1], lkeys, lead, lsym, False, anc_lists))
+    return leaves
+
+
+def _add_indented_candidates(ref: Reference, out: Out, per_item: list[list[Occ]]) -> None:
+    """Match compound reference labels against indented Markdown parent-child hierarchies.
+
+    Preserves nesting (e.g. ``Trade 1`` -> ``Commencement Date`` -> ``DD: [___]``, or ``Section C`` ->
+    ``JAN`` -> ``$: 904.09``) without requiring parsers to repeat parent captions on every leaf line.
+    Answer-independent: only caption tokens and enclosing parent container captions are consulted.
+    """
+    leaves = _indented_leaves(out)
+    if not leaves:
+        return
+    # Precompute ancestor numbered pairs once per leaf
+    leaf_anc_nums = [[_numbered_pairs(ak) for ak in anc_lists] for *_rest, anc_lists in leaves]
+    for x, it in enumerate(ref.items):
+        if not it.phrase or not it.label or it.kind not in ("text", "box", "sig"):
+            continue
+        target = word_keys(it.label)
+        if not target:
+            continue
+        tw = [_weight(k) for k in target]
+        total_w = sum(tw)
+        if total_w <= 0:
+            continue
+        t_nums = _numbered_pairs(target)
+        label_syms = set(_SYM_KEY.findall(it.label))
+        existing_spans = {(o.start, o.end): idx for idx, o in enumerate(per_item[x])}
+        added = False
+        for li, (_ci, lstart, lend, lkeys, lead_keys, lsym, is_box, anc_lists) in enumerate(leaves):
+            if is_box != (it.kind == "box"):
+                continue
+            if any(_numbered_conflict(t_nums, an) for an in leaf_anc_nums[li]):
+                continue
+            # 1. Verify mandatory leaf participation
+            if lsym:
+                if lsym not in label_syms:
+                    continue
+                leaf_hits: list[int] = []
+                need_imm_parent = True
+            else:
+                lw = [_weight(k) for k in lkeys]
+                l_total = sum(lw)
+                lgot, leaf_hits = _window_hits(lkeys, lw, target)
+                if lgot <= 0 or not leaf_hits:
+                    continue
+                if lgot / l_total < LOCATE_Q - 1e-9:
+                    # Allow verbose leaf with printed instruction tail when its leading segment matches cleanly
+                    if not lead_keys or lead_keys == lkeys:
+                        continue
+                    ldw = [_weight(k) for k in lead_keys]
+                    ldgot, ld_hits = _window_hits(lead_keys, ldw, target)
+                    if ldgot < 2.0 or ldgot / sum(ldw) < LOCATE_Q - 1e-9:
+                        continue
+                    leaf_hits = ld_hits
+                need_imm_parent = l_total < 1.0
+            # 2. Match immediate parent & outer ancestors against target (segment-order agnostic)
+            imm = anc_lists[-1]
+            imm_w = [_weight(k) for k in imm]
+            imm_got, imm_hits = _window_hits(imm, imm_w, target)
+            if need_imm_parent and (imm_got < 0.5 * sum(imm_w) - 1e-9 and imm_got < 1.0 - 1e-9):
+                continue
+            best_sim: dict[int, float] = {}
+            for ti in leaf_hits:
+                best_sim[ti] = 1.0
+            anc_covered: set[int] = set()
+            for ai, akeys in enumerate(anc_lists):
+                if ai == len(anc_lists) - 1:
+                    ahits = imm_hits
+                else:
+                    aw = [_weight(k) for k in akeys]
+                    _, ahits = _window_hits(akeys, aw, target)
+                for ti in ahits:
+                    anc_covered.add(ti)
+                    best_sim[ti] = max(best_sim.get(ti, 0.0), 1.0)
+            # Must genuinely use ancestor context (not just re-scoring a flat leaf match)
+            if not lsym and not (anc_covered - set(leaf_hits)):
+                continue
+            q = sum(tw[ti] * sim for ti, sim in best_sim.items()) / total_w
+            if q < LOCATE_Q - 1e-9:
+                continue
+            if label_syms and not lsym:
+                leaf_syms = set(_SYM_KEY.findall(out.cells[_ci].text[: out.toks[lend].end]))
+                if not (label_syms & leaf_syms):
+                    q *= CORE_Q
+            cand = Occ(x, lstart, lend, min(1.0, q))
+            span = (lstart, lend)
+            if span in existing_spans:
+                idx = existing_spans[span]
+                if cand.q > per_item[x][idx].q:
+                    per_item[x][idx] = cand
+            else:
+                existing_spans[span] = len(per_item[x])
+                per_item[x].append(cand)
+                added = True
+        if added:
+            per_item[x].sort(key=lambda o: (o.start, o.end))
+
+
+def _filter_indented_ctx_scope(ref: Reference, out: Out, per_item: list[list[Occ]]) -> None:
+    """When a ``ctx``-scoped item (e.g. ``Applicant 1 > Legal surname``) has candidates inside indented
+    parent containers, filter out candidates whose enclosing parent block conflicts on a numbered entity
+    (e.g. ``Applicant 2``) so missing fields in one block never borrow values from a sibling block."""
+    anc_nums_cache: dict[int, list[dict[str, set[str]]]] = {}
+    for x, it in enumerate(ref.items):
+        if not it.ctx or not per_item[x] or it.kind not in ("text", "box", "sig"):
+            continue
+        ctx_nums = _numbered_pairs(word_keys(it.ctx))
+        if not ctx_nums:
+            continue
+        kept: list[Occ] = []
+        for o in per_item[x]:
+            cell = out.cells[out.tcell[o.start]]
+            if cell.table >= 0 or not cell.ancestors:
+                kept.append(o)
+                continue
+            if cell.ancestors[-1] not in anc_nums_cache:
+                anc_nums_cache[cell.ancestors[-1]] = [
+                    _numbered_pairs(word_keys(out.cells[a].text)) for a in cell.ancestors
+                ]
+            if any(_numbered_conflict(ctx_nums, an) for an in anc_nums_cache[cell.ancestors[-1]]):
+                continue
+            kept.append(o)
+        if len(kept) != len(per_item[x]):
+            per_item[x] = kept
+
+
 def locate(ref: Reference, out: Out) -> tuple[list[Occ | None], list[bool]]:
     """One output occurrence per reference caption (or None), and the tokens they cover."""
     index: dict[str, list[int]] = {}
@@ -1382,6 +1621,9 @@ def locate(ref: Reference, out: Out) -> tuple[list[Occ | None], list[bool]]:
         if alts:
             cands.sort(key=lambda o: (o.start, o.end))
         per_item.append(cands)
+
+    _add_indented_candidates(ref, out, per_item)
+    _filter_indented_ctx_scope(ref, out, per_item)
 
     def competing_caption(x: int, candidate: Occ) -> bool:
         for y, other in enumerate(per_item):
@@ -1903,17 +2145,25 @@ def _copies(ref: Reference, out: Out, x: int, placed: Occ, used: list[bool]) -> 
     """Other field lines that print item ``x``'s whole caption on tokens no located caption covers: second
     versions of a field whose caption the reference prints once."""
     full, _ = _phrase(ref.items[x].label)
+    placed_anc = tuple(tuple(word_keys(out.cells[a].text)) for a in out.cells[out.tcell[placed.start]].ancestors)
     index: dict[str, list[int]] = {}
     for k in set(full):
         index[k] = [j for j, t in enumerate(out.toks) if t.key == k and not t.box]
-    return [
-        o
-        for o in _candidates(x, full, out, index)
-        if o.q >= 1 - 1e-9
-        and (o.start, o.end) != (placed.start, placed.end)
-        and not any(used[y] for y in range(o.start, o.end + 1))
-        and _field_line(out, o, used, len(full))
-    ]
+    out_copies: list[Occ] = []
+    for o in _candidates(x, full, out, index):
+        if (
+            o.q < 1 - 1e-9
+            or (o.start, o.end) == (placed.start, placed.end)
+            or any(used[y] for y in range(o.start, o.end + 1))
+            or not _field_line(out, o, used, len(full))
+        ):
+            continue
+        if placed_anc:
+            cand_anc = tuple(tuple(word_keys(out.cells[a].text)) for a in out.cells[out.tcell[o.start]].ancestors)
+            if cand_anc and cand_anc != placed_anc:
+                continue
+        out_copies.append(o)
+    return out_copies
 
 
 def _repair_question_options(
