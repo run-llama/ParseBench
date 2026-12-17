@@ -60,6 +60,7 @@ _PROVIDER_MODULES = [
     "openai",
     "ovisocr2",
     "ovisocr3",
+    "paasup_dna",
     "paddleocr",
     "pulse",
     "pymupdf",

@@ -338,3 +338,8 @@ rows:
   pipeline: granite_docling_v2_500m
   results_revision: 7d678ec75d777fc845d257f73c9df2d7016c7884
   run_dates: '2026-12-04'
+- provider: PAASUP DNA
+  status: verified
+  pipeline: paasup_dna
+  results_revision: refs/pr/33
+  run_dates: '2026-12-11'

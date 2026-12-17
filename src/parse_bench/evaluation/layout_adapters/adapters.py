@@ -4274,3 +4274,13 @@ class UpstageLayoutAdapter(LayoutAdapter):
             image_height=max(int(first_page.height if first_page else 1), 1),
             predictions=predictions,
         )
+
+
+@register_layout_adapter("paasup_dna", priority=90)
+class PaasupDnaLayoutAdapter(DoclingParseLayoutAdapter):
+    """Layout adapter for the PAASUP DNA PARSE pipeline (`paasup_dna`).
+
+    The provider stores items in `layout_pages` with docling labels and top-left `[0, 1]` `x, y, w, h`
+    boxes, so the docling adapter is reused as is. It is registered under the provider key because
+    otherwise the LlamaParse adapter claims every result that has `layout_pages`.
+    """

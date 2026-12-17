@@ -500,3 +500,9 @@ The published v2 outputs were generated with RapidOCR 3.9.2.
 | `qwen3vl_layout` | Qwen3-VL layout | Self-hosted endpoint |
 | `surya_layout` | Surya layout detection | `surya` installed |
 | `yolo_doclaynet` | YOLO DocLayNet | Self-hosted endpoint |
+
+### PAASUP DNA
+
+| Pipeline | Description | Env Var |
+|---|---|---|
+| **`paasup_dna`** | PAASUP DNA document conversion API: upload a draft, request a conversion, fetch the result | `PAASUP_DNA_API_TOKEN` (+ optional `PAASUP_DNA_API_URL`, `PAASUP_DNA_REPOSITORY_ID`, `PAASUP_DNA_RUN_ID`) |

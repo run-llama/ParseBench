@@ -658,3 +658,8 @@ rows:
   status: verified
   pipeline: upstage_dpe_v2
   results_revision: deb3660f6a8d203bc032e620065bd92c5ec85d59
+- provider: PAASUP DNA
+  status: verified
+  pipeline: paasup_dna
+  results_revision: refs/pr/14
+  run_dates: '2026-12-10'
