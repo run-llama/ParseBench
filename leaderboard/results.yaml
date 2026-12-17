@@ -658,3 +658,9 @@ rows:
   status: verified
   pipeline: upstage_dpe_v2
   results_revision: deb3660f6a8d203bc032e620065bd92c5ec85d59
+- provider: providus-vl-mini
+  status: unverified
+  note: no published outputs in the results repo
+- provider: providus-vl-mini (GGUF, llama.cpp)
+  status: unverified
+  note: no published outputs in the results repo

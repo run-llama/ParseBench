@@ -268,6 +268,15 @@ https://platform.providus.ai. Recommended `--max_concurrent 30`.
 | Pipeline | Description | Env Vars |
 |---|---|---|
 | **`docai_default`** | DocAI parsing pipeline by ProvidusAI (In paper: *DocAI*) | `DOCAI_API_KEY`, `DOCAI_BASE_URL` (optional) |
+| `docai_di_mini` | DI-mini: [providus-vl-mini](#providus-vl-mini) hosted on DocAI (parse option `engine: di-mini`, 4 credits per page) | same |
+
+`docai_di_mini` is the cloud version of providus-vl-mini: the same model, served by DocAI, with no GPU on your side.
+DocAI starts the model on the first request, so the first pages of a run wait a few minutes.
+We checked the DI-mini model service on the fixed 100-page ParseBench sample, calling the service directly
+(not through the DocAI API): 83.83 overall (tables 85.69, charts 81.82, content 90.95, formatting 88.30,
+grounding 72.37), against 83.57 for the open-weight GGUF setup on the same pages, at 2 pages at a time and
+10.5 s per page. That is a sample score, not a full run, so it is not comparable with `leaderboard.csv`.
+We have not run `docai_di_mini` end to end yet.
 
 ### anyformat
 

@@ -346,6 +346,16 @@ def register_parse_pipelines(register_fn) -> None:  # type: ignore[no-untyped-de
             per_file_timeout=3600.0,  # includes the wait in the service's queue at --max_concurrent 30
         )
     )
+    register_fn(
+        PipelineSpec(
+            pipeline_name="docai_di_mini",
+            provider_name="docai",
+            product_type=ProductType.PARSE,
+            # DI-mini: providus-vl-mini hosted on DocAI, 4 credits per page.
+            config={"parse_options": {"redact": False, "engine": "di-mini"}, "credits_per_page": 4},
+            per_file_timeout=3600.0,
+        )
+    )
 
     # =========================================================================
     # Docling Pipelines
