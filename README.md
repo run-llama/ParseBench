@@ -61,10 +61,10 @@ _Top 10 by Overall score. For the full sortable, filterable leaderboard, see [pa
 
 | Rank | Provider | Category | Overall | Text | Formatting | Tables | Charts | Visual Ground. | Forms | ¢ / Page |
 |---:|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| 1 | LlamaParse (Agentic Plus) | Document Parsers | 92.22 | 90.92 | 94.47 | 94.88 | 94.00 | 91.12 | 87.92 | 2.81¢ |
-| 2 | LlamaParse (Agentic) | Document Parsers | 90.09 | 90.60 | 94.24 | 92.36 | 83.60 | 91.33 | 88.38 | 1.25¢ |
+| 1 | LlamaParse (Agentic Plus) | Document Parsers | 92.22 | 90.92 | 94.47 | 94.88 | 94.00 | 91.12 | 87.92 | 2.50¢ |
+| 2 | LlamaParse (Agentic) | Document Parsers | 90.09 | 90.60 | 94.24 | 92.36 | 83.60 | 91.33 | 88.38 | 1.00¢ |
 | 3 | Reducto (r-1) | Document Parsers | 88.30 | 88.88 | 92.69 | 91.08 | 78.65 | 92.82 | 85.69 | 1.00¢ |
-| 4 | LlamaParse (Cost Effective) | Document Parsers | 88.22 | 88.10 | 93.36 | 90.06 | 80.28 | 90.02 | 87.51 | 0.38¢ |
+| 4 | LlamaParse (Cost Effective) | Document Parsers | 88.22 | 88.10 | 93.36 | 90.06 | 80.28 | 90.02 | 87.51 | 0.30¢ |
 | 5 | Claude Opus 5.5 | Vision Models | 87.50 | 92.95 | 89.40 | 94.23 | 74.24 | 88.86 | 85.29 | 6.49¢ |
 | 6 | Gemini 4 argon (low) | Vision Models | 85.98 | 89.87 | 89.24 | 92.88 | 68.22 | 91.22 | 84.46 | 2.68¢ |
 | 7 | OCRia-1 | Open Weight | 85.80 | 88.04 | 91.61 | 86.31 | 77.66 | 87.22 | 83.98 | — |
@@ -82,9 +82,9 @@ _Top 10 by Overall score. For the full sortable, filterable leaderboard, see [pa
 
 | Rank | Provider | Category | Overall | Tables | Charts | Content Faith. | Sem. Format. | Visual Ground. | ¢ / Page |
 |---:|---|---|---:|---:|---:|---:|---:|---:|---:|
-| 1 | LlamaParse Agentic Plus | LlamaParse | 86.69 | 93.27 | 92.19 | 89.74 | 82.84 | 75.43 | 5.62¢ |
+| 1 | LlamaParse Agentic Plus | LlamaParse | 86.69 | 93.27 | 92.19 | 89.74 | 82.84 | 75.43 | 2.50¢ |
 | 2 | OCRia-1 | VLM - Open Weight | 84.65 | 91.80 | 82.47 | 90.27 | 85.50 | 73.23 | — |
-| 3 | LlamaParse Agentic | LlamaParse | 82.83 | 90.90 | 81.20 | 87.84 | 84.81 | 69.42 | 1.25¢ |
+| 3 | LlamaParse Agentic | LlamaParse | 82.83 | 90.90 | 81.20 | 87.84 | 84.81 | 69.42 | 1.00¢ |
 | 4 | Pulse Ultra 2 † | Commercial - Startup APIs | 81.60 | 90.35 | 89.70 | 87.63 | 73.97 | 66.35 | 1.50¢ |
 | 5 | Upstage Document Parse 2 (Enhanced) | VLM - Proprietary | 80.63 | 89.48 | 77.50 | 87.67 | 76.68 | 71.84 | 3.00¢ |
 | 6 | anyformat (Standard) | Commercial - Startup APIs | 80.05 | 86.84 | 85.01 | 86.39 | 79.25 | 62.74 | 4.30¢ |
