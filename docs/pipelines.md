@@ -482,6 +482,7 @@ providus-parse-tools extends mineru-vl-utils by OpenDataLab. The weights are ope
 | Pipeline | Description | Env Var |
 |---|---|---|
 | `providus_vlm_mini` | providus_parse `/predict` server (layout + recognition, PDF text layer for formatting marks) | `PROVIDUS_PARSE_URL` |
+| `providus_vlm_mini_gguf` | The same provider with the single GGUF model behind the server (Option B) | `PROVIDUS_PARSE_URL` |
 
 Option A, the base models setup: start the servers (vLLM 0.28.0, a small router and the parse server) with the commands in [SERVING.md](https://github.com/ProvidusAI/providus-parse-tools/blob/v1/SERVING.md). Then run:
 
@@ -535,7 +536,7 @@ python -m providus_parse.server --port 8100 --vllm http://127.0.0.1:8000
 
 ```
 export PROVIDUS_PARSE_URL=http://127.0.0.1:8100
-uv run parse-bench run providus_vlm_mini --max_concurrent 24
+uv run parse-bench run providus_vlm_mini_gguf --max_concurrent 24
 ```
 
 About the flags: `--special` keeps the layout tokens, which the parse server reads. `-c` is 8192 tokens for each of the 24 slots (`-np`).

@@ -147,8 +147,8 @@ aeddix-alpine-ocr (KDL pipeline),VLM - Open Weight,76.77,85.89,68.78,87.90,66.05
 KDL-Frontier-Parser-nano-v2,VLM - Open Weight,79.03,86.19,69.14,87.59,76.91,75.33,,,,,,KDLAI/KDL-Frontier-Parser-nano-v2,yes
 DeepSeek V4.1 Flash (Thinking High),VLM - Open Weight,64.38,82.84,51.11,86.92,73.48,27.53,,,,,,deepseek-ai/DeepSeek-V4.1-Flash,yes
 DeepSeek V4.1 Flash (No Thinking),VLM - Open Weight,55.10,79.68,20.46,87.71,66.05,21.58,,,,,,deepseek-ai/DeepSeek-V4.1-Flash,yes
-providus-vl-mini,VLM - Open Weight,78.96,86.33,71.14,87.71,74.41,75.19,,,,,,ProvidusAI/providus-vl-mini,no
-"providus-vl-mini (GGUF, llama.cpp)",VLM - Open Weight,79.03,86.41,71.01,88.02,74.6,75.1,,,,,,ProvidusAI/providus-vl-mini-GGUF,no
+providus-vl-mini,VLM - Open Weight,78.96,86.33,71.14,87.71,74.41,75.19,,,,,,ProvidusAI/providus-vl-mini,yes
+"providus-vl-mini (GGUF, llama.cpp)",VLM - Open Weight,79.03,86.41,71.01,88.02,74.6,75.1,,,,,,ProvidusAI/providus-vl-mini-GGUF,yes
 MarkItDown,Open Source - Local,18.63,15.77,2.02,64.54,0.91,9.90,,,,,,,no
 OpenDataLoader,Open Source - Local,29.40,35.18,0.92,66.06,34.07,10.77,,,,,,,no
 PyMuPDF4LLM,Open Source - Local,50.31,56.93,1.63,75.25,56.66,61.09,,,,,,,yes
