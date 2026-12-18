@@ -53,6 +53,7 @@ surya-ocr-2,Open Weight,69.17,85.02,86.34,72.42,20.67,70.25,80.32,,yes
 HunyuanOCR,Open Weight,68.35,62.97,80.44,60.63,58.76,73.37,73.95,,yes
 Reducto (non-agentic),Document Parsers,67.86,79.35,79.74,73.49,1.97,86.59,86.04,2.248,yes
 Azure Document Intelligence (layout),Document Parsers,66.94,80.05,77.81,77.60,1.49,82.52,82.17,1.000,yes
+AWS Textract,Document Parsers,66.85,73.82,76.75,80.84,3.23,87.49,78.97,1.500,yes
 TeleOCR,Open Weight,66.04,65.68,76.79,78.84,14.52,86.25,74.14,,yes
 Unlimited-OCR-2,Open Weight,65.82,78.94,79.30,75.15,1.24,84.69,75.58,,yes
 Granite Docling V2 2B,Open Weight,65.73,76.30,78.77,71.67,0.76,85.09,81.76,,yes
@@ -63,6 +64,7 @@ Gemini 3.5 Flash-Lite,Vision Models,62.72,79.41,78.70,72.26,5.05,64.75,76.15,0.7
 Granite Docling V2 500M,Open Weight,62.84,71.25,77.42,67.65,1.28,80.12,79.32,,yes
 LiteParse + OCRia-nano-1,Open Weight,60.22,68.63,82.19,59.50,3.16,75.28,72.55,,yes
 Falcon-OCR,Open Weight,57.88,64.79,75.94,72.58,0.69,62.70,70.58,,yes
+Google Cloud Document AI (layout),Document Parsers,56.93,68.27,79.81,89.66,18.80,1.82,83.22,1.000,yes
 jina-ocr-v1,Open Weight,49.08,75.21,79.89,55.01,8.73,0.00,75.64,,yes
 Qwen3.5-4B,Open Weight,43.09,77.41,74.77,12.86,6.88,15.84,70.76,,yes
 gemma-4-E4B-it,Open Weight,43.02,65.23,70.57,30.84,5.39,22.74,63.38,,yes
