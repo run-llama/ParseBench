@@ -342,9 +342,11 @@ By default ParseBench does **not** use LLM-as-a-judge — all evaluation is dete
 | `parse-bench pipelines` | List all available parsing tools / pipeline configurations |
 | `parse-bench compare` | Compare results from two parsing tools side-by-side |
 | `parse-bench leaderboard` | Generate a leaderboard across all evaluated tools |
+| `parse-bench rescore` | Apply an exported Metric Lab policy JSON to saved evaluations |
 | `parse-bench serve` | View HTML reports in your browser (with PDF rendering support) |
+| `parse-bench version` | Print the installed `parse-bench` version |
 
-Advanced subcommands: `inference`, `evaluation`, `analysis`, `pipeline`, `data`
+Advanced subcommands: `inference`, `evaluation`, `analysis`, `pipeline`, `data`, `repetition`
 
 <details>
 <summary><strong>Output Structure</strong></summary>
