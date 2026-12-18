@@ -65,6 +65,7 @@ _PROVIDER_MODULES = [
     "pymupdf",
     "pypdf",
     "qwen",
+    "readanydoc",
     "reducto",
     "surya2",
     "teleocr",
