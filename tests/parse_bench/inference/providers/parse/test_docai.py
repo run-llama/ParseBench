@@ -226,3 +226,12 @@ def p_spec():
     from parse_bench.schemas.product import ProductType
 
     return PipelineSpec(pipeline_name="docai_default", provider_name="docai", product_type=ProductType.PARSE)
+
+
+def test_di_mini_costs_four_credits_per_page():
+    assert cost_fields({"pages": [{}, {}]}, 0.01, 4) == {
+        "num_pages": 2,
+        "credits_used": 8,
+        "cost_usd": 0.08,
+        "cost_per_page_usd": 0.04,
+    }

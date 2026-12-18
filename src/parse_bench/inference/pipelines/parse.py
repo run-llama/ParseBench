@@ -346,6 +346,16 @@ def register_parse_pipelines(register_fn) -> None:  # type: ignore[no-untyped-de
             per_file_timeout=3600.0,  # includes the wait in the service's queue at --max_concurrent 30
         )
     )
+    register_fn(
+        PipelineSpec(
+            pipeline_name="docai_di_mini",
+            provider_name="docai",
+            product_type=ProductType.PARSE,
+            # DI-mini: providus-vl-mini hosted on DocAI, 4 credits per page.
+            config={"parse_options": {"redact": False, "engine": "di-mini"}, "credits_per_page": 4},
+            per_file_timeout=3600.0,
+        )
+    )
 
     # =========================================================================
     # Docling Pipelines
@@ -3456,6 +3466,35 @@ def register_parse_pipelines(register_fn) -> None:  # type: ignore[no-untyped-de
             config={
                 "model": "parse-v5.0",
                 "max_pages": 50,
+            },
+        )
+    )
+
+    # =========================================================================
+    # providus-vl-mini (the providus_parse /predict server; set PROVIDUS_PARSE_URL)
+    # =========================================================================
+    register_fn(
+        PipelineSpec(
+            pipeline_name="providus_vlm_mini",
+            provider_name="providus_vlm_mini",
+            product_type=ProductType.PARSE,
+            config={
+                "server_url": "",
+                "dpi": 144,
+                "timeout": 900,
+            },
+        )
+    )
+    # The same provider with the single GGUF model behind the parse server (Option B in docs/pipelines.md)
+    register_fn(
+        PipelineSpec(
+            pipeline_name="providus_vlm_mini_gguf",
+            provider_name="providus_vlm_mini",
+            product_type=ProductType.PARSE,
+            config={
+                "server_url": "",
+                "dpi": 144,
+                "timeout": 900,
             },
         )
     )
