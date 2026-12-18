@@ -471,6 +471,10 @@ _BASE = [
     (re.compile("×"), "x"),
     (re.compile("[µμ]"), "u"),
     (re.compile("∆"), "Δ"),  # U+2206 INCREMENT looks like U+0394 GREEK CAPITAL DELTA
+    (re.compile(r"\$\s*(?:\\pm|±)\s*\$"), " ± "),
+    (re.compile(r"\$(?![\s$])([^$\n]*\\pm(?![A-Za-z])[^$\n]*?)(?<![\s$])\$(?![0-9])"), r"\1"),
+    (re.compile(r"\\pm(?![A-Za-z])|(?<![+-])\+(?:\s*/\s*)?-(?![+-])"), " ± "),
+    (re.compile(rf"{_S}*±{_S}*"), " ± "),
     (re.compile(f"{_S}+"), " "),
 ]
 
