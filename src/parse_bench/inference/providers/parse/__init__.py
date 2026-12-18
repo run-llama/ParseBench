@@ -75,6 +75,7 @@ _PROVIDER_MODULES = [
     "unlimitedocr2",
     "unstructured",
     "upstage",
+    "veknowseed",
     "warp_ingest",
     "wevisdoc",
     "oi_parser",

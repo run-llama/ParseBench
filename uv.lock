@@ -15,6 +15,7 @@ resolution-markers = [
 conflicts = [[
     { package = "parse-bench", extra = "pymupdf4llm" },
     { package = "parse-bench", extra = "runners" },
+    { package = "parse-bench", extra = "veknowseed" },
 ]]
 
 [[package]]
@@ -126,7 +127,7 @@ version = "1.4.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "frozenlist" },
-    { name = "typing-extensions", marker = "python_full_version < '3.13' or (extra == 'extra-11-parse-bench-pymupdf4llm' and extra == 'extra-11-parse-bench-runners')" },
+    { name = "typing-extensions", marker = "python_full_version < '3.13' or (extra == 'extra-11-parse-bench-pymupdf4llm' and extra == 'extra-11-parse-bench-runners') or (extra == 'extra-11-parse-bench-pymupdf4llm' and extra == 'extra-11-parse-bench-veknowseed') or (extra == 'extra-11-parse-bench-runners' and extra == 'extra-11-parse-bench-veknowseed')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/61/62/06741b579156360248d1ec624842ad0edf697050bbaf7c3e46394e106ad1/aiosignal-1.4.0.tar.gz", hash = "sha256:f47eecd9468083c2029cc99945502cb7708b082c232f9aca65da147157b251c7", size = 25007, upload-time = "2025-07-03T22:54:43.528Z" }
 wheels = [
@@ -237,7 +238,7 @@ version = "4.12.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "idna" },
-    { name = "typing-extensions", marker = "python_full_version < '3.13' or (extra == 'extra-11-parse-bench-pymupdf4llm' and extra == 'extra-11-parse-bench-runners')" },
+    { name = "typing-extensions", marker = "python_full_version < '3.13' or (extra == 'extra-11-parse-bench-pymupdf4llm' and extra == 'extra-11-parse-bench-runners') or (extra == 'extra-11-parse-bench-pymupdf4llm' and extra == 'extra-11-parse-bench-veknowseed') or (extra == 'extra-11-parse-bench-runners' and extra == 'extra-11-parse-bench-veknowseed')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/96/f0/5eb65b2bb0d09ac6776f2eb54adee6abe8228ea05b20a5ad0e4945de8aac/anyio-4.12.1.tar.gz", hash = "sha256:41cfcc3a4c85d3f05c932da7c26d0201ac36f72abd4435ba90d0464a3ffed703", size = 228685, upload-time = "2026-01-06T11:45:21.246Z" }
 wheels = [
@@ -458,7 +459,7 @@ name = "cffi"
 version = "2.0.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "pycparser", marker = "implementation_name != 'PyPy' or (extra == 'extra-11-parse-bench-pymupdf4llm' and extra == 'extra-11-parse-bench-runners')" },
+    { name = "pycparser", marker = "implementation_name != 'PyPy' or (extra == 'extra-11-parse-bench-pymupdf4llm' and extra == 'extra-11-parse-bench-runners') or (extra == 'extra-11-parse-bench-pymupdf4llm' and extra == 'extra-11-parse-bench-veknowseed') or (extra == 'extra-11-parse-bench-runners' and extra == 'extra-11-parse-bench-veknowseed')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/eb/56/b1ba7935a17738ae8453301356628e8147c79dbb825bcbc73dc7401f9846/cffi-2.0.0.tar.gz", hash = "sha256:44d1b5909021139fe36001ae048dbdde8214afa20200eda0f64c068cac5d5529", size = 523588, upload-time = "2025-09-08T23:24:04.541Z" }
 wheels = [
@@ -597,7 +598,7 @@ name = "click"
 version = "8.3.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "colorama", marker = "sys_platform == 'win32' or (extra == 'extra-11-parse-bench-pymupdf4llm' and extra == 'extra-11-parse-bench-runners')" },
+    { name = "colorama", marker = "sys_platform == 'win32' or (extra == 'extra-11-parse-bench-pymupdf4llm' and extra == 'extra-11-parse-bench-runners') or (extra == 'extra-11-parse-bench-pymupdf4llm' and extra == 'extra-11-parse-bench-veknowseed') or (extra == 'extra-11-parse-bench-runners' and extra == 'extra-11-parse-bench-veknowseed')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/3d/fa/656b739db8587d7b5dfa22e22ed02566950fbfbcdc20311993483657a5c0/click-8.3.1.tar.gz", hash = "sha256:12ff4785d337a1bb490bb7e9c2b1ee5da3112e94a8622f26a6c77f5d2fc6842a", size = 295065, upload-time = "2025-11-15T20:45:42.706Z" }
 wheels = [
@@ -630,7 +631,7 @@ name = "cryptography"
 version = "46.0.5"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "cffi", marker = "platform_python_implementation != 'PyPy' or (extra == 'extra-11-parse-bench-pymupdf4llm' and extra == 'extra-11-parse-bench-runners')" },
+    { name = "cffi", marker = "platform_python_implementation != 'PyPy' or (extra == 'extra-11-parse-bench-pymupdf4llm' and extra == 'extra-11-parse-bench-runners') or (extra == 'extra-11-parse-bench-pymupdf4llm' and extra == 'extra-11-parse-bench-veknowseed') or (extra == 'extra-11-parse-bench-runners' and extra == 'extra-11-parse-bench-veknowseed')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/60/04/ee2a9e8542e4fa2773b81771ff8349ff19cdd56b7258a0cc442639052edb/cryptography-46.0.5.tar.gz", hash = "sha256:abace499247268e3757271b2f1e244b36b06f8515cf27c4d49468fc9eb16e93d", size = 750064, upload-time = "2026-02-10T19:18:38.255Z" }
 wheels = [
@@ -1254,7 +1255,7 @@ source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "filelock" },
     { name = "fsspec" },
-    { name = "hf-xet", marker = "platform_machine == 'AMD64' or platform_machine == 'aarch64' or platform_machine == 'amd64' or platform_machine == 'arm64' or platform_machine == 'x86_64' or (extra == 'extra-11-parse-bench-pymupdf4llm' and extra == 'extra-11-parse-bench-runners')" },
+    { name = "hf-xet", marker = "platform_machine == 'AMD64' or platform_machine == 'aarch64' or platform_machine == 'amd64' or platform_machine == 'arm64' or platform_machine == 'x86_64' or (extra == 'extra-11-parse-bench-pymupdf4llm' and extra == 'extra-11-parse-bench-runners') or (extra == 'extra-11-parse-bench-pymupdf4llm' and extra == 'extra-11-parse-bench-veknowseed') or (extra == 'extra-11-parse-bench-runners' and extra == 'extra-11-parse-bench-veknowseed')" },
     { name = "httpx" },
     { name = "packaging" },
     { name = "pyyaml" },
@@ -1296,7 +1297,7 @@ dependencies = [
     { name = "pillow" },
     { name = "py-cpuinfo" },
     { name = "pybase64" },
-    { name = "pymupdf", version = "1.28.2", source = { registry = "https://pypi.org/simple" } },
+    { name = "pymupdf" },
     { name = "pypdf" },
     { name = "qwen-vl-utils" },
     { name = "scikit-learn" },
@@ -2051,7 +2052,7 @@ name = "mypy"
 version = "1.19.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "librt", marker = "platform_python_implementation != 'PyPy' or (extra == 'extra-11-parse-bench-pymupdf4llm' and extra == 'extra-11-parse-bench-runners')" },
+    { name = "librt", marker = "platform_python_implementation != 'PyPy' or (extra == 'extra-11-parse-bench-pymupdf4llm' and extra == 'extra-11-parse-bench-runners') or (extra == 'extra-11-parse-bench-pymupdf4llm' and extra == 'extra-11-parse-bench-veknowseed') or (extra == 'extra-11-parse-bench-runners' and extra == 'extra-11-parse-bench-veknowseed')" },
     { name = "mypy-extensions" },
     { name = "pathspec" },
     { name = "typing-extensions" },
@@ -2516,7 +2517,7 @@ source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "numpy" },
     { name = "python-dateutil" },
-    { name = "tzdata", marker = "sys_platform == 'emscripten' or sys_platform == 'win32' or (extra == 'extra-11-parse-bench-pymupdf4llm' and extra == 'extra-11-parse-bench-runners')" },
+    { name = "tzdata", marker = "sys_platform == 'emscripten' or sys_platform == 'win32' or (extra == 'extra-11-parse-bench-pymupdf4llm' and extra == 'extra-11-parse-bench-runners') or (extra == 'extra-11-parse-bench-pymupdf4llm' and extra == 'extra-11-parse-bench-veknowseed') or (extra == 'extra-11-parse-bench-runners' and extra == 'extra-11-parse-bench-veknowseed')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/2e/0c/b28ed414f080ee0ad153f848586d61d1878f91689950f037f976ce15f6c8/pandas-3.0.1.tar.gz", hash = "sha256:4186a699674af418f655dbd420ed87f50d56b4cd6603784279d9eef6627823c8", size = 4641901, upload-time = "2026-02-17T22:20:16.434Z" }
 wheels = [
@@ -2596,8 +2597,7 @@ anthropic = [
     { name = "anthropic" },
     { name = "pdf2image" },
     { name = "pillow" },
-    { name = "pymupdf", version = "1.28.2", source = { registry = "https://pypi.org/simple" }, marker = "extra == 'extra-11-parse-bench-runners'" },
-    { name = "pymupdf", version = "2.2", source = { registry = "https://pypi.org/simple" }, marker = "extra == 'extra-11-parse-bench-pymupdf4llm' or extra != 'extra-11-parse-bench-runners'" },
+    { name = "pymupdf" },
 ]
 anyformat = [
     { name = "httpx" },
@@ -2636,8 +2636,7 @@ google = [
     { name = "google-genai" },
     { name = "pdf2image" },
     { name = "pillow" },
-    { name = "pymupdf", version = "1.28.2", source = { registry = "https://pypi.org/simple" }, marker = "extra == 'extra-11-parse-bench-runners'" },
-    { name = "pymupdf", version = "2.2", source = { registry = "https://pypi.org/simple" }, marker = "extra == 'extra-11-parse-bench-pymupdf4llm' or extra != 'extra-11-parse-bench-runners'" },
+    { name = "pymupdf" },
 ]
 indra = [
     { name = "pillow" },
@@ -2655,8 +2654,7 @@ llamaparse = [
 local = [
     { name = "pdf2image" },
     { name = "pillow" },
-    { name = "pymupdf", version = "1.28.2", source = { registry = "https://pypi.org/simple" }, marker = "extra == 'extra-11-parse-bench-runners'" },
-    { name = "pymupdf", version = "2.2", source = { registry = "https://pypi.org/simple" }, marker = "extra == 'extra-11-parse-bench-pymupdf4llm' or extra != 'extra-11-parse-bench-runners'" },
+    { name = "pymupdf" },
     { name = "pypdf" },
     { name = "pytesseract" },
 ]
@@ -2669,11 +2667,10 @@ openai = [
     { name = "openai" },
     { name = "pdf2image" },
     { name = "pillow" },
-    { name = "pymupdf", version = "1.28.2", source = { registry = "https://pypi.org/simple" }, marker = "extra == 'extra-11-parse-bench-runners'" },
-    { name = "pymupdf", version = "2.2", source = { registry = "https://pypi.org/simple" }, marker = "extra == 'extra-11-parse-bench-pymupdf4llm' or extra != 'extra-11-parse-bench-runners'" },
+    { name = "pymupdf" },
 ]
 pymupdf4llm = [
-    { name = "pymupdf", version = "2.2", source = { registry = "https://pypi.org/simple" } },
+    { name = "pymupdf" },
     { name = "rapidocr" },
 ]
 reducto = [
@@ -2697,12 +2694,12 @@ runners = [
     { name = "openai" },
     { name = "pdf2image" },
     { name = "pillow" },
-    { name = "pymupdf", version = "1.28.2", source = { registry = "https://pypi.org/simple" } },
+    { name = "pymupdf" },
     { name = "pypdf" },
     { name = "pytesseract" },
     { name = "reductoai" },
     { name = "unstructured-client" },
-    { name = "warp-ingest", extra = ["ocr"], marker = "extra == 'extra-11-parse-bench-runners'" },
+    { name = "warp-ingest", extra = ["ocr"], marker = "extra == 'extra-11-parse-bench-runners' or (extra == 'extra-11-parse-bench-pymupdf4llm' and extra == 'extra-11-parse-bench-veknowseed')" },
 ]
 unstructured = [
     { name = "unstructured-client" },
@@ -2710,6 +2707,10 @@ unstructured = [
 upstage = [
     { name = "httpx" },
     { name = "pillow" },
+]
+veknowseed = [
+    { name = "httpx" },
+    { name = "pymupdf" },
 ]
 
 [package.metadata]
@@ -2747,6 +2748,7 @@ requires-dist = [
     { name = "httpx", marker = "extra == 'ocria'", specifier = ">=0.28.0" },
     { name = "httpx", marker = "extra == 'runners'", specifier = ">=0.28.0" },
     { name = "httpx", marker = "extra == 'upstage'", specifier = ">=0.28.0" },
+    { name = "httpx", marker = "extra == 'veknowseed'", specifier = ">=0.28.0" },
     { name = "huggingface-hub", specifier = ">=0.20.0" },
     { name = "infinity-parser2", marker = "extra == 'runners'", specifier = ">=0.3.0" },
     { name = "landingai-ade", marker = "extra == 'landingai'", specifier = ">=1.4.0" },
@@ -2786,6 +2788,7 @@ requires-dist = [
     { name = "pymupdf", marker = "extra == 'openai'", specifier = ">=1.24.0" },
     { name = "pymupdf", marker = "extra == 'pymupdf4llm'", specifier = "==2.2" },
     { name = "pymupdf", marker = "extra == 'runners'", specifier = ">=1.24.0" },
+    { name = "pymupdf", marker = "extra == 'veknowseed'", specifier = ">=1.24.0" },
     { name = "pypdf", marker = "extra == 'local'", specifier = ">=6.4.0" },
     { name = "pypdf", marker = "extra == 'runners'", specifier = ">=6.4.0" },
     { name = "pypdfium2", specifier = ">=4.30.0" },
@@ -2808,7 +2811,7 @@ requires-dist = [
     { name = "unstructured-client", marker = "extra == 'unstructured'", specifier = ">=0.26.0" },
     { name = "warp-ingest", extras = ["ocr"], marker = "extra == 'runners'", specifier = ">=2.0.1" },
 ]
-provides-extras = ["anthropic", "anyformat", "aws", "azure", "chunkr", "datalab", "dev", "docling", "extend", "fast", "google", "indra", "landingai", "liteparse", "llamaparse", "local", "ocria", "openai", "pymupdf4llm", "reducto", "runners", "unstructured", "upstage"]
+provides-extras = ["anthropic", "anyformat", "aws", "azure", "chunkr", "datalab", "dev", "docling", "extend", "fast", "google", "indra", "landingai", "liteparse", "llamaparse", "local", "ocria", "openai", "pymupdf4llm", "reducto", "runners", "unstructured", "upstage", "veknowseed"]
 
 [[package]]
 name = "partial-json-parser"
@@ -3395,57 +3398,17 @@ wheels = [
 
 [[package]]
 name = "pymupdf"
-version = "1.28.2"
-source = { registry = "https://pypi.org/simple" }
-resolution-markers = [
-    "python_full_version >= '3.14' and sys_platform == 'win32'",
-    "python_full_version >= '3.14' and sys_platform == 'emscripten'",
-    "python_full_version >= '3.14' and sys_platform != 'emscripten' and sys_platform != 'win32'",
-    "python_full_version == '3.13.*' and sys_platform == 'win32'",
-    "python_full_version < '3.13' and sys_platform == 'win32'",
-    "python_full_version == '3.13.*' and sys_platform == 'emscripten'",
-    "python_full_version < '3.13' and sys_platform == 'emscripten'",
-    "python_full_version == '3.13.*' and sys_platform != 'emscripten' and sys_platform != 'win32'",
-    "python_full_version < '3.13' and sys_platform != 'emscripten' and sys_platform != 'win32'",
-]
-sdist = { url = "https://files.pythonhosted.org/packages/a3/fb/b6761fa2d5266f2cdb24c3b91f4023070ab7848381417678e7a289a1d52a/pymupdf-1.28.2.tar.gz", hash = "sha256:5e0be7908a715aa20333caddd73f1d6f01e4cd0c26e869fa2dd0b7f344da2249", size = 87903557, upload-time = "2026-08-06T21:43:23.321Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/b4/51/550c9a75c4ff3245cb4ecb7bb95cbe2ab7374230b8e2b7a1f7259444150b/pymupdf-1.28.2-cp310-abi3-macosx_10_15_x86_64.whl", hash = "sha256:5fc315b425ff1f7afdd1ea2f348205cb19b806767daae7ce4d64115799c2bae1", size = 24645079, upload-time = "2026-08-06T21:37:25.001Z" },
-    { url = "https://files.pythonhosted.org/packages/fa/01/3591f781b417b382a8487a2356e927acfe858b1043bab0ec47f6805bb109/pymupdf-1.28.2-cp310-abi3-macosx_11_0_arm64.whl", hash = "sha256:7113846b35dbf0a033f088e4f4fb543dabeb4b0b12c112966a1ca1ee2d5eacae", size = 23875605, upload-time = "2026-08-06T21:37:40.369Z" },
-    { url = "https://files.pythonhosted.org/packages/d2/86/4a68f080b71b46802178346af46486e1697508e760855ff5f3b218a6dff7/pymupdf-1.28.2-cp310-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:3050a233dde1211efe89ada74e2add6238436434159f46097a1423aad2842545", size = 25095554, upload-time = "2026-08-06T21:37:58.485Z" },
-    { url = "https://files.pythonhosted.org/packages/c7/06/dace3e27af26690cb20bead80dbac42941b0841eb689b8aabbd67dde16f0/pymupdf-1.28.2-cp310-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:397d6715c1f0df7548a92d0afd8ce370fc48fa47aeefac16be2bc04a16a8227f", size = 25762500, upload-time = "2026-08-06T21:38:17.438Z" },
-    { url = "https://files.pythonhosted.org/packages/e5/61/4146dfa1d8172a1ce8d59f0eed94896ddefb8deb2274534d0522fbb8abf5/pymupdf-1.28.2-cp310-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:f89fb2d86d07d643a269f17a093105057e20c79c1d06c103b53600067b6d2b01", size = 25986309, upload-time = "2026-08-06T21:38:35.472Z" },
-    { url = "https://files.pythonhosted.org/packages/52/60/1fb6e64676f7500ebe89054b9e5bbbe14d3101c92d5f1a40ac9a35227673/pymupdf-1.28.2-cp310-abi3-win32.whl", hash = "sha256:530ef543a3885b3b81cb72a854e7c5a625a9233201221132bb6c31698c6a2bdb", size = 18525353, upload-time = "2026-08-06T21:38:47.697Z" },
-    { url = "https://files.pythonhosted.org/packages/4a/61/d563bbccba262f9dd6d2d35ccb72593648184d886188efb12d9ce8f34dd6/pymupdf-1.28.2-cp310-abi3-win_amd64.whl", hash = "sha256:ebd244918798502d7b4504c90410d1711a4d7675a32584ca30f1bab419ecbffe", size = 19826532, upload-time = "2026-08-06T21:39:00.213Z" },
-    { url = "https://files.pythonhosted.org/packages/e2/93/08f404a1f0155fe24137cf2d3aabd3e2b4b08c62053ed89c60f2611be3e9/pymupdf-1.28.2-cp310-abi3-win_arm64.whl", hash = "sha256:ffe91a24edc75c80da2a4b62f50fc0f54632d34fc8fe4cbc48e5c7ff07cf8fb4", size = 19759252, upload-time = "2026-08-06T21:39:12.937Z" },
-    { url = "https://files.pythonhosted.org/packages/58/8c/d897dcd32a25b58186c968b15ce4324ca029e9d96460de12325314e390be/pymupdf-1.28.2-cp313-abi3-pyemscripten_2025_0_wasm32.whl", hash = "sha256:2e1b574c0fd2cb238021033fd3c0f9c4388816638df064e4bfb56d9d81736dc8", size = 18399403, upload-time = "2026-08-06T21:39:25.008Z" },
-    { url = "https://files.pythonhosted.org/packages/f6/f1/de34a1c53fe2bf8c6e71db84b0ced782d408970c9810d2b456a2ae96814c/pymupdf-1.28.2-cp314-cp314t-manylinux_2_28_x86_64.whl", hash = "sha256:fd481ed48bef56305c41fb7e05a055c03345c899c7b101dad086258b438f8168", size = 25802333, upload-time = "2026-08-06T21:39:41.426Z" },
-]
-
-[[package]]
-name = "pymupdf"
 version = "2.2"
 source = { registry = "https://pypi.org/simple" }
-resolution-markers = [
-    "python_full_version >= '3.14' and sys_platform == 'win32'",
-    "python_full_version >= '3.14' and sys_platform == 'emscripten'",
-    "python_full_version >= '3.14' and sys_platform != 'emscripten' and sys_platform != 'win32'",
-    "python_full_version == '3.13.*' and sys_platform == 'win32'",
-    "python_full_version < '3.13' and sys_platform == 'win32'",
-    "python_full_version == '3.13.*' and sys_platform == 'emscripten'",
-    "python_full_version < '3.13' and sys_platform == 'emscripten'",
-    "python_full_version == '3.13.*' and sys_platform != 'emscripten' and sys_platform != 'win32'",
-    "python_full_version < '3.13' and sys_platform != 'emscripten' and sys_platform != 'win32'",
-]
 dependencies = [
-    { name = "networkx", marker = "extra == 'extra-11-parse-bench-pymupdf4llm' or extra != 'extra-11-parse-bench-runners'" },
-    { name = "numpy", marker = "extra == 'extra-11-parse-bench-pymupdf4llm' or extra != 'extra-11-parse-bench-runners'" },
-    { name = "onnxruntime", marker = "extra == 'extra-11-parse-bench-pymupdf4llm' or extra != 'extra-11-parse-bench-runners'" },
-    { name = "psutil", marker = "extra == 'extra-11-parse-bench-pymupdf4llm' or extra != 'extra-11-parse-bench-runners'" },
-    { name = "pymupdf-layout", marker = "extra == 'extra-11-parse-bench-pymupdf4llm' or extra != 'extra-11-parse-bench-runners'" },
-    { name = "pymupdf4llm", marker = "extra == 'extra-11-parse-bench-pymupdf4llm' or extra != 'extra-11-parse-bench-runners'" },
-    { name = "pyyaml", marker = "extra == 'extra-11-parse-bench-pymupdf4llm' or extra != 'extra-11-parse-bench-runners'" },
-    { name = "tabulate", marker = "extra == 'extra-11-parse-bench-pymupdf4llm' or extra != 'extra-11-parse-bench-runners'" },
+    { name = "networkx" },
+    { name = "numpy" },
+    { name = "onnxruntime" },
+    { name = "psutil" },
+    { name = "pymupdf-layout" },
+    { name = "pymupdf4llm" },
+    { name = "pyyaml" },
+    { name = "tabulate" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/a9/c5/25a5e7d63224bece0196207ab3e8f300abcd079051a79447be370d387e02/pymupdf-2.2.tar.gz", hash = "sha256:593ad37f814496e359dea5c4d7532856842988bf35320cb3e25d03e9438ae236", size = 88978161, upload-time = "2026-11-25T23:20:50.668Z" }
 wheels = [
@@ -3460,8 +3423,8 @@ name = "pymupdf-layout"
 version = "2.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "pymupdf", version = "2.2", source = { registry = "https://pypi.org/simple" }, marker = "extra == 'extra-11-parse-bench-pymupdf4llm' or extra != 'extra-11-parse-bench-runners'" },
-    { name = "pymupdf4llm", marker = "extra == 'extra-11-parse-bench-pymupdf4llm' or extra != 'extra-11-parse-bench-runners'" },
+    { name = "pymupdf" },
+    { name = "pymupdf4llm" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/26/ca/9c420be0671e228fd999fbe79a88194088cddb1a1258fe62518d8c952c49/pymupdf_layout-2.2-py3-none-any.whl", hash = "sha256:098d17df7d7904fe1454a7d605539fd1d9098b876fd881b922fd9f8367245d5c", size = 1043, upload-time = "2026-11-25T23:20:00.111Z" },
@@ -3472,8 +3435,8 @@ name = "pymupdf4llm"
 version = "2.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "pymupdf", version = "2.2", source = { registry = "https://pypi.org/simple" }, marker = "extra == 'extra-11-parse-bench-pymupdf4llm' or extra != 'extra-11-parse-bench-runners'" },
-    { name = "pymupdf-layout", marker = "extra == 'extra-11-parse-bench-pymupdf4llm' or extra != 'extra-11-parse-bench-runners'" },
+    { name = "pymupdf" },
+    { name = "pymupdf-layout" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/75/35/d010c604b27537edf92d6e3cb1cbbf3eede470c735c3b18e58d09567ac42/pymupdf4llm-2.2-py3-none-any.whl", hash = "sha256:0e453094d318c5b21cd86ff328383b217d432b8b5c22869adbea823ea2303c27", size = 1026, upload-time = "2026-11-25T23:19:59.104Z" },
@@ -3535,7 +3498,7 @@ name = "pytest"
 version = "9.0.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "colorama", marker = "sys_platform == 'win32' or (extra == 'extra-11-parse-bench-pymupdf4llm' and extra == 'extra-11-parse-bench-runners')" },
+    { name = "colorama", marker = "sys_platform == 'win32' or (extra == 'extra-11-parse-bench-pymupdf4llm' and extra == 'extra-11-parse-bench-runners') or (extra == 'extra-11-parse-bench-pymupdf4llm' and extra == 'extra-11-parse-bench-veknowseed') or (extra == 'extra-11-parse-bench-runners' and extra == 'extra-11-parse-bench-veknowseed')" },
     { name = "iniconfig" },
     { name = "packaging" },
     { name = "pluggy" },
@@ -3767,7 +3730,7 @@ source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "attrs" },
     { name = "rpds-py" },
-    { name = "typing-extensions", marker = "python_full_version < '3.13' or (extra == 'extra-11-parse-bench-pymupdf4llm' and extra == 'extra-11-parse-bench-runners')" },
+    { name = "typing-extensions", marker = "python_full_version < '3.13' or (extra == 'extra-11-parse-bench-pymupdf4llm' and extra == 'extra-11-parse-bench-runners') or (extra == 'extra-11-parse-bench-pymupdf4llm' and extra == 'extra-11-parse-bench-veknowseed') or (extra == 'extra-11-parse-bench-runners' and extra == 'extra-11-parse-bench-veknowseed')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/22/f5/df4e9027acead3ecc63e50fe1e36aca1523e1719559c499951bb4b53188f/referencing-0.37.0.tar.gz", hash = "sha256:44aefc3142c5b842538163acb373e24cce6632bd54bdb01b21ad5863489f50d8", size = 78036, upload-time = "2025-10-13T15:30:48.871Z" }
 wheels = [
@@ -4336,7 +4299,7 @@ version = "2.12.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cuda-bindings", marker = "sys_platform == 'linux'" },
-    { name = "cuda-toolkit", extra = ["cudart", "cufft", "cufile", "cupti", "curand", "cusolver", "cusparse", "nvjitlink", "nvrtc", "nvtx"], marker = "(sys_platform == 'linux' and extra == 'extra-11-parse-bench-runners') or (extra == 'extra-11-parse-bench-pymupdf4llm' and extra == 'extra-11-parse-bench-runners')" },
+    { name = "cuda-toolkit", extra = ["cudart", "cufft", "cufile", "cupti", "curand", "cusolver", "cusparse", "nvjitlink", "nvrtc", "nvtx"], marker = "(sys_platform == 'linux' and extra == 'extra-11-parse-bench-runners') or (extra == 'extra-11-parse-bench-runners' and extra == 'extra-11-parse-bench-veknowseed') or (extra == 'extra-11-parse-bench-pymupdf4llm' and extra == 'extra-11-parse-bench-runners') or (extra == 'extra-11-parse-bench-pymupdf4llm' and extra == 'extra-11-parse-bench-veknowseed')" },
     { name = "filelock" },
     { name = "fsspec" },
     { name = "jinja2" },
@@ -4379,7 +4342,7 @@ name = "tqdm"
 version = "4.67.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "colorama", marker = "sys_platform == 'win32' or (extra == 'extra-11-parse-bench-pymupdf4llm' and extra == 'extra-11-parse-bench-runners')" },
+    { name = "colorama", marker = "sys_platform == 'win32' or (extra == 'extra-11-parse-bench-pymupdf4llm' and extra == 'extra-11-parse-bench-runners') or (extra == 'extra-11-parse-bench-pymupdf4llm' and extra == 'extra-11-parse-bench-veknowseed') or (extra == 'extra-11-parse-bench-runners' and extra == 'extra-11-parse-bench-veknowseed')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/09/a9/6ba95a270c6f1fbcd8dac228323f2777d886cb206987444e4bce66338dd4/tqdm-4.67.3.tar.gz", hash = "sha256:7d825f03f89244ef73f1d4ce193cb1774a8179fd96f31d7e1dcde62092b960bb", size = 169598, upload-time = "2026-02-03T17:35:53.048Z" }
 wheels = [

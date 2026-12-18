@@ -221,3 +221,5 @@ CLAUDE.md
 output/
 data_small/
 data_parsebench-2/
+# IDE
+.idea/
