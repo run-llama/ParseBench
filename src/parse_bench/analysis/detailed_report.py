@@ -2132,20 +2132,23 @@ def generate_detailed_html_report(
     pdf_base_url: str | None = None,
     pipeline_name: str | None = None,
     group: str | None = None,
+    output_file: Path | None = None,
 ) -> Path:
     """Export evaluation summary to an interactive HTML report.
 
     Args:
         summary: Evaluation summary data.
-        report_dir: Directory to write the HTML report.
+        report_dir: Directory to write the HTML report when ``output_file`` is not given.
         output_dir: Directory containing inference result files (for predicted output).
         test_cases_dir: Directory containing test case files (for expected output).
         pdf_base_url: Base URL for PDF files. If not provided but test_cases_dir is set,
             falls back to the local filesystem path.
         pipeline_name: Name of the pipeline (e.g., 'llamaparse_agentic').
         group: Evaluation category/group (e.g., 'text_content').
+        output_file: Optional destination HTML file path (overrides the default filename
+            under ``report_dir``).
     """
-    html_path = report_dir / "_evaluation_report_detailed.html"
+    html_path = Path(output_file) if output_file is not None else report_dir / "_evaluation_report_detailed.html"
 
     # Resolve PDF base URL: explicit > relative path from report to PDF directory
     resolved_pdf_base_url = ""
@@ -2160,7 +2163,7 @@ def generate_detailed_html_report(
         pdf_root = test_cases_dir.resolve()
         if (pdf_root / "pdfs").is_dir():
             pdf_root = pdf_root / "pdfs"
-        resolved_pdf_base_url = os.path.relpath(pdf_root, report_dir.resolve())
+        resolved_pdf_base_url = os.path.relpath(pdf_root, html_path.parent.resolve())
 
     # Load pipeline metadata if available
     metadata: dict[str, Any] = {}
@@ -2250,5 +2253,6 @@ def generate_detailed_html_report(
 
     parts.append("</body>\n</html>\n")
 
+    html_path.parent.mkdir(parents=True, exist_ok=True)
     html_path.write_text("".join(parts), encoding="utf-8")
     return html_path

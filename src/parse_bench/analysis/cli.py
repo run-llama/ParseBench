@@ -178,19 +178,41 @@ class AnalysisCLI:
                         f"Multi-category output detected. Generating reports for: "
                         f"{', '.join(d.name for d in category_dirs)}"
                     )
+                    resolved_output_dir: str | Path = evaluation_path if output_dir is None else output_dir
+                    if output_dir is None:
+                        root_metadata_path = evaluation_path / "_metadata.json"
+                        if root_metadata_path.exists():
+                            try:
+                                with open(root_metadata_path) as f:
+                                    root_metadata = json.load(f)
+                                if "output_dir" in root_metadata:
+                                    candidate = Path(root_metadata["output_dir"])
+                                    if candidate.exists() and candidate.is_dir():
+                                        resolved_output_dir = candidate
+                            except Exception:
+                                pass
                     generated = []
+                    failed = []
                     for cat_dir in category_dirs:
                         print(f"\n--- {cat_dir.name} ---")
                         ret = self.generate_report(
                             evaluation_dir=str(cat_dir),
                             test_cases_dir=test_cases_dir,
-                            output_dir=str(cat_dir) if output_dir is None else output_dir,
+                            output_dir=resolved_output_dir,
                             output_file=None,
                             pdf_base_url=pdf_base_url,
+                            pipeline_name=pipeline_name,
+                            group=cat_dir.name,
                         )
                         if ret == 0:
                             generated.append(cat_dir.name)
-                    print(f"\n✓ Generated reports for: {', '.join(generated)}")
+                        else:
+                            failed.append(cat_dir.name)
+                    if generated:
+                        print(f"\n✓ Generated reports for: {', '.join(generated)}")
+                    if failed:
+                        print(f"\nError: Failed to generate reports for: {', '.join(failed)}", file=sys.stderr)
+                        return 1
                     return 0
                 else:
                     print(
@@ -248,16 +270,16 @@ class AnalysisCLI:
 
             # Determine output file
             if output_file is None:
-                output_file = evaluation_path / "_evaluation_report_detailed.html"
+                output_file_path = evaluation_path / "_evaluation_report_detailed.html"
             else:
-                output_file = Path(output_file)
+                output_file_path = Path(output_file)
 
             print("Generating detailed HTML report...")
             print(f"  Evaluation dir: {evaluation_path}")
             print(f"  Output dir (inference): {output_path}")
             if test_cases_path:
                 print(f"  Test cases dir: {test_cases_path}")
-            print(f"  Output file: {output_file}")
+            print(f"  Output file: {output_file_path}")
 
             # Generate report
             report_path = generate_detailed_html_report(
@@ -268,6 +290,7 @@ class AnalysisCLI:
                 pdf_base_url=pdf_base_url,
                 pipeline_name=pipeline_name,
                 group=group,
+                output_file=output_file_path,
             )
 
             print(f"\n✓ Detailed report saved to: {report_path.absolute()}")
