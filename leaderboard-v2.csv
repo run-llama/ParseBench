@@ -53,7 +53,7 @@ surya-ocr-2,Open Weight,69.35,85.02,86.34,72.45,20.67,70.25,81.36,,yes
 HunyuanOCR,Open Weight,68.47,62.97,80.44,60.68,58.76,73.37,74.61,,yes
 Reducto (non-agentic),Document Parsers,68.06,79.35,79.74,73.49,1.97,86.59,87.24,2.248,yes
 Azure Document Intelligence (layout),Document Parsers,67.11,80.05,77.81,77.59,1.49,82.52,83.23,1.000,yes
-AWS Textract,Document Parsers,66.85,73.82,76.75,80.84,3.23,87.49,78.97,1.500,yes
+AWS Textract,Document Parsers,66.31,73.82,76.75,80.88,3.23,83.18,80.01,1.500,yes
 TeleOCR,Open Weight,66.18,65.68,76.79,78.85,14.52,86.25,74.97,,yes
 Unlimited-OCR-2,Open Weight,65.96,78.94,79.30,75.14,1.24,84.69,76.44,,yes
 Granite Docling V2 2B,Open Weight,65.91,76.30,78.77,71.74,0.76,85.09,82.82,,yes
