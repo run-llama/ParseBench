@@ -12,19 +12,19 @@
 
 results_repo: llamaindex/ParseBench-2-results
 data_repo: llamaindex/ParseBench-2
-data_revision: a12c9785cd8cd015b5284e0ad0d74722091762f2
-scored_with: c8b7db7568d2ce456f20e4ef33f74f758cc3782f
+data_revision: 861fc05269f23628d3089921c0274d719491f233
+scored_with: bb8faf32c64c30c755e381d60d5f3648316af0e6
 rows:
 - provider: LlamaParse (Agentic Plus)
   status: verified
   pipeline: llamaparse_agentic_plus
-  results_revision: 23bfeda85210ab620b6302562aaa83c4927bff9e
-  run_dates: 2026-11-02 to 2026-11-11
+  results_revision: refs/pr/27
+  run_dates: 2026-12-02 to 2026-12-03
 - provider: LlamaParse (Agentic)
   status: verified
   pipeline: llamaparse_agentic
-  results_revision: 23bfeda85210ab620b6302562aaa83c4927bff9e
-  run_dates: 2026-11-02 to 2026-11-10
+  results_revision: fb5788ede3fcaaab28c2b2a5363d4bed5059cf07
+  run_dates: '2026-12-15'
 - provider: Claude Opus 5.5
   status: verified
   pipeline: anthropic_opus_5_5_parse_with_layout
@@ -33,8 +33,8 @@ rows:
 - provider: LlamaParse (Cost Effective)
   status: verified
   pipeline: llamaparse_cost_effective
-  results_revision: 23bfeda85210ab620b6302562aaa83c4927bff9e
-  run_dates: '2026-11-10'
+  results_revision: fb5788ede3fcaaab28c2b2a5363d4bed5059cf07
+  run_dates: '2026-12-15'
 - provider: Gemini 4 argon (low)
   status: verified
   pipeline: gemini_4_argon_thinking_low_parse_with_layout_file
@@ -43,8 +43,8 @@ rows:
 - provider: Reducto
   status: verified
   pipeline: reducto_agentic
-  results_revision: 23bfeda85210ab620b6302562aaa83c4927bff9e
-  run_dates: 2026-10-27 to 2026-11-06
+  results_revision: refs/pr/27
+  run_dates: '2026-12-02'
 - provider: Extend (Parse 2)
   status: verified
   pipeline: extend_parse_2
@@ -98,8 +98,8 @@ rows:
 - provider: Reducto (r-1)
   status: verified
   pipeline: reducto_r1
-  results_revision: 80df59e43b88c4474a1c9b90d0315edc70b2b1f8
-  run_dates: '2026-11-12'
+  results_revision: refs/pr/27
+  run_dates: 2026-12-02 to 2026-12-03
 - provider: Gemini 3 Flash (minimal)
   status: verified
   pipeline: google_gemini_3_flash_thinking_minimal_parse_with_layout_file
@@ -145,6 +145,16 @@ rows:
   pipeline: muse_ember_1_0_reasoning_low_parse_with_layout_file
   results_revision: 23bfeda85210ab620b6302562aaa83c4927bff9e
   run_dates: '2026-11-09'
+- provider: Muse Ember 1.1 (high)
+  status: verified
+  pipeline: muse_ember_1_1_reasoning_high_parse_with_layout_file
+  results_revision: 3499fb9446c5e8fb4ccb0d42c47ccea2eace9ed6
+  run_dates: '2026-12-08'
+- provider: Muse Ember 1.1 (low)
+  status: verified
+  pipeline: muse_ember_1_1_reasoning_low_parse_with_layout_file
+  results_revision: 170dd9c20a05a425ba588460c9fb8b0ed5ca49c4
+  run_dates: '2026-12-08'
 - provider: Infinity-Parser2 Flash
   status: verified
   pipeline: infinity_parser2_flash_deep
@@ -178,8 +188,8 @@ rows:
 - provider: Reducto (r-1-mini)
   status: verified
   pipeline: reducto_r1_mini
-  results_revision: 23bfeda85210ab620b6302562aaa83c4927bff9e
-  run_dates: 2026-11-04 to 2026-11-06
+  results_revision: refs/pr/27
+  run_dates: '2026-12-03'
 - provider: LandingAI
   status: verified
   pipeline: landingai_parse
@@ -190,6 +200,11 @@ rows:
   pipeline: paddleocr_vl_1_6_pipeline
   results_revision: 23bfeda85210ab620b6302562aaa83c4927bff9e
   run_dates: 2026-11-01 to 2026-11-06
+- provider: PaddleOCR-VL 1.8
+  status: verified
+  pipeline: paddleocr_vl_1_8_pipeline
+  results_revision: 923c14a06e91b2d64a36e017c8e002ac65de0a07
+  run_dates: '2026-12-04'
 - provider: Claude Haiku 5.5
   status: verified
   pipeline: anthropic_haiku_5_5_parse_with_layout
@@ -213,8 +228,8 @@ rows:
 - provider: Reducto (non-agentic)
   status: verified
   pipeline: reducto
-  results_revision: 23bfeda85210ab620b6302562aaa83c4927bff9e
-  run_dates: 2026-10-27 to 2026-11-06
+  results_revision: refs/pr/27
+  run_dates: '2026-12-02'
 - provider: Azure Document Intelligence (layout)
   status: verified
   pipeline: azure_di_layout
@@ -235,3 +250,101 @@ rows:
   pipeline: google_gemini_3_5_flash_lite_parse_with_layout_file
   results_revision: 23bfeda85210ab620b6302562aaa83c4927bff9e
   run_dates: 2026-10-29 to 2026-11-06
+- provider: dots.mocr
+  status: verified
+  pipeline: dots_ocr_1_5_parse
+  results_revision: dd3cd89ad0b318c286604fec7dd63e62a0701baa
+- provider: OCRia-1
+  status: verified
+  pipeline: ocria_1
+  results_revision: 497e243f68cd861c80b5a1405e20758992d4a8de
+  run_dates: '2026-11-20'
+- provider: KDL-Frontier-Parser-nano-v2
+  status: verified
+  pipeline: kdl_frontier_nano_v2
+  results_revision: 51019a731db013cae959b71d64413964ddf7aae9
+- provider: MiniCPM-OCR-1.0
+  status: verified
+  pipeline: minicpm_ocr_sdk
+  results_revision: 4fbda85f81c50543334193d4c91ca2647214b800
+- provider: Unlimited-OCR-2
+  status: verified
+  pipeline: unlimitedocr2
+  results_revision: beef41a63bf68f2ed3989ff521aa478d79edd0ac
+- provider: surya-ocr-2
+  status: verified
+  pipeline: surya2_sdk
+  results_revision: a0bf745782c9966dce84db96e9c40f965aa59f66
+- provider: HunyuanOCR
+  status: verified
+  pipeline: hunyuanocr_1_5
+  results_revision: dd06a9082aa7486f94c81ec175804d86ce39f42a
+- provider: Qwen3.5-4B
+  status: verified
+  pipeline: qwen3_5_4b_vllm_layout
+  results_revision: 9af7b470d9474dc02cec522d253ace88cb8c20c0
+- provider: gemma-4-E4B-it
+  status: verified
+  pipeline: gemma4_e4b_vllm_with_layout
+  results_revision: 878281b3d4eccb338203fd9f6d5bbf34e3763665
+- provider: jina-ocr-v1
+  status: verified
+  pipeline: jinaocr_vllm
+  results_revision: 1e823f0fa70fe846565b16504a759833ef8e1bd2
+- provider: Falcon-OCR
+  status: verified
+  pipeline: falconocr_pipeline
+  results_revision: 411da0fe3e0cac6611d78a806748b95b00d102f8
+- provider: TeleOCR
+  status: verified
+  pipeline: teleocr_vllm
+  results_revision: 23ebd7c4fb2a7b61d2ff02e0e955ceee36b863dd
+- provider: Qwen3.8 27B (Thinking)
+  status: verified
+  pipeline: qwen3_8_27b_thinking_parse_with_layout
+  results_revision: 21ecc920c6969f69353d4be51d27a4346979f645
+- provider: Gemini 4 neon (low)
+  status: verified
+  pipeline: gemini_4_neon_thinking_low_parse_with_layout_file
+  results_revision: 0b99bfdb8cbb2012c8a201678987fb74285ed446
+  run_dates: '2026-11-19'
+- provider: GPT-6.2 sol (low)
+  status: verified
+  pipeline: openai_gpt_6_2_sol_reasoning_low_parse_with_layout_file
+  results_revision: bd15837631e5f28642a83615fe382e27699f1701
+  run_dates: '2026-11-17'
+- provider: GPT-6.2 sol (medium)
+  status: verified
+  pipeline: openai_gpt_6_2_sol_reasoning_med_parse_with_layout_file
+  results_revision: 75320d70d67cbc778bdd9b5dd497729b0e4f729d
+  run_dates: '2026-11-17'
+- provider: LiteParse + OCRia-nano-1
+  status: verified
+  pipeline: liteparse_ocria_nano
+  results_revision: e7cd5e1b785f617409416af564ceafeb2f43776d
+  run_dates: '2026-11-23'
+- provider: Tencent Hy4 Flash (high)
+  status: verified
+  pipeline: hy4_flash_parse_with_layout
+  results_revision: refs/pr/21
+  run_dates: 2026-11-20 to 2026-11-23
+- provider: Granite Docling V2 2B
+  status: verified
+  pipeline: granite_docling_v2_2b
+  results_revision: 22b0b68844fcaefd7e4b2fe5406693be157ee86c
+  run_dates: '2026-12-04'
+- provider: Granite Docling V2 500M
+  status: verified
+  pipeline: granite_docling_v2_500m
+  results_revision: 7d678ec75d777fc845d257f73c9df2d7016c7884
+  run_dates: '2026-12-04'
+- provider: AWS Textract
+  status: verified
+  pipeline: textract
+  results_revision: a372f32fdff6423108b56b66381399977771de11
+  run_dates: '2026-12-15'
+- provider: Google Cloud Document AI (layout)
+  status: verified
+  pipeline: google_docai_layout
+  results_revision: 9eb2ff6624d5f6a58712f3e2ec258ac72b2884c7
+  run_dates: '2026-12-18'

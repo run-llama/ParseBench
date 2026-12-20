@@ -445,6 +445,9 @@ class ParseFormFieldRule(ParseRuleBase):
     value_max_diffs: int | float = 0
     value: str | bool | list[str] = ""
     value_type: Literal["text", "checkbox", "signature"] = "text"
+    # Source-verified print outside the entered value: an external subtraction
+    # operator, or a literal prefix in an otherwise blank field (e.g. IBAN DE).
+    printed_value_prefix: str | None = None
 
 
 class ParseFormattingRule(ParseRuleBase):
@@ -593,6 +596,10 @@ class ParseHeadingStructureRule(ParseRuleBase):
 class ParsePageSectionRule(ParseRuleBase):
     type: Literal[TestType.IS_HEADER.value, TestType.IS_FOOTER.value]
     text: str = ""
+    section_matching: Literal["legacy", "nested-v1"] = Field(
+        default="legacy",
+        description="Header/footer matching contract; omitted preserves historical raw-Markdown matching.",
+    )
 
 
 class ParseBagOfDigitPercentRule(ParseRuleBase, _VersionedTextBag):

@@ -6,6 +6,151 @@ All notable changes to `parse-bench` are recorded here. The format follows
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-12-18
+
+### Scoring
+- Forms scores can change on existing predictions. Rescore saved Markdown with the same CLI and dataset versions for every system. Dataset v2.14 also corrects Forms annotations. The scoring weights are unchanged.
+- A standalone uppercase X can select an exact declaration of six or more tokens. In tables, it must start the first populated cell or match the ordered options of one question. A truncated row requires at least two matching preceding options. An X alone in a mapped, unmerged checkbox cell also counts as selected.
+- In a headerless matrix, an explicit `[printed row, Column N of M, field label]` path can identify the answer by position. A unique matching row and its logical width identify the cell. For an explicitly annotated unit, the scorer also handles split currency columns, a merged first amount, transposed columns and flattened unit-delimited lists.
+- Sparse Forms references can provide printed field locations through `metadata.field_locations`, keyed by rule ID. They distinguish repeated questions, numbered options, unit-type groups and table columns. A missing mark in a resolved section cannot receive credit from a neighboring section.
+- Forms now reads circled crosses and typeset box marks beside Male and Female. It pairs two isolated marks with their Yes/No or Ja/Nein captions in order, distinguishes a repeated three-option heading from the marked list, and lets an option introduce its own text field.
+- For rules with a dotted row number and a Yes/No or Ja/Nein column, the scorer reads a single explicit mark at the matching row and column. It also distinguishes a printed line number from an amount after empty cells and separates example marks in instructions from the answer.
+
+### Changed
+- Anthropic provider: dropped the `claude-sonnet-4-5` pricing row (Sonnet 4.5 was retired on the Anthropic API; use Sonnet 4.6). `claude-sonnet-4-5*` ids still price at $3/$15 via the `claude-sonnet-4` row.
+
+## [2.2.4] - 2026-11-27
+
+### Scoring
+- Forms: with the page's printed text (`metadata.printed_text`, added to every Forms page in dataset v2.11), a field answer made only of printed form text (an instruction, a caption, an input mask) is not charged as a claimed value. Every word must be on the page and none may be a word of any expected value. In a blank field it is printed text in a blank field (minor) rather than an invented value (critical). Where a value is due it is a lost value (major) rather than a wrong value (critical). Without the page text, verdicts are unchanged. On the v2.11 Forms pages this raises every pipeline's forms score by 1.2–2.9 points (fillable_forms 0.4–1.8). Rescore saved outputs with the same dataset to compare.
+- Forms: a field whose best copy states no value while another copy states a wrong one is charged that wrong value once, not as a lost value plus a contradicting copy.
+
+## [2.2.3] - 2026-11-26
+
+### Scoring
+- Text: page text an output writes inside image alt text is matched when the page prints the line more than once and the body has fewer copies than the reference (a line under a logo that the first paragraph repeats was read as a repeat of the body and reported omitted). When alt text holds an unbroken copy of page text with description around it and no number or identifier outside the copy, only the copy is read as text. This can change existing text scores; rescore saved outputs with the same dataset to compare.
+- Text: redaction markers read the same whatever their spelling. `[REDACTED]`, `[redacted]`, `[censored]`, `[redaction]`, `[blacked out]` and a bar drawn as a run of `█` all read as `[REDACTED]`; `[illegible]` and a marker left out are still charged, as a wrong or missing word: an upper-case `[REDACTED]` in a reference no longer makes another marker in its place a changed name (critical) per redaction. This can change existing text scores on pages with redactions; rescore saved outputs with the same dataset to compare.
+
+## [2.2.2] - 2026-11-24
+
+### Scoring
+- Text: separate explicitly quoted lettering from surrounding image-alt narration when recovering printed text. Preserve errors inside the quotation and its adjacent parenthetical citation. This can change existing text scores; rescore saved outputs with the same dataset to compare.
+
+## [2.2.1] - 2026-11-23
+
+### Scoring
+- Charts: accept explicit per-point relative and absolute tolerances in GT; annotations without overrides keep existing scoring. Overrides remain attached to their points when color groups are merged.
+
+## [2.2.0] - 2026-11-22
+
+### Scoring
+- Layout: block HTML returned as element text by vendor adapters (Datalab, Chandra) is reduced to plain text before
+  word matching; tags and attributes (`<p block-type="Text">`) were counted as words. Only lowercase HTML tags are
+  stripped (inline tags without a space, block tags as a space; `<sub>` / `<sup>` kept for the metric), so template
+  placeholders such as `<PL Number>` and XML samples in document text are unchanged. Re-scoring the published
+  ParseBench-2 outputs raises layout for `datalab_accurate` (73.3 -> 82.4) and `chandra2_vllm` (72.4 -> 80.6); every
+  other published system moves by at most 0.02.
+- LiteParse: `merged_table` (learned-table), `page_header` and `page_footer` blocks now reach the layout metric
+  (they were dropped).
+
+### Providers
+- `indra`: Indra (`indra-ocr`) run locally through its CLI (`INDRA_OCR_BIN`); pipeline `indra`.
+- `marker`: Marker (`marker-pdf`) run locally (`MARKER_PYTHON`), as opposed to Datalab's hosted API; pipeline
+  `marker_fast`.
+- `liteparse`: `ocr_backend` and `keep_headers_footers` options; pipelines `liteparse_tesseract` and
+  `liteparse_ocria_nano` (LiteParse with its OCRia-nano-1 models, `lit models pull ocria-nano`).
+- New optional dependency group `indra` (Pillow, for image inputs).
+
+## [2.1.3] - 2026-11-19
+
+### Scoring
+- Forms accepts an explicitly annotated `printed_value_prefix` alone in an otherwise blank field
+  (for example the preprinted `DE` in a blank IBAN). Omission or spaced character boxes are accepted;
+  additional digits or other entered content still fail. Unannotated fields and the existing external
+  subtraction-operator behavior are unchanged. This opt-in support is required by the v2.07 dataset candidate.
+
+## [2.1.2] - 2026-11-18
+
+### Scoring
+- Text/TAL scores complete Mermaid `flowchart` / `graph` blocks by their visible node, group and edge
+  labels. Directives, internal IDs and repeated edge references no longer count as document text.
+  Incorrect, missing and additional labels remain scored. Unsupported, malformed and unclosed blocks
+  retain their previous treatment; ordinary code blocks are unchanged. This can move existing Text
+  scores on Mermaid outputs; compare runs using the same scorer version. No GT migration is required.
+- Resolve explicitly labelled flowchart nodes declared after an edge reference when their IDs contain
+  underscores, keeping the identifier out of the visible label.
+
+## [2.1.1] - 2026-11-18
+
+### Scoring
+- Form rules support a source-verified `printed_value_prefix` for a subtraction operator outside an
+  unsigned answer box. This is opt-in; unannotated and entered negative signs remain significant.
+- Form matching handles split caption hints, explicitly numbered two-row field grids and date-header
+  tiers without skipping blank answer rows. Unambiguous OCR/LaTeX checkbox marks retain option ownership.
+  Printed instructions before a currency-marked answer and numbered blank-slot markers stay outside values.
+- Preserve numeric signs in form values through token extraction and printed-frame normalization.
+  Wrong explicit signs now fail; telephone-code parentheses, identifier hyphens and Markdown list markers
+  retain their formatting meaning. Digit-box amounts retain their first digit. Numeric parentheses
+  are accepted as an unsigned printed frame or an accounting negative; explicit minus remains significant.
+- Form rule references normalize explicit question/option checkbox labels, tolerate split printed IDs
+  such as `14 a` versus `14a`, and resolve unambiguous numbered table rows against their column captions,
+  including shared Yes/No checkbox headers. Unique captions can match without a section prefix;
+  uniquely owned `caption: value` fields can recover from GT ordering differences.
+  These fixes can move existing Forms scores; compare saved outputs with the same scorer version.
+  Table matching uses captions and row IDs, not expected values; swapped values remain errors.
+  Repeated inline headers and relocated bracketed field codes preserve answer boundaries;
+  ambiguous side-by-side header groups retain contextual matching. Indexed checkbox rows,
+  inherited section headings and explicit numbered subfields preserve local ownership. Reordered
+  possessive parent sections and mixed Yes/No question labels retain their own answers. Printed
+  field codes and date-format header hints no longer become entered values in the audited cases.
+- A layout page the provider returned no layout for scores 0 instead of being left out of the average, as a document
+  with no layout at all already did; a provider that skips hard pages no longer scores above one that attempts them.
+  The leaderboard re-score now re-scores those dimensions instead of keeping their old value. Two scorer crashes that
+  left pages out are fixed: layout labels outside the 11 core classes (`Code`, `Document Index`, ...) map to their core
+  class in every `parse_with_layout` adapter, and the TEDS, header-accuracy and structural-consistency table metrics
+  read a malformed `colspan`/`rowspan` as HTML does (GriTS and TRM already count such a table as unparseable). On the
+  ParseBench leaderboard this moves GLM-5.3 Flash Grounding -0.44, PyMuPDF4LLM -0.25, Anthropic Haiku 5.5 -0.04,
+  Infinity-Parser2-Flash Tables -0.16 and Qianfan-OCR -0.14; ParseBench 2 already scored such pages and is unchanged.
+
+## [2.1.0] - 2026-11-17
+
+### Scoring
+- Opt-in word-height outward layout tolerance (`bbox_tolerance`, `outward-word-height-10-v1`). Annotated datasets can allow up to 10% of letter height outside each edge, capped by neighbors. Existing datasets retain their scores; localization, attribution, grouping and extra-box penalties are unchanged. Box-only, table and rotated regions retain legacy tightness. See `docs/layout-outward-tolerance.md` for dataset preparation and compatibility.
+
+## [2.0.4] - 2026-11-16
+
+### Fixed
+- Associate complete checkbox option groups with their GT questions, including reordered questions and clear table marker/label pairs; preserve existing behavior when ownership is ambiguous.
+- Read local printed-ID values after instructions without confusing inline subfields with amount columns, skipping empty answer cells, or splitting currency amounts.
+- Preserve exact parenthesized caption suffixes and support values above explicit footer captions; avoid mistaking row descriptions for table headers.
+- Reuse identical caption-matching windows and avoid unnecessary field-line regex work on pathological repeated output.
+
+- Missing layout-only outputs count as zero in extended layout averages, matching the product type used by
+  successful evaluations. Failed or timed-out pool workers retain identifiable failure rows in evaluation reports,
+  so downstream coverage checks can identify them. Infrastructure failures remain excluded from zero-padding.
+- `chart_next` skips empty HTML rows when combining per-series tables. An empty `<tr></tr>` no longer aborts
+  extended scoring for the document.
+- Evaluation's pipeline-name filter matches the exact name stored in each result. Similarly named pipelines
+  and matching ancestor directories no longer contaminate a selected pipeline's metrics; renamed or flat result
+  directories remain filterable using their saved `pipeline_name` rather than the renamed directory name.
+
+### Added
+- Explicit `metadata.forms.reference_scope: mapped_fields_only` support for partial native form trees; only extra-field detection is disabled.
+- Reviewed v2.03 GT compatibility notes and all-parser sanity-check results: 32,993 saved form outputs across 55 parsers, with coverage gaps and remaining limitations recorded. Blank-field policy remains label required, empty marker optional.
+
+## [2.0.3] - 2026-11-16
+
+### Fixed
+- Add opt-in `section_matching: nested-v1` for header/footer rules; nested formatting and pagination tags no longer cause false failures. Unflagged rules retain legacy behavior.
+- Add dataset metadata `sub_page_handling: transparent-v1` to ignore GT-only `<sub_page>` containers in text and formatting scoring while retaining their content. Required by dataset v2.02; old datasets retain their existing behavior.
+- Bound oversized form-scoring inputs to avoid excessive matching work.
+
+### Added
+- Replay saved evaluations with Metric Lab scoring policies and retain reclassifiable form-coverage events.
+- Add provider configurations and published results for additional OCR pipelines, including Falcon-OCR and TeleOCR.
+
+## [2.0.2] - 2026-11-14
+
 ### Added
 - ParseBench 2 leaderboard accountability, as for ParseBench v1: `leaderboard/results-v2.yaml` ties every
   `leaderboard-v2.csv` row to its published outputs in `llamaindex/ParseBench-2-results`, `leaderboard-v2.csv` gains a
@@ -37,6 +182,14 @@ All notable changes to `parse-bench` are recorded here. The format follows
 - The ParseBench leaderboard's LightOnOCR-3 rows (`lightonocr3_{4b,1b,0_8b}_vllm`) are scored with the new
   `lightonocr3` layout adapter instead of the LlamaParse fallback. The adapter collapses labels outside the 11 core
   classes (`Code`, `Document Index`, `Key-Value Region`) to their core class instead of failing the page.
+- `text_next` and `formatting_v2` read an escaped dollar sign (`\$`) as a literal `$`, never as a math delimiter, so
+  escaping currency in Markdown no longer costs points. Real maths (`$x^2$`, `$$…$$`, `\(…\)`, `\[…\]`) reads as
+  before. ParseBench 2 Text: MinerU2.5-Pro +0.29, LightOnOCR-3 0.8B +0.28, LightOnOCR-3 4B +0.26, Claude Opus 5.5
+  +0.02, Qwen3.8 27B -0.01; no Formatting change on the 11 systems most affected.
+- `table_next` reads Markdown pipe-table cells like HTML cells: escaped pipes (`\|`) stay inside the cell, backslash
+  escapes and entities are decoded, and inline tags are stripped. A Markdown table now scores the same as the equivalent
+  HTML table. ParseBench 2 Tables: Nemotron Parse 3.5 +0.10, Qwen3.8 27B +0.02; no other change on the 11 systems
+  most affected.
 
 ### Fixed
 - `scripts/leaderboard/rescore.py` resolves `--gt-cache` to an absolute path. The workflows pass a relative one,

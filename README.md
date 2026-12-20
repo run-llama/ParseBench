@@ -61,16 +61,16 @@ _Top 10 by Overall score. For the full sortable, filterable leaderboard, see [pa
 
 | Rank | Provider | Category | Overall | Text | Formatting | Tables | Charts | Visual Ground. | Forms | ¢ / Page |
 |---:|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| 1 | LlamaParse (Agentic Plus) | Document Parsers | 90.07 | 90.27 | 93.60 | 94.61 | 92.58 | 87.62 | 81.76 | 2.81¢ |
-| 2 | LlamaParse (Agentic) | Document Parsers | 86.05 | 87.01 | 92.75 | 89.86 | 77.39 | 88.35 | 80.94 | 1.25¢ |
-| 3 | Claude Opus 5.5 | Vision Models | 85.73 | 92.69 | 89.38 | 94.11 | 74.12 | 86.24 | 77.84 | 6.49¢ |
-| 4 | Reducto (r-1) | Document Parsers | 85.23 | 82.49 | 92.45 | 90.93 | 78.45 | 88.74 | 78.31 | 1.00¢ |
-| 5 | LlamaParse (Cost Effective) | Document Parsers | 84.59 | 85.50 | 91.94 | 87.19 | 73.07 | 88.66 | 81.21 | 0.38¢ |
-| 6 | Gemini 4 argon (low) | Vision Models | 84.20 | 89.68 | 89.22 | 92.78 | 68.20 | 88.10 | 77.19 | 2.68¢ |
-| 7 | Reducto | Document Parsers | 83.93 | 81.86 | 82.70 | 84.94 | 89.07 | 84.10 | 80.89 | 3.00¢ |
-| 8 | Extend (Parse 2) | Document Parsers | 83.20 | 80.18 | 83.39 | 84.22 | 85.08 | 84.82 | 81.51 | 2.50¢ |
-| 9 | Pulse (Ultra 2) | Document Parsers | 82.72 | 86.09 | 88.68 | 84.73 | 86.80 | 73.54 | 76.45 | 1.50¢ |
-| 10 | Extend (Parse Light) | Document Parsers | 81.59 | 78.29 | 78.65 | 81.42 | 85.35 | 84.66 | 81.16 | 0.62¢ |
+| 1 | LlamaParse (Agentic Plus) | Document Parsers | 92.43 | 90.92 | 94.47 | 94.93 | 94.00 | 91.12 | 89.15 | 2.50¢ |
+| 2 | LlamaParse (Agentic) | Document Parsers | 90.26 | 90.60 | 94.24 | 92.40 | 83.60 | 91.33 | 89.39 | 1.00¢ |
+| 3 | Reducto (r-1) | Document Parsers | 88.53 | 88.88 | 92.69 | 91.11 | 78.65 | 92.82 | 87.05 | 1.00¢ |
+| 4 | LlamaParse (Cost Effective) | Document Parsers | 88.39 | 88.10 | 93.36 | 90.05 | 80.28 | 90.02 | 88.51 | 0.30¢ |
+| 5 | Claude Opus 5.5 | Vision Models | 87.74 | 92.95 | 89.40 | 94.29 | 74.24 | 88.86 | 86.72 | 6.49¢ |
+| 6 | Gemini 4 argon (low) | Vision Models | 86.23 | 89.87 | 89.24 | 92.93 | 68.22 | 91.22 | 85.88 | 2.68¢ |
+| 7 | OCRia-1 | Open Weight | 86.02 | 88.04 | 91.61 | 86.35 | 77.66 | 87.22 | 85.21 | — |
+| 8 | Reducto | Document Parsers | 85.66 | 81.83 | 82.55 | 85.14 | 89.47 | 86.66 | 88.30 | 3.00¢ |
+| 9 | Extend (Parse 2) | Document Parsers | 84.93 | 80.27 | 83.40 | 84.27 | 85.27 | 87.18 | 89.21 | 2.50¢ |
+| 10 | Pulse (Ultra 2) | Document Parsers | 84.64 | 86.17 | 88.70 | 84.85 | 86.89 | 77.05 | 84.19 | 1.50¢ |
 <!-- LEADERBOARD-V2:END -->
 
 Verified rows are re-scored from their published outputs in [ParseBench-2-results](https://huggingface.co/datasets/llamaindex/ParseBench-2-results) whenever the scorers change (see [leaderboard/README.md](leaderboard/README.md)); rows marked † carry the scores reported in the ParseBench 2 paper until their outputs are published. Systems that do not score all six dimensions are not ranked. To add an open-weight model to the [Hugging Face leaderboard](https://huggingface.co/datasets/llamaindex/ParseBench-2), see [Submit Results to the Leaderboard](https://huggingface.co/datasets/llamaindex/ParseBench-2#submit-results-to-the-leaderboard).
@@ -82,16 +82,16 @@ _Top 10 by Overall score. For the full sortable, filterable leaderboard, see [pa
 
 | Rank | Provider | Category | Overall | Tables | Charts | Content Faith. | Sem. Format. | Visual Ground. | ¢ / Page |
 |---:|---|---|---:|---:|---:|---:|---:|---:|---:|
-| 1 | LlamaParse Agentic Plus | LlamaParse | 86.69 | 93.27 | 92.19 | 89.74 | 82.84 | 75.43 | 5.62¢ |
-| 2 | LlamaParse Agentic | LlamaParse | 82.83 | 90.90 | 81.20 | 87.84 | 84.81 | 69.42 | 1.25¢ |
-| 3 | Pulse Ultra 2 † | Commercial - Startup APIs | 81.60 | 90.35 | 89.70 | 87.63 | 73.97 | 66.35 | 1.50¢ |
-| 4 | Upstage Document Parse 2 (Enhanced) | VLM - Proprietary | 80.64 | 89.48 | 77.50 | 87.68 | 76.68 | 71.84 | 3.00¢ |
-| 5 | anyformat (Standard) | Commercial - Startup APIs | 80.05 | 86.84 | 85.01 | 86.39 | 79.25 | 62.74 | 4.30¢ |
-| 6 | KDL-Frontier-Parser-nano-v2 | VLM - Open Weight | 79.07 | 86.19 | 69.14 | 87.77 | 76.91 | 75.33 | — |
-| 7 | Anthropic Opus 5.5 (Effort High) | VLM - Proprietary | 78.80 | 94.26 | 70.89 | 91.25 | 77.06 | 60.56 | 6.13¢ |
-| 8 | oi-parser † | Commercial - Startup APIs | 78.30 | 92.62 | 78.28 | 86.17 | 66.88 | 67.53 | — |
-| 9 | Anthropic Fable 5.1 | VLM - Proprietary | 77.81 | 91.53 | 66.93 | 90.77 | 76.02 | 63.81 | 16.05¢ |
-| 10 | LlamaParse Cost Effective | LlamaParse | 77.68 | 86.72 | 73.98 | 87.32 | 78.14 | 62.22 | 0.38¢ |
+| 1 | LlamaParse Agentic Plus | LlamaParse | 86.69 | 93.27 | 92.19 | 89.74 | 82.84 | 75.43 | 2.50¢ |
+| 2 | OCRia-1 | VLM - Open Weight | 84.65 | 91.80 | 82.47 | 90.27 | 85.50 | 73.23 | — |
+| 3 | LlamaParse Agentic | LlamaParse | 82.83 | 90.90 | 81.20 | 87.84 | 84.81 | 69.42 | 1.00¢ |
+| 4 | Pulse Ultra 2 † | Commercial - Startup APIs | 81.60 | 90.35 | 89.70 | 87.63 | 73.97 | 66.35 | 1.50¢ |
+| 5 | Upstage Document Parse 2 (Enhanced) | VLM - Proprietary | 80.64 | 89.48 | 77.50 | 87.68 | 76.68 | 71.84 | 3.00¢ |
+| 6 | anyformat (Standard) | Commercial - Startup APIs | 80.05 | 86.84 | 85.01 | 86.39 | 79.25 | 62.74 | 4.30¢ |
+| 7 | KDL-Frontier-Parser-nano-v2 | VLM - Open Weight | 79.03 | 86.19 | 69.14 | 87.59 | 76.91 | 75.33 | — |
+| 8 | Anthropic Opus 5.5 (Effort High) | VLM - Proprietary | 78.80 | 94.26 | 70.89 | 91.25 | 77.06 | 60.56 | 6.13¢ |
+| 9 | oi-parser † | Commercial - Startup APIs | 78.30 | 92.62 | 78.28 | 86.17 | 66.88 | 67.53 | — |
+| 10 | Anthropic Fable 5.1 | VLM - Proprietary | 77.81 | 91.53 | 66.93 | 90.77 | 76.02 | 63.81 | 16.05¢ |
 
 † Unverified: no published outputs in [ParseBench-results](https://huggingface.co/datasets/llamaindex/ParseBench-results); scores as submitted.
 <!-- LEADERBOARD:END -->
@@ -427,3 +427,29 @@ src/parse_bench/
 - **ExtractBench**: [run-llama/ExtractBench](https://github.com/run-llama/ExtractBench) - A Benchmark for Schema-Guided Enterprise Document Extraction
 
 
+
+### Rescore with a Metric Lab policy
+
+Set your weights and error classes in [Metric Lab](https://www.parsebench.ai/lab/index.html),
+then click **Export policy JSON**. Use the downloaded file with saved evaluation results:
+
+```bash
+# Generate extended scores and retain the counts needed for later policy changes.
+parse-bench evaluation run ./output/parser --next=text --next_only
+parse-bench rescore ./output/parser --policy parsebench-policy.json --next=text
+
+# Combine separately evaluated subsets using the same mapping as evaluation.
+parse-bench rescore ./output/parser --policy parsebench-policy.json \
+  --next='text=text-results,tables=table-results,charts=chart-results'
+```
+
+`rescore` reads `_evaluation_report.json` in each directory and writes `_policy_score.json`.
+Use `--report_dir` to choose its destination. The output contains the policy, per-page scores,
+dimension scores and overall score, all on a 0–1 scale. Original evaluation reports stay unchanged.
+It makes no inference requests. Missing dimensions with positive weights leave the overall score
+unavailable; dimensions weighted zero are excluded.
+
+The versioned JSON includes severity weights, dimension weights, scaling constants and error classes.
+Older reports without exact counts must be regenerated with `evaluation run --next --next_only`
+using saved parser outputs. The CLI preserves exact mixed-severity counts and per-chart omission
+limits, so custom scores can differ from Metric Lab's legacy data where those details were estimated.

@@ -825,13 +825,13 @@ def _data_grids_at(md: str, include_tables: bool, series_json: bool) -> list[tup
     grids += kv
     tables = extract_tables(md)
     if len(tables) >= 2 and all(tb.rows and len(tb.rows[0]) == 2 for tb in tables):
-        cats = list(dict.fromkeys(r[0] for tb in tables for r in tb.rows[1:]))
+        cats = list(dict.fromkeys(r[0] for tb in tables for r in tb.rows[1:] if r))
         names = [heading_of(tb.context) or tb.rows[0][1] for tb in tables]
         merged = [[tables[0].rows[0][0], *names]]
         for c in cats:
             vals = []
             for tb in tables:
-                hit = next((r for r in tb.rows if r[0] == c), [])
+                hit = next((r for r in tb.rows if r and r[0] == c), [])
                 vals.append(hit[1] if len(hit) > 1 else "")
             merged.append([c, *vals])
         grids.append((merged, None))
@@ -852,9 +852,12 @@ class ChartNextEvents:
     minor: int = 0
     examples: list[tuple[str, str, str]] = field(default_factory=list)
 
+    policy_events: list[tuple[str, str, int]] = field(default_factory=list)
+
     def add(self, severity: str, kind: str, reference: str = "", output: str = "", n: int = 1) -> None:
         setattr(self, severity, getattr(self, severity) + n)
         self.examples.append((kind, reference, output))
+        self.policy_events.append((kind, severity, n))
 
     def kinds(self) -> dict[str, int]:
         out: dict[str, int] = {}
@@ -892,9 +895,19 @@ class ChartNextResult:
     charts_found: int
     events: ChartNextEvents
     points: list[dict[str, Any]] = field(default_factory=list)
+    policy_groups: list[dict[str, Any]] | None = None
 
     def metadata(self, max_examples: int = 20) -> dict[str, Any]:
         return {
+            "policy_inputs": self.policy_groups
+            if self.policy_groups is not None
+            else [
+                {
+                    "mode": self.mode,
+                    "size": self.n_cells,
+                    "events": self.events.policy_events,
+                }
+            ],
             "mode": self.mode,
             "proportional": self.proportional,
             "floor": self.floor,
@@ -1295,16 +1308,40 @@ class ChartSpec:
     categories: list[str] = field(default_factory=list)
     series: list[tuple[str, list[str]]] = field(default_factory=list)
     relative_tolerance: float | None = None
+    point_tolerances: dict[tuple[int, int], tuple[float, float]] = field(default_factory=dict)
     optional: frozenset[int] = frozenset()  # series flagged ``optional`` (derived, e.g. the 100 - Yes of a Yes/No bar)
 
     @classmethod
     def from_dict(cls, d: Mapping[str, Any]) -> ChartSpec:
         series: list[tuple[str, list[str]]] = []
         optional: set[int] = set()
+        point_tolerances: dict[tuple[int, int], tuple[float, float]] = {}
         for s in d.get("series") or ():
             vals = s.get("values") or []
             if s.get("optional"):
                 optional.add(len(series))
+            # Optional entries align with values; null preserves the legacy tolerance at that point.
+            overrides = s.get("point_tolerances")
+            if overrides is not None:
+                if not isinstance(overrides, list) or len(overrides) != len(vals):
+                    raise ValueError("point_tolerances must be a list aligned with series values")
+                for ci, override in enumerate(overrides):
+                    if override is None:
+                        continue
+                    if not isinstance(override, Mapping) or set(override) != {
+                        "relative_tolerance",
+                        "absolute_tolerance",
+                    }:
+                        raise ValueError("Each point tolerance needs relative_tolerance and absolute_tolerance")
+                    tolerances = (override["relative_tolerance"], override["absolute_tolerance"])
+                    if any(
+                        isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0
+                        for v in tolerances
+                    ):
+                        raise ValueError("Point tolerances must be finite non-negative numbers")
+                    if ci >= len(d.get("categories") or ()) or not _js_trim(vals[ci]):
+                        raise ValueError("Point tolerance must refer to a populated category value")
+                    point_tolerances[(ci, len(series))] = (float(tolerances[0]), float(tolerances[1]))
             series.append((_js_str(s.get("name") or ""), ["" if v is None else _js_str(v) for v in vals]))
         tol = d.get("relative_tolerance")
         return cls(
@@ -1319,6 +1356,7 @@ class ChartSpec:
             series=series,
             relative_tolerance=None if tol is None else float(tol),
             optional=frozenset(optional),
+            point_tolerances=point_tolerances,
         )
 
     @property
@@ -2495,6 +2533,8 @@ class _Fit:
     penalty_minor: float = 0.0
     cell_n: dict[str, int] = field(default_factory=dict)  # per-cell events by severity (charged scaled)
     struct_n: dict[str, int] = field(default_factory=dict)  # structural events by severity (charged in full)
+    policy_size: int = 1
+    cap_omissions: bool = True
     unit: float = 1.0  # per-cell scale of this chart: min(1, CELL_EVENT_REF / cells)
     claimed: set[tuple[int, int]] = field(default_factory=set)  # grid cells (row, col) read as this chart's
     panel: float = 0.0  # share of matched cells whose row/column chain names the chart (merged panels)
@@ -2805,6 +2845,9 @@ class _ChartRef:
 
     def tol_at(self, ci: int, si: int) -> _Tol:
         """A partially labeled chart: printed labels are exact, the other points are read from the axis."""
+        if override := self.spec.point_tolerances.get((ci, si)):
+            # Explicit axis-read margins are in GT units and relative to GT, independent of the prediction.
+            return _Tol(override[0], override[1], False)
         return self.tol_axis if self.tol_axis is not None and (ci, si) in self.axis_read else self.tol
 
     merged: _ChartRef | None = None  # the chart with its colour-group series read as one series
@@ -2907,7 +2950,10 @@ def _merged_groups(spec: ChartSpec) -> _ChartRef | None:
                 vals[ci] = v
     rest = [s for si, s in enumerate(spec.series) if si not in group]
     name = " / ".join(spec.series[si][0] for si in group)
-    merged = replace(spec, series=[*rest, (name, vals)], optional=frozenset())
+    rest_indices = [si for si in range(len(spec.series)) if si not in group]
+    remap = {si: (len(rest) if si in group else rest_indices.index(si)) for si in range(len(spec.series))}
+    point_tolerances = {(ci, remap[si]): tol for (ci, si), tol in spec.point_tolerances.items()}
+    merged = replace(spec, series=[*rest, (name, vals)], optional=frozenset(), point_tolerances=point_tolerances)
     return _ChartRef.of(merged, virtual=len(rest))
 
 
@@ -3671,6 +3717,7 @@ def _fit_view(  # noqa: C901 - one pass over the matching steps
         cell_n=pen.cell_n,
         struct_n=pen.struct_n,
         unit=unit,
+        policy_size=n_cells,
         claimed=claimed,
         panel=panel_cells / bound if bound else 0.0,
         bound=bound,
@@ -3738,6 +3785,8 @@ def _copy_charges(f: _Fit, placed: _Fit, tol: _Tol) -> _Fit:
         cell_n=pen.cell_n,
         struct_n=pen.struct_n,
         unit=f.unit,
+        policy_size=f.policy_size,
+        cap_omissions=False,
     )
 
 
@@ -3964,6 +4013,16 @@ def score_chart_tables(
         n_cells=n_cells,
         n_charts=len(refs),
         charts_found=len(place),
+        policy_groups=[
+            {
+                "mode": "tables",
+                "size": f.policy_size,
+                "cap_omissions": f.cap_omissions,
+                "events": f.events.policy_events,
+            }
+            for f in placed
+        ]
+        + [{"mode": "tables", "size": 1, "events": [("chart missing", "critical", n_missing)]}],
         events=ev,
     )
 

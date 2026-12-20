@@ -34,6 +34,7 @@ import html
 import math
 import unicodedata
 from bisect import bisect_left
+from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -41,6 +42,7 @@ from typing import Any
 import regex
 from rapidfuzz.distance import LCSseq, Levenshtein
 
+from parse_bench.evaluation.metrics.parse.mermaid_text import project_mermaid_text
 from parse_bench.schemas.evaluation import MetricValue
 from parse_bench.schemas.parse_output import ParseOutput
 
@@ -364,7 +366,14 @@ _TRANSCRIBED = _rx(
     rf"{_S}*(?::([^\]]*))?\](?:{_DEST})?",
     _I,
 )
-_DOLLAR_SUP = _rx(rf"\$\^\{{?{_S}*([\p{{L}}\p{{N}}*†‡,]{{1,6}}){_S}*\}}?\$")
+# A redaction marker: the page hides the text, so every spelling of the marker says the same thing. The
+# annotation guideline writes ``[REDACTED]``; outputs also write ``[censored]``, ``[redaction]``, ``[blacked out]``
+# or draw the bar itself as a run of full blocks. All read as the lower-case word ``redacted``: an upper-case
+# marker otherwise reads as a name, and another marker in its place is then charged as a changed name (critical)
+# for each redaction on the page. ``[illegible]`` is a different statement (text that is there but cannot be
+# read) and is not folded in; it costs what a wrong word costs.
+_REDACTION = _rx(r"\[[ \t]*(?:redacted|redaction|censored|blacked[ \t-]?out)[ \t]*\]|\u2588{2,}(?:[ \t]\u2588+)*", _I)
+_DOLLAR_SUP = _rx(rf"(?<![\\$])\$\^\{{?{_S}*([\p{{L}}\p{{N}}*†‡,]{{1,6}}){_S}*\}}?(?<![\\$])\$")
 # Glued to the previous word only when written glued: ``mc<sup>2</sup>`` is one token, while
 # ``2\n<sup>2024 AB</sup>`` or ``1990 <sup>25</sup>`` keep their space.
 _SUP_SUB_TAG = _rx(rf"({_S}*)<(sup|sub)>{_S}*([^<]{{1,8}}?){_S}*</\2>", _I)
@@ -383,7 +392,7 @@ _UNIT_GLUE = _rx(r"([0-9])(mm|cm|km|kg|mg|ml|µm|μm|nm|kwh|kw|mw|gb|mb|kb|hz|gh
 _NUMERO = _rx(rf"(?<![A-Za-z0-9_])([Nn]){_S}*\.?{_S}*[º°]")
 # A ``$$$ … $$$`` fence is display math (``$$ … $$``); an HTML ``<math>`` element holding LaTeX (no child tags)
 # is math too, read like ``$$ … $$``. A MathML body (``<mi>``, ``<mo>``) is left to the markup stripping.
-_TRIPLE_DOLLAR = _rx(r"\${3}([^$]+?)\${3}")
+_TRIPLE_DOLLAR = _rx(r"(?<![\\$])\${3}([^$]+?)(?<![\\$])\${3}")
 _MATH_ELEMENT = _rx(r"<math(?:[ \t\n][^<>]*)?>([^$]*?)</math[ \t\n]*>", _I)
 _TAG_START = _rx(r"<[A-Za-z/]")
 # A decimal digit of another script (Thai ๕, Devanagari ४, Arabic-Indic ٥) reads as its ASCII digit on both sides
@@ -391,7 +400,9 @@ _NATIVE_DIGIT = _rx(r"(?![0-9])\p{Nd}")
 # The Arabic decimal and thousands separators between two digits read as "." and "," (١٢٬٣٤٥٫٦ = 12,345.6)
 _ARABIC_DECIMAL = _rx(r"(?<=[0-9])\u066b(?=[0-9])")
 _ARABIC_THOUSANDS = _rx(r"(?<=[0-9])\u066c(?=[0-9])")
-_LATEX = _rx(r"\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\]|\\\(([\s\S]+?)\\\)|\$([^$\n]+?)\$")
+_LATEX = _rx(
+    r"(?<![\\$])\$\$([\s\S]+?)(?<![\\$])\$\$|\\\[([\s\S]+?)\\\]|\\\(([\s\S]+?)\\\)|(?<![\\$])\$([^$\n]+?)(?<![\\$])\$"
+)
 _LATEX_KEEP = _rx(r"[\\^_{}=]")
 _LATEX_LETTER = _rx(rf"\A{_S}*[A-Za-z]{_S}*\Z")
 _LATEX_WRAP = _rx(rf"\\(?:mathrm|text|mathbf|mathit|operatorname|left|right|big|Big){_NW}")
@@ -574,6 +585,7 @@ def preprocess(md: str) -> str:
     md = _PAGE_TAGS.sub("\n", md)
     md = _PAGE_NUMBER_TAG.sub(_page_number_sub, md)
     md = _TRANSCRIBED.sub(_transcribed_sub, md)
+    md = _REDACTION.sub(" [redacted] ", md)
     md = _FIGURE.sub(" ", md)
     md = _DOLLAR_SUP.sub(r"<sup>\1</sup>", md)
     md = _SUP_LINK.sub(r"\1\2\3", md)
@@ -585,6 +597,7 @@ def preprocess(md: str) -> str:
     )
     md = _TRIPLE_DOLLAR.sub(r"$$\1$$", md)
     md = _LATEX.sub(_latex_sub, md)
+    md = md.replace(r"\$", "$")
     md = _WORD_NUM.sub(r"\1 \2", md)
     md = _UNIT_GLUE.sub(r"\1 \2", md)
     md = _NUMERO.sub(r"\1o.", md)
@@ -1356,16 +1369,30 @@ def _long(text: str) -> bool:
     return len(_CJK_CHARS.sub(" ", text).split()) + len(_CJK_CHARS.findall(text)) > ALT_FREE_WORDS
 
 
-def _covered(keys: Sequence[str], other: Sequence[str]) -> float:
-    """Share of ``keys`` inside a run of K or more tokens that ``other`` also has (common words alone do not count)."""
-    if len(keys) < K:
-        return 0.0
-    grams = {tuple(other[i : i + K]) for i in range(len(other) - K + 1)}
+def _grams(keys: Sequence[str]) -> Counter[tuple[str, ...]]:
+    return Counter(tuple(keys[i : i + K]) for i in range(len(keys) - K + 1))
+
+
+def _copied(keys: Sequence[str], other: Sequence[str], need: Counter[tuple[str, ...]] | None = None) -> list[bool]:
+    """Which of ``keys`` sit inside a run of K or more tokens that ``other`` also has.
+
+    With ``need`` (run counts in the reference), ``other`` has a run only when it holds it at least as many
+    times as the reference does: a line the page prints twice is not given by one copy of it.
+    """
+    have = _grams(other)
+    grams = {g for g, n in have.items() if need is None or n >= need.get(g, 1)}
     hit = [False] * len(keys)
     for i in range(len(keys) - K + 1):
         if tuple(keys[i : i + K]) in grams:
             hit[i : i + K] = [True] * K
-    return sum(hit) / len(keys)
+    return hit
+
+
+def _covered(keys: Sequence[str], other: Sequence[str], need: Counter[tuple[str, ...]] | None = None) -> float:
+    """Share of ``keys`` that ``other`` also has in runs (``_copied``; common words alone do not count)."""
+    if len(keys) < K:
+        return 0.0
+    return sum(_copied(keys, other, need)) / len(keys)
 
 
 def _junk(text: str, toks: Sequence[Token]) -> bool:
@@ -1386,7 +1413,10 @@ def alt_as_text(ref_keys: Sequence[str], md: str, figures: bool = True) -> str:
     whatever its length. Two cases are read as text. Alt text that duplicates page text (ALT_DUP_SHARE of its
     tokens, at least ALT_DUP_MIN, in runs of K or more tokens the reference also has) and that the body does
     not already give (same test), so page content placed only inside alt is matched normally; alt text
-    repeating the body is ignored. And junk (``_junk``), charged as inserted text.
+    repeating the body is ignored. The body gives a run only when it has it as often as the reference: a line
+    printed under a logo and again in the first paragraph is still page content when the output writes one copy
+    in the body and the other inside the logo's alt text. When the alt text holds an unbroken copy of page text
+    with description around it, only the copy is read as text. And junk (``_junk``), charged as inserted text.
     """
     markers = (_DESC_LABEL, _DESC_FIGURE, *_DESC_MORE) if figures else (_DESC_LABEL, *_DESC_MORE)
     if not _ALT_IMAGE.search(md) and not _ALT_ATTR.search(md) and not any(rx.search(md) for rx in markers):
@@ -1395,14 +1425,34 @@ def alt_as_text(ref_keys: Sequence[str], md: str, figures: bool = True) -> str:
     for rx in markers:
         unmarked = rx.sub(" ", unmarked)
     body = [t.key for t in tokenize(unmarked)[0]]
+    ref_grams = _grams(ref_keys)
 
     def as_text(text: str) -> str | None:
         plain = _ALT_LABEL.sub("", text)
-        toks = tokenize(plain)[0]
+        toks, lines = tokenize(plain)
         keys = [t.key for t in toks]
         dup = len(keys) >= ALT_DUP_MIN and _covered(keys, ref_keys) >= ALT_DUP_SHARE
-        keep = (dup and _covered(keys, body) < ALT_DUP_SHARE) or (not dup and _junk(plain, toks))
+        keep = (dup and _covered(keys, body, ref_grams) < ALT_DUP_SHARE) or (not dup and _junk(plain, toks))
         if keep and dup:
+            # Explicitly quoted lettering is transcription; the surrounding description is not.
+            # Keep the entire quotation and adjacent parenthetical citation, including errors.
+            quoted = regex.search(r'\b(?:reading|reads|says)\s+["“]([^"”]+)["”](\s*\([^()]*\))?', plain, regex.I)
+            if quoted and len(regex.findall(r'["“][^"”]+["”]', plain)) == 1:
+                lettering = quoted.group(1) + (quoted.group(2) or "")
+                lettering_keys = [t.key for t in tokenize(lettering)[0]]
+                if len(lettering_keys) >= ALT_DUP_MIN and _covered(lettering_keys, ref_keys) >= ALT_DUP_SHARE:
+                    plain, keys = lettering, lettering_keys
+            else:
+                # Page text copied whole inside a description ("logo: ACME — <the line under the wordmark>"): the
+                # copy is transcription, the words around it describe the picture. Only an unbroken copy on one
+                # line: a wrong word inside it leaves a gap, and the whole alt text is then read as before. So is
+                # an alt text with a number or identifier outside the copy, which may be a misread one.
+                hit = _copied(keys, ref_keys)
+                first, last = hit.index(True), len(hit) - 1 - hit[::-1].index(True)
+                whole = all(hit[first : last + 1]) and last - first + 1 >= ALT_DUP_MIN
+                around = toks[:first] + toks[last + 1 :]
+                if whole and around and not any(t.crit for t in around) and toks[first].b == toks[last].b:
+                    plain, keys = lines[toks[first].b][toks[first].s : toks[last].e], keys[first : last + 1]
             body.extend(["\n", *keys])  # a second alt repeating it is then a repeat of the body
         return "\n\n" + plain + "\n\n" if keep else None
 
@@ -1438,6 +1488,8 @@ def score_text_next(ref_md: str, hyp_md: str) -> TextNextResult:
     The standalone digit groups must match exactly and the reference must use one spelling. Keep the original
     reading too: retokenizing a date can change an unrelated gap's alignment, sentence boundaries or denominator.
     """
+    ref_md = project_mermaid_text(ref_md)
+    hyp_md = project_mermaid_text(hyp_md)
     date_forms: dict[str, set[str]] = {}
     for date in _DOTTED_DATE.finditer(ref_md):
         date_forms.setdefault(".".join(date.groups()), set()).add(date.group())
@@ -2000,10 +2052,21 @@ def output_hypothesis(output: ParseOutput) -> str:
     )
 
 
-def text_next_metrics(reference: str, output: ParseOutput) -> list[MetricValue]:
+def strip_sub_page_wrappers(markdown: str) -> str:
+    """Remove GT-only page containers while retaining all printed content and boundaries."""
+    return regex.sub(r"</?sub_page\s*>", "\n", markdown, flags=regex.IGNORECASE)
+
+
+def text_next_metrics(reference: str, output: ParseOutput, *, transparent_sub_pages: bool = False) -> list[MetricValue]:
     """``text_next`` headline plus its lane diagnostics as metric values."""
-    res = score_text_next(reference, output_hypothesis(output))
+    hypothesis = output_hypothesis(output)
+    if transparent_sub_pages:
+        reference = strip_sub_page_wrappers(reference)
+        hypothesis = strip_sub_page_wrappers(hypothesis)
+    res = score_text_next(reference, hypothesis)
     meta = res.metadata()
+    if transparent_sub_pages:
+        meta["sub_page_handling"] = "transparent-v1"
     metrics = [MetricValue(metric_name="text_next", value=res.score, metadata=meta)]
     for lane in ("words", "critical", "integrity", "order"):
         value = getattr(res, lane)

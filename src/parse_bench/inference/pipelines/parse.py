@@ -363,6 +363,20 @@ def register_parse_pipelines(register_fn) -> None:  # type: ignore[no-untyped-de
         )
     )
 
+    # Granite Docling V2 checkpoints served behind the same /predict contract as docling_parse.
+    for granite_pipeline_name in ("granite_docling_v2_2b", "granite_docling_v2_500m"):
+        register_fn(
+            PipelineSpec(
+                pipeline_name=granite_pipeline_name,
+                provider_name="docling_parse",
+                product_type=ProductType.PARSE,
+                config={
+                    "endpoint_url": "",  # Set via environment or override
+                    "timeout": 1200,
+                },
+            )
+        )
+
     # =========================================================================
     # Docling Serve
     # =========================================================================
@@ -515,6 +529,56 @@ def register_parse_pipelines(register_fn) -> None:  # type: ignore[no-untyped-de
         )
     )
 
+    # LiteParse with OCR, as benchmarked in the LiteParse / ocria-nano reports: running headers and
+    # footers kept (they are part of the ParseBench-2 ground truth). `liteparse_ocria_nano` needs the
+    # ocria-nano models (`lit models pull ocria-nano`).
+    register_fn(
+        PipelineSpec(
+            pipeline_name="liteparse_tesseract",
+            provider_name="liteparse",
+            product_type=ProductType.PARSE,
+            config={
+                "output_format": "markdown",
+                "ocr_enabled": True,
+                "keep_headers_footers": True,
+            },
+        )
+    )
+
+    register_fn(
+        PipelineSpec(
+            pipeline_name="liteparse_ocria_nano",
+            provider_name="liteparse",
+            product_type=ProductType.PARSE,
+            config={
+                "output_format": "markdown",
+                "ocr_enabled": True,
+                "ocr_backend": "ocria-nano",
+                "keep_headers_footers": True,
+            },
+        )
+    )
+
+    # Local CPU parsers. Indra: math on, running headers / footers kept (same convention as above).
+    register_fn(
+        PipelineSpec(
+            pipeline_name="indra",
+            provider_name="indra",
+            product_type=ProductType.PARSE,
+            config={"math": True, "keep_furniture": True, "cores": 2},
+        )
+    )
+
+    # Marker run locally on CPU ("fast" is Marker's CPU mode); `datalab_*` are Datalab's hosted API.
+    register_fn(
+        PipelineSpec(
+            pipeline_name="marker_fast",
+            provider_name="marker",
+            product_type=ProductType.PARSE,
+            config={"mode": "fast"},
+        )
+    )
+
     register_fn(
         PipelineSpec(
             pipeline_name="liteparse_text",
@@ -558,19 +622,20 @@ def register_parse_pipelines(register_fn) -> None:  # type: ignore[no-untyped-de
         )
     )
 
-    register_fn(
-        PipelineSpec(
-            pipeline_name="pymupdf4llm_markdown",
-            provider_name="pymupdf4llm",
-            product_type=ProductType.PARSE,
-            config={
-                "use_ocr": True,
-                "ocr_backend": "rapidocr",
-                "ocr_dpi": 150,
-                "table_output": "html",
-            },
+    for pipeline_name in ("pymupdf_markdown", "pymupdf4llm_markdown"):
+        register_fn(
+            PipelineSpec(
+                pipeline_name=pipeline_name,
+                provider_name="pymupdf4llm",
+                product_type=ProductType.PARSE,
+                config={
+                    "use_ocr": True,
+                    "ocr_backend": "rapidocr",
+                    "ocr_dpi": 150,
+                    "table_output": "html",
+                },
+            )
         )
-    )
 
     register_fn(
         PipelineSpec(
@@ -746,6 +811,18 @@ def register_parse_pipelines(register_fn) -> None:  # type: ignore[no-untyped-de
     register_fn(
         PipelineSpec(
             pipeline_name="paddleocr_vl_1_6_pipeline",
+            provider_name="paddleocr",
+            product_type=ProductType.PARSE,
+            config={
+                "api_format": "simple",
+            },
+        )
+    )
+
+    # PaddleOCR-VL 1.8 (0.9B) full pipeline (layout detection + per-region routing)
+    register_fn(
+        PipelineSpec(
+            pipeline_name="paddleocr_vl_1_8_pipeline",
             provider_name="paddleocr",
             product_type=ProductType.PARSE,
             config={
@@ -1446,6 +1523,20 @@ def register_parse_pipelines(register_fn) -> None:  # type: ignore[no-untyped-de
             product_type=ProductType.PARSE,
             config={
                 "model": "hy4",
+                "mode": "parse_with_layout",
+                "max_tokens": 32768,
+                "reasoning_effort": "high",
+            },
+        )
+    )
+
+    register_fn(
+        PipelineSpec(
+            pipeline_name="hy4_flash_parse_with_layout",
+            provider_name="tencent_hy",
+            product_type=ProductType.PARSE,
+            config={
+                "model": "hy4-flash",
                 "mode": "parse_with_layout",
                 "max_tokens": 32768,
                 "reasoning_effort": "high",
@@ -2166,6 +2257,21 @@ def register_parse_pipelines(register_fn) -> None:  # type: ignore[no-untyped-de
         )
     )
 
+    # Gemini 4 Neon - Parse with Layout File - Thinking Low (ParseBench 2 leaderboard)
+    register_fn(
+        PipelineSpec(
+            pipeline_name="gemini_4_neon_thinking_low_parse_with_layout_file",
+            provider_name="google",
+            product_type=ProductType.PARSE,
+            config={
+                "model": "gemini-4-neon",
+                "max_tokens": 32768,
+                "mode": "parse_with_layout_file",
+                "thinking_level": "low",
+            },
+        )
+    )
+
     # Gemini - Parse with Layout File - thinking-level sweep. Adds levels for models
     # whose other layout-file pipelines are registered above; each config matches that
     # model's sibling except for thinking_level.
@@ -2493,6 +2599,22 @@ def register_parse_pipelines(register_fn) -> None:  # type: ignore[no-untyped-de
             )
         )
 
+    # OpenAI GPT-6.2 Sol - Parse with Layout File
+    for _gpt62_name_effort, _gpt62_effort in (("low", "low"), ("med", "medium")):
+        register_fn(
+            PipelineSpec(
+                pipeline_name=f"openai_gpt_6_2_sol_reasoning_{_gpt62_name_effort}_parse_with_layout_file",
+                provider_name="openai",
+                product_type=ProductType.PARSE,
+                config={
+                    "model": "gpt-6.2-sol",
+                    "max_tokens": 32768,
+                    "mode": "parse_with_layout_file",
+                    "reasoning_effort": _gpt62_effort,
+                },
+            )
+        )
+
     # OpenAI GPT-5.6 Terra / Luna and GPT-6 Luna - Parse with Layout (image mode) - Low
     # Reasoning (ParseBench 2 leaderboard)
     for _gpt_layout_name, _gpt_layout_model in (
@@ -2559,6 +2681,36 @@ def register_parse_pipelines(register_fn) -> None:  # type: ignore[no-untyped-de
                 "max_tokens": 32768,
                 "mode": "parse_with_layout_file",
                 "reasoning_effort": "low",
+            },
+        )
+    )
+
+    # Meta Muse Ember 1.1 - Parse with Layout File - Low Reasoning (ParseBench 2 leaderboard)
+    register_fn(
+        PipelineSpec(
+            pipeline_name="muse_ember_1_1_reasoning_low_parse_with_layout_file",
+            provider_name="meta",
+            product_type=ProductType.PARSE,
+            config={
+                "model": "muse-ember-1.1",
+                "max_tokens": 32768,
+                "mode": "parse_with_layout_file",
+                "reasoning_effort": "low",
+            },
+        )
+    )
+
+    # Meta Muse Ember 1.1 - Parse with Layout File - High Reasoning (ParseBench 2 leaderboard)
+    register_fn(
+        PipelineSpec(
+            pipeline_name="muse_ember_1_1_reasoning_high_parse_with_layout_file",
+            provider_name="meta",
+            product_type=ProductType.PARSE,
+            config={
+                "model": "muse-ember-1.1",
+                "max_tokens": 32768,
+                "mode": "parse_with_layout_file",
+                "reasoning_effort": "high",
             },
         )
     )
@@ -2887,6 +3039,25 @@ def register_parse_pipelines(register_fn) -> None:  # type: ignore[no-untyped-de
                 "model": "kdl-frontier-parser-nano-v2",
                 "dpi": 144,
                 "timeout": 900,
+            },
+        )
+    )
+
+    # OCRia-1 (llamaindex/OCRia-1, 4B, BF16): one vLLM endpoint for the text; layout boxes from the
+    # model's box server (examples/serve_boxes.py in the model repo: Heron regions + PDF word positions).
+    register_fn(
+        PipelineSpec(
+            pipeline_name="ocria_1",
+            provider_name="ocria_1",
+            product_type=ProductType.PARSE,
+            config={
+                "endpoint_url": "",  # via OCRIA_ENDPOINT_URL
+                "model": "",  # via OCRIA_MODEL (default ocria-1)
+                "grounding_url": "",  # via OCRIA_GROUNDING_URL (unset = no layout boxes)
+                "dpi": 300,
+                "max_tokens": 24576,
+                "max_model_len": 32768,
+                "timeout": 1800,
             },
         )
     )

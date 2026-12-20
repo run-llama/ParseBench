@@ -20,12 +20,13 @@ from parse_bench.inference.providers.parse.openai import OpenAIProvider
 from parse_bench.inference.providers.registry import register_provider
 
 # Meta Standard-mode pricing: USD per million tokens (input, cached input, output).
-# Reasoning tokens are billed at the output rate. Muse Ember's long-context rates
-# start above 200K input tokens, which a one-page request never reaches.
+# Reasoning tokens are billed at the output rate. Muse Ember 1.0's long-context rates
+# start above 200K input tokens, which a one-page request never reaches; Ember 1.1 has none.
 _META_PRICING_PER_M: dict[str, tuple[float, float, float]] = {
     "muse-wonder-1.0": (4.00, 0.20, 20.00),
     "muse-spark-1.3": (1.25, 0.15, 4.25),
     "muse-ember-1.0": (0.10, 0.004, 0.50),
+    "muse-ember-1.1": (0.07, 0.002, 0.35),
 }
 
 

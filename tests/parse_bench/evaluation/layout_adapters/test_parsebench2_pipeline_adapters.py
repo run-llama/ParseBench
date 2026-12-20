@@ -58,6 +58,9 @@ def _result(pipeline_name: str, raw_output: dict, label: str = "Section-header")
         ("openai_gpt_5_6_luna_reasoning_low_parse_with_layout", OpenAILayoutAdapter),
         ("openai_gpt_6_luna_reasoning_low_parse_with_layout", OpenAILayoutAdapter),
         ("gemini_4_argon_thinking_low_parse_with_layout_file", GoogleLayoutAdapter),
+        ("gemini_4_neon_thinking_low_parse_with_layout_file", GoogleLayoutAdapter),
+        ("openai_gpt_6_2_sol_reasoning_low_parse_with_layout_file", OpenAILayoutAdapter),
+        ("openai_gpt_6_2_sol_reasoning_med_parse_with_layout_file", OpenAILayoutAdapter),
         ("muse_ember_1_0_reasoning_low_parse_with_layout_file", MetaLayoutAdapter),
         ("lightonocr3_4b_vllm", LightOnOcr3LayoutAdapter),
         ("lightonocr3_1b_vllm", LightOnOcr3LayoutAdapter),
@@ -93,8 +96,9 @@ def test_lightonocr3_matcher_reads_served_model() -> None:
     assert not LightOnOcr3LayoutAdapter.matches(_result("unregistered", {"_config": {"model": "loocr-grounding"}}))
 
 
-def test_lightonocr3_collapses_labels_outside_core11() -> None:
+@pytest.mark.parametrize("pipeline_name", ["lightonocr3_4b_vllm", "anthropic_opus_5_5_parse_with_layout"])
+def test_labels_outside_core11_collapse_to_their_core_class(pipeline_name: str) -> None:
     """``Code`` has no Qwen3-VL class; passed through, the label mapper failed the whole page."""
-    result = _result("lightonocr3_4b_vllm", {}, label="Code")
+    result = _result(pipeline_name, {}, label="Code")
     [prediction] = create_layout_adapter_for_result(result).to_layout_output(result).predictions
     assert prediction.label == str(int(QWEN3VL_STR_TO_LABEL["text"]))

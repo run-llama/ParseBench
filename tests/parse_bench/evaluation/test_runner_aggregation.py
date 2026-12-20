@@ -211,19 +211,19 @@ def test_genuine_failures_pad_score_metrics_with_zeros() -> None:
     assert aggregate["max_rule_pass_rate"] == 0.8
 
 
-def test_skipped_results_do_not_pad() -> None:
+def test_a_page_without_layout_scores_zero() -> None:
+    """A provider that returns layout for some pages but not this one is scored 0 on it, not left out."""
     runner = EvaluationRunner(output_dir=Path("/tmp/unused"))
     results = [
         _success("a", [MetricValue(metric_name="mean_f1", value=0.9)], product_type="layout_detection"),
         _success("b", [MetricValue(metric_name="mean_f1", value=0.7)], product_type="layout_detection"),
-        # Cross-eval page the provider was never meant to be scored on
         _failure("c", error="No layout data for page 0", product_type="layout_detection"),
     ]
 
     aggregate = runner._aggregate_metrics(results)
 
-    assert aggregate["avg_mean_f1"] == pytest.approx(0.8)
-    assert aggregate["min_mean_f1"] == 0.7
+    assert aggregate["avg_mean_f1"] == pytest.approx(1.6 / 3)
+    assert aggregate["min_mean_f1"] == 0.0
 
 
 def test_infra_failures_do_not_pad() -> None:
@@ -396,9 +396,8 @@ def test_missing_layout_output_is_synthesized_as_zero(tmp_path: Path, monkeypatc
     assert len(summary.per_example_results) == 1
     synthesized = summary.per_example_results[0]
     assert synthesized.success is False
-    # Tagged PARSE so the synthetic 0 lands in the padding scope of the
-    # cross-eval parse metrics the layout group actually reports.
-    assert synthesized.product_type == "parse"
+    # A layout-only case uses cross-evaluation, whose metrics are tagged layout_detection.
+    assert synthesized.product_type == "layout_detection"
     assert synthesized.error == "No usable inference output for this example"
 
 
@@ -563,3 +562,106 @@ def test_pass_rate_with_passed_total_keeps_the_rule_count_micro() -> None:
 
     assert summary["micro_extract_element_pass_rate"] == pytest.approx(0.5)
     assert summary["total_extract_element_pass_rate_tp"] == 1.0
+
+
+def test_parse_eval_loads_extract_annotated_layout_case_as_layout(tmp_path: Path) -> None:
+    """A test.json with data_schema (annotation_mode "extract") plus layout rules
+    must load as a layout case for parse runs; without the PARSE hint the loader
+    built an ExtractTestCase and the layout example was silently skipped."""
+    import json
+
+    group_dir = tmp_path / "cases" / "financial_reports"
+    group_dir.mkdir(parents=True)
+    (group_dir / "doc.pdf").write_bytes(b"%PDF-1.4\n")
+    rule = {
+        "type": "layout",
+        "id": "r1",
+        "page": 1,
+        "bbox": [0.1, 0.1, 0.5, 0.05],
+        "canonical_class": "Text",
+        "content": {"type": "text", "text": "hello"},
+        "attributes": {},
+    }
+    test_json = {
+        "annotation_mode": "extract",
+        "data_schema": {"type": "object", "properties": {}},
+        "test_rules": [rule],
+    }
+    (group_dir / "doc.test.json").write_text(json.dumps(test_json))
+    output_dir = tmp_path / "out"
+    output_dir.mkdir()
+
+    runner = EvaluationRunner(output_dir=output_dir, test_cases_dir=tmp_path / "cases")
+    summary = runner.run_evaluation(product_type="parse", use_rich=False)
+
+    assert [r.test_id for r in summary.per_example_results] == ["financial_reports/doc"]
+
+
+def test_parse_eval_scores_layout_and_extract_field_rules_on_one_page(tmp_path: Path) -> None:
+    """A page with data_schema, layout rules and extract_field rules must score both
+    families: loading it as a layout case raised ``Unknown parse rule type:
+    extract_field``, and loading it as an extract case dropped its layout metrics."""
+    import json
+    from datetime import datetime
+
+    from parse_bench.schemas.parse_output import (
+        LayoutItemIR,
+        LayoutSegmentIR,
+        PageIR,
+        ParseLayoutPageIR,
+        ParseOutput,
+    )
+    from parse_bench.schemas.pipeline_io import InferenceRequest, InferenceResult
+    from parse_bench.schemas.product import ProductType
+
+    group_dir = tmp_path / "cases" / "forms"
+    group_dir.mkdir(parents=True)
+    (group_dir / "doc.pdf").write_bytes(b"%PDF-1.4\n")
+    test_json = {
+        "data_schema": {"type": "object", "properties": {"name": {"type": "string"}}},
+        "expected_output": {"name": "Alpha"},
+        "test_rules": [
+            {"type": "layout", "id": "l1", "page": 1, "bbox": [0.1, 0.1, 0.2, 0.05], "canonical_class": "Text"},
+            {
+                "type": "extract_field",
+                "field_path": "name",
+                "expected_value": "Alpha",
+                "bboxes": [{"page": 1, "bbox": [0.1, 0.1, 0.2, 0.05]}],
+            },
+        ],
+    }
+    (group_dir / "doc.test.json").write_text(json.dumps(test_json))
+
+    now = datetime.now()
+    segment = LayoutSegmentIR(x=100.0, y=100.0, w=200.0, h=50.0, label="text", confidence=1.0)
+    item = LayoutItemIR(type="text", value="Alpha", bbox=segment, layout_segments=[segment])
+    output = ParseOutput(
+        example_id="forms/doc",
+        pipeline_name="llamaparse",
+        pages=[PageIR(page_index=0, markdown="Alpha")],
+        layout_pages=[ParseLayoutPageIR(page_number=1, width=1000.0, height=1000.0, md="Alpha", items=[item])],
+        markdown="Alpha",
+    )
+    result = InferenceResult(
+        request=InferenceRequest(example_id="forms/doc", source_file_path="doc.pdf", product_type=ProductType.PARSE),
+        pipeline_name="llamaparse",
+        product_type=ProductType.PARSE,
+        raw_output={},
+        output=output,
+        started_at=now,
+        completed_at=now,
+        latency_in_ms=1,
+    )
+    out_dir = tmp_path / "out" / "forms"
+    out_dir.mkdir(parents=True)
+    (out_dir / "doc.result.json").write_text(result.model_dump_json())
+
+    runner = EvaluationRunner(output_dir=tmp_path / "out", test_cases_dir=tmp_path / "cases")
+    summary = runner.run_evaluation(product_type="parse", use_rich=False)
+
+    assert len(summary.per_example_results) == 1
+    page = summary.per_example_results[0]
+    assert page.success, page.error
+    names = {metric.metric_name for metric in page.metrics}
+    assert "parse_field_gt_count" in names
+    assert any(not name.startswith("parse_field_") for name in names), names
