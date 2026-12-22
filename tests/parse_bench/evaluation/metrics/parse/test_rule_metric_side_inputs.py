@@ -16,6 +16,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
+import pytest
+
 from parse_bench.evaluation.evaluators.parse import ParseEvaluator
 from parse_bench.evaluation.metrics.parse import rule_based_metric
 from parse_bench.evaluation.metrics.parse.rule_based_metric import ChartTableCache, RuleBasedMetric
@@ -64,7 +66,8 @@ _CHART_RULES = [
 ]
 
 
-def test_declared_side_inputs_are_injected() -> None:
+@pytest.mark.parametrize("source_file_path", [Path("/staged/doc.pdf"), "/staged/doc.pdf"])
+def test_declared_side_inputs_are_injected(source_file_path: Path | str) -> None:
     _SideInputRule.seen.clear()
     raw = {"pages": [{"original_orientation_angle": 0}]}
     parse_output = ParseOutput(example_id="e", pipeline_name="p", markdown="hello")
@@ -73,14 +76,14 @@ def test_declared_side_inputs_are_injected() -> None:
         "hello",
         raw_output=raw,
         parse_output=parse_output,
-        source_file_path=Path("/staged/doc.pdf"),
+        source_file_path=source_file_path,
         test_case_file_path="/data/group/doc.pdf",
     )
     assert result.value == 1.0
     assert _SideInputRule.seen == [
         {
             "raw_output": raw,
-            "source_file_path": "/staged/doc.pdf",
+            "source_file_path": str(source_file_path),
             "test_case_path": "/data/group/doc.pdf",
             "parse_output": parse_output,
         }
