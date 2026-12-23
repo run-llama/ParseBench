@@ -12,8 +12,8 @@
 
 results_repo: llamaindex/ParseBench-2-results
 data_repo: llamaindex/ParseBench-2
-data_revision: 66b3830444683607d68ac247b4b0295e101dcc4c
-scored_with: 0725051c78b078a533d6c9c1382e70900185ec7e
+data_revision: 03aebcbb37dd5676ea007cb653f5f18e3da47a5a
+scored_with: d1bf266e300951649b7a97e0597562df04668b43
 rows:
 - provider: LlamaParse (Agentic Plus)
   status: verified
@@ -23,8 +23,8 @@ rows:
 - provider: LlamaParse (Agentic)
   status: verified
   pipeline: llamaparse_agentic
-  results_revision: refs/pr/27
-  run_dates: '2026-12-02'
+  results_revision: fb5788ede3fcaaab28c2b2a5363d4bed5059cf07
+  run_dates: '2026-12-15'
 - provider: Claude Opus 5.5
   status: verified
   pipeline: anthropic_opus_5_5_parse_with_layout
@@ -33,8 +33,8 @@ rows:
 - provider: LlamaParse (Cost Effective)
   status: verified
   pipeline: llamaparse_cost_effective
-  results_revision: refs/pr/27
-  run_dates: '2026-12-02'
+  results_revision: fb5788ede3fcaaab28c2b2a5363d4bed5059cf07
+  run_dates: '2026-12-15'
 - provider: Gemini 4 argon (low)
   status: verified
   pipeline: gemini_4_argon_thinking_low_parse_with_layout_file
@@ -338,6 +338,16 @@ rows:
   pipeline: granite_docling_v2_500m
   results_revision: 7d678ec75d777fc845d257f73c9df2d7016c7884
   run_dates: '2026-12-04'
+- provider: AWS Textract
+  status: verified
+  pipeline: textract
+  results_revision: a372f32fdff6423108b56b66381399977771de11
+  run_dates: '2026-12-15'
+- provider: Google Cloud Document AI (layout)
+  status: verified
+  pipeline: google_docai_layout
+  results_revision: 9eb2ff6624d5f6a58712f3e2ec258ac72b2884c7
+  run_dates: '2026-12-18'
 - provider: PyMuPDF 2.2
   status: verified
   pipeline: pymupdf_markdown

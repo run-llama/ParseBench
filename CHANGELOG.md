@@ -6,12 +6,24 @@ All notable changes to `parse-bench` are recorded here. The format follows
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-12-18
+
+### Scoring
+- Forms scores can change on existing predictions. Rescore saved Markdown with the same CLI and dataset versions for every system. Dataset v2.14 also corrects Forms annotations. The scoring weights are unchanged.
+- A standalone uppercase X can select an exact declaration of six or more tokens. In tables, it must start the first populated cell or match the ordered options of one question. A truncated row requires at least two matching preceding options. An X alone in a mapped, unmerged checkbox cell also counts as selected.
+- In a headerless matrix, an explicit `[printed row, Column N of M, field label]` path can identify the answer by position. A unique matching row and its logical width identify the cell. For an explicitly annotated unit, the scorer also handles split currency columns, a merged first amount, transposed columns and flattened unit-delimited lists.
+- Sparse Forms references can provide printed field locations through `metadata.field_locations`, keyed by rule ID. They distinguish repeated questions, numbered options, unit-type groups and table columns. A missing mark in a resolved section cannot receive credit from a neighboring section.
+- Forms now reads circled crosses and typeset box marks beside Male and Female. It pairs two isolated marks with their Yes/No or Ja/Nein captions in order, distinguishes a repeated three-option heading from the marked list, and lets an option introduce its own text field.
+- For rules with a dotted row number and a Yes/No or Ja/Nein column, the scorer reads a single explicit mark at the matching row and column. It also distinguishes a printed line number from an amount after empty cells and separates example marks in instructions from the answer.
+
 ### Changed
 - Anthropic provider: dropped the `claude-sonnet-4-5` pricing row (Sonnet 4.5 was retired on the Anthropic API; use Sonnet 4.6). `claude-sonnet-4-5*` ids still price at $3/$15 via the `claude-sonnet-4` row.
 
 ## [2.2.4] - 2026-11-27
 
 ### Scoring
+- `table_next` decodes mixed numeric and named HTML entities in one pass. Equivalent spellings such as
+  `&#38;lt;` and `&amp;lt;` retain the same literal cell text instead of receiving a table error.
 - Forms: with the page's printed text (`metadata.printed_text`, added to every Forms page in dataset v2.11), a field answer made only of printed form text (an instruction, a caption, an input mask) is not charged as a claimed value. Every word must be on the page and none may be a word of any expected value. In a blank field it is printed text in a blank field (minor) rather than an invented value (critical). Where a value is due it is a lost value (major) rather than a wrong value (critical). Without the page text, verdicts are unchanged. On the v2.11 Forms pages this raises every pipeline's forms score by 1.2–2.9 points (fillable_forms 0.4–1.8). Rescore saved outputs with the same dataset to compare.
 - Forms: a field whose best copy states no value while another copy states a wrong one is charged that wrong value once, not as a lost value plus a contradicting copy.
 

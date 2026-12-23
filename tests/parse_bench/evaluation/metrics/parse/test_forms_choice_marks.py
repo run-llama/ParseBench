@@ -1,0 +1,134 @@
+"""Regression cases for loss of explicit option marks and printed column headings."""
+
+from collections.abc import Sequence
+
+import pytest
+
+from parse_bench.evaluation.metrics.parse.forms_v2 import reference_from_rules, reference_from_tree, score_forms
+
+
+def errors(md: str, options: Sequence[tuple[str | list[str], bool | str]]) -> list[str]:
+    ref = reference_from_rules(
+        [
+            {
+                "type": "form_field",
+                "label": label,
+                "value_type": "checkbox" if isinstance(value, bool) else "text",
+                "value": value,
+            }
+            for label, value in options
+        ]
+    )
+    assert ref is not None
+    return [e.kind for e in score_forms(ref, md).events]
+
+
+@pytest.mark.parametrize("line", ["◯ Local Ⓧ Remote", "○ Local ⓧ Remote", r"Male $\square$ Female $\boxtimes$"])
+def test_circled_cross_and_typeset_square_preserve_reversed_answers(line: str) -> None:
+    labels = ("Male", "Female") if "Male" in line else ("Local", "Remote")
+    assert not errors(line, [(labels[0], False), (labels[1], True)])
+    assert errors(line, [(labels[0], True), (labels[1], False)]).count("box state flipped") == 2
+
+
+@pytest.mark.parametrize("line", ["One Two Three: ☑ One ☐ Two ☐ Three", "One Two Three\n[x] One\n[ ] Two\n[ ] Three"])
+def test_triplet_heading_does_not_take_first_choice_mark(line: str) -> None:
+    options = [(["Options", name], name == "One") for name in ("One", "Two", "Three")]
+    assert not errors("Options\n" + line, options)
+    assert errors("Options\n" + line.replace("☑", "☐").replace("[x]", "[ ]"), options)
+
+
+@pytest.mark.parametrize("mark", ["☒", "☐"])
+def test_option_can_introduce_a_write_in_without_hiding_wrong_text(mark: str) -> None:
+    options: list[tuple[str | list[str], bool | str]] = [(["Extras", "Other details:"], True), ("Other details", "oak")]
+    assert errors(f"Extras\n{mark} Other details:\noak", options) == ([] if mark == "☒" else ["box state flipped"])
+    assert "wrong value" in errors(f"Extras\n{mark} Other details: ash", options)
+
+
+def test_separate_write_in_has_its_own_caption() -> None:
+    options: list[tuple[str | list[str], bool | str]] = [(["Extras", "Other details:"], True), ("Other details", "oak")]
+    assert "wrong value" in errors("Extras\n☒ Other details:\nOther details: ash", options)
+
+
+@pytest.mark.parametrize("mark", ["X", "[x]"])
+def test_choice_column_uses_number_and_caption_even_with_another_checked_column(mark: str) -> None:
+    grid = f"| ID | Option | Yes | Price | No |\n| 3.1 | Extra items | {mark} | 10 | |\n| 3.2 | Delivery | | 4 | X |"
+    assert not errors(grid, [("3.1 Extra items: Yes", True)])
+    assert errors(grid, [("3.1 Extra items: Yes", False)]) == ["box state flipped"]
+    assert errors(grid, [("3.2 Extra items: Yes", True)])
+    assert errors(grid, [("3.1 Extra items: No", True)])
+    assert errors(grid.replace("Extra items", "Extra items refused (annual)"), [("3.1 Extra items: Yes", True)])
+
+
+def test_ambiguous_grid_does_not_choose_the_only_marked_duplicate() -> None:
+    grid = "| ID | Option | Yes | No |\n| 1.1 | Extra items | X | |\n| 1.1 | Extra items | | X |"
+    assert errors(grid, [("1.1 Extra items: Yes", True)])
+
+
+def test_empty_choice_column_does_not_borrow_another_checked_cell() -> None:
+    grid = "| ID | Item | Yes | Notes | No |\n| 2.1 | Other goods | X | [x] No | |"
+    loss = errors(grid, [("2.1 Other goods: No", False)])
+    assert loss and "box state flipped" not in loss
+
+
+@pytest.mark.parametrize(("marks", "flips"), [("☐\n☒", 0), ("☒\n☐", 2)])
+def test_two_detached_boxes_preserve_order_between_binary_siblings(marks: str, flips: int) -> None:
+    opts = [(["Available?", "No"], False), (["Available?", "Yes"], True)]
+    result = errors(f"Available?\n{marks}\nNo\nYes", opts)
+    assert result == ["box state flipped"] * flips
+
+
+def test_unrelated_or_extra_detached_marks_cannot_complete_a_pair() -> None:
+    opts = [(["Available?", "No"], False), (["Available?", "Yes"], True)]
+    assert errors("Available?\n☐\n☐\n☒\nNo\nYes", opts)
+    assert errors("Available?\n☐\n☒\nAmount\nNo\nYes", opts)
+
+
+def test_leading_x_on_a_complete_declaration_is_checked() -> None:
+    caption = "I have attached all required supporting documents."
+    assert not errors("X " + caption, [(caption, True)])
+    assert "box state flipped" in errors("X " + caption, [(caption, False)])
+    assert errors("X " + caption + " Signed by an agent", [(caption, True)])
+    assert errors("X " + caption.replace("supporting ", ""), [(caption, True)])
+    assert errors("X Agree", [("Agree", True)])
+    assert errors("Section X " + caption, [(caption, True)])
+
+
+def test_x_after_another_answer_column_does_not_select_the_next_caption() -> None:
+    caption = "Send updates to the registered address"
+    merged = f"<table><tr><td>12</td><td>X</td><td>13</td><td>X {caption}</td><td>14</td></tr></table>"
+    assert "box state flipped" not in errors(merged, [(caption, False)])
+    first = f"<table><tr><td></td><td>X {caption}</td></tr></table>"
+    assert not errors(first, [(caption, True)])
+
+
+def test_x_in_complete_sibling_row_selects_only_its_own_caption() -> None:
+    caption = "I share a home with my partner"
+    options = [(["Household", "Married"], False), (["Household", caption], True), (["Household", "Other"], False)]
+    row = f"Household\n| Married | X {caption} | Other |"
+    assert not any("checked state lost" == k or "flipped" in k for k in errors(row, options))
+    assert "box state flipped" in errors(row, [(label, False) for label, _ in options])
+    assert "checked state lost" in errors(row.replace("Married", "123"), options)
+
+
+def test_x_is_a_tick_only_in_the_mapped_checkbox_cell() -> None:
+    box = {"items": [{"type": "field", "field": "checkbox", "value": True}]}
+    ref = reference_from_tree(
+        [{"items": [{"type": "table", "columns": ["", "Verified", "Notes"], "rows": [["Primary", box, None]]}]}]
+    )
+
+    def charged(row: str) -> list[str]:
+        md = "| Item | Verified | Notes |\n|---|---|---|\n" + row
+        return [e.kind for e in score_forms(ref, md).events if e.charged]
+
+    assert not charged("| Primary | X | |")
+    assert charged("| Primary | | X |")
+    assert charged("| Primary | X 123 | |")
+
+
+def test_x_after_two_ordered_siblings_survives_spacers_and_a_missing_last_option() -> None:
+    caption = "I share a home with my partner"
+    options = [(["Household", label], False) for label in ("Married", "Civil union", caption, "Other")]
+    row = f"Household\n| Married | Civil union | | X {caption} |"
+    assert "box state flipped" in errors(row, options)
+    assert "box state flipped" not in errors(row.replace("Civil union", "Code 16"), options)
+    assert "box state flipped" not in errors(row.replace("Married | Civil union", "Civil union | Married"), options)

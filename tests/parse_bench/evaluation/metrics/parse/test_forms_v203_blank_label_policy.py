@@ -26,7 +26,7 @@ def reference(request):
     )
 
 
-@pytest.mark.parametrize("marker", ["", "   ", "[empty]", "[___]"])
+@pytest.mark.parametrize("marker", ["", "   ", "[empty]", "[___]", "[Blank response area]"])
 @pytest.mark.parametrize("layout", ["plain", "bold", "table"])
 def test_blank_label_with_or_without_marker_is_accepted(reference, marker, layout):
     if layout == "table":
@@ -49,7 +49,7 @@ def test_omitted_blank_label_is_still_penalized(reference):
     )
 
 
-@pytest.mark.parametrize("value", ["Marie", "[empty] Marie", "Paris"])
+@pytest.mark.parametrize("value", ["Marie", "[empty] Marie", "[Blank response area] Marie", "Paris"])
 def test_blank_marker_cannot_hide_an_entered_or_neighbouring_value(reference, value):
     result = score_forms(reference, f"Name: Pierre\nMiddle name: {value}\nCity: Paris")
     assert result.score < 1
