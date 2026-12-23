@@ -839,3 +839,19 @@ def test_scoped_dotted_fields_do_not_borrow_the_next_printed_number() -> None:
     assert [(e.label, e.kind) for e in result.events if e.charged] == [("3.c. Carton number", "value lost")]
     bad = score_forms(ref, text.replace("4.d.", "4.d. 55"))
     assert any(e.kind == "invented value" and e.label == "4.d." for e in bad.events)
+
+
+def test_scoped_dotted_fields_keep_compact_ids_distinct() -> None:
+    section = "Part 2. Shipment"
+    ref = reference_from_rules(
+        [
+            field([section, "3.a. Carton number"], "8"),
+            field([section, "4.a. Carton number"], ""),
+            field([section, "4.d."], ""),
+        ]
+    )
+    assert ref is not None
+    text = "Part 2. Shipment\n- **[3a] Carton number**: 8\n- **[4a] Carton number**:\n- **[4d]**:\n- **[5a] Notes**:"
+    assert score_forms(ref, text).score == 1
+    assert score_forms(ref, text.replace("[3a]", "[3b]")).score < 1
+    assert score_forms(ref, text.replace("[4d]**:", "[4d]**: 19")).score < 1

@@ -1387,6 +1387,17 @@ def _local_rule_caption(label: str, out: Out, candidate: Occ, *, require_colon: 
 _DOTTED_FIELD = re.compile(r"[0-9]+\.[A-Za-z]\.(?=\s|$)")
 
 
+def _bracketed_id(out: Out, j: int) -> bool:
+    tok = out.toks[j]
+    text = out.cells[out.tcell[j]].text
+    return (
+        tok.start > 0
+        and text[tok.start - 1] == "["
+        and text[tok.end : tok.end + 1] == "]"
+        and re.fullmatch(r"[0-9]+[a-z]", tok.key) is not None
+    )
+
+
 def _indexed_sections(ref: Reference) -> set[str]:
     """Sections where dotted IDs distinguish repeated or captionless subfields."""
     sections = set()
@@ -1481,7 +1492,12 @@ def locate(ref: Reference, out: Out) -> tuple[list[Occ | None], list[bool]]:
             # A reordered group can otherwise match "4.a." to "4.d." and
             # borrow the caption of "5.a." on the next line.
             exact = [o for o in cands if _span_keys(out, o) == full]
-            cands = exact or [o for o in cands if _span_keys(out, o)[:2] == full[:2]]
+            # A bracketed ID such as [3a] carries both parts of "3.a." in one token.
+            compact = [full[0] + full[1], *full[2:]]
+            exact.extend(
+                o for o in found(x, compact, at_start) if _bracketed_id(out, o.start) and _span_keys(out, o) == compact
+            )
+            cands = sorted(exact, key=lambda o: o.start) or [o for o in cands if _span_keys(out, o)[:2] == full[:2]]
         per_item.append(cands)
 
     def competing_caption(x: int, candidate: Occ) -> bool:
@@ -1659,7 +1675,7 @@ def locate(ref: Reference, out: Out) -> tuple[list[Occ | None], list[bool]]:
                     and _DOTTED_FIELD.fullmatch(item.label)
                     and len(cands) == 1
                     and o.start == field_cell.first
-                    and field_cell.text.startswith(item.label, out.toks[o.start].start)
+                    and (field_cell.text.startswith(item.label, out.toks[o.start].start) or _bracketed_id(out, o.start))
                 ):
                     continue
             # a field whose caption the reference prints once: a field line first, so a title line loses
@@ -5128,7 +5144,9 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
         # Sparse annotations omit some sibling fields. A printed "6.a." in
         # an adjacent column still ends the preceding field's value.
         for j, tok in enumerate(out.toks):
-            if tok.key.isdigit() and _DOTTED_FIELD.match(out.cells[out.tcell[j]].text, tok.start):
+            if _bracketed_id(out, j) or (
+                tok.key.isdigit() and _DOTTED_FIELD.match(out.cells[out.tcell[j]].text, tok.start)
+            ):
                 stop[j] = True
     others: dict[str, str] = {}
     for it in items:
