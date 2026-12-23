@@ -45,6 +45,11 @@ rows:
   pipeline: reducto_agentic
   results_revision: refs/pr/27
   run_dates: '2026-12-02'
+- provider: ReadAnyDoc
+  status: verified
+  pipeline: readanydoc
+  results_revision: refs/pr/31
+  run_dates: 2026-12-04 to 2026-12-06
 - provider: Extend (Parse 2)
   status: verified
   pipeline: extend_parse_2
