@@ -128,3 +128,19 @@ def test_a_wrong_copy_beside_a_printed_text_reading_is_charged_once() -> None:
     events = [(e.kind, e.cls) for e in score_forms(_ref(), md).events if e.charged and "Net income" in e.label]
 
     assert events == [("wrong value", "critical")]
+
+
+def test_inline_examples_only_extend_the_caption_when_printed_in_place() -> None:
+    ref = forms_reference(
+        {"printed_text": "Honorific (Examples: Prof. Dr.)\nTitle (Examples: Prof. Dr.)"},
+        [
+            {"type": "form_field", "label": "Honorific", "value_type": "text", "value": "Prof."},
+            {"type": "form_field", "label": "Title", "value_type": "text", "value": None},
+        ],
+    )
+    assert ref
+    md = "Honorific (Examples: Prof. Dr.): Prof.\nTitle (Examples: Prof. Dr.): [___]"
+    assert score_forms(ref, md).score == 1
+    assert score_forms(ref, md.replace("[___]", "Prof.")).score < 1
+    assert score_forms(ref, md.replace("Prof.\n", "Other\n")).score < 1
+    assert score_forms(ref, md.replace("Title (Examples", "Title (Other")).score < 1

@@ -1357,6 +1357,78 @@ def _caption_identity(label: str) -> tuple[str, str, str]:
     return section, match[3].casefold(), match[4]
 
 
+def _section_field_captions(ref: Reference, out: Out) -> dict[int, Occ | None]:
+    """Bind 'Part 2. 4.a. Name' to '4.a. Name' under its printed section heading."""
+    labels: dict[tuple[str, ...], list[int]] = {}
+    for x, it in enumerate(ref.items):
+        if it.kind not in ("text", "sig") or it.ctx or it.location or it.indexed_cell:
+            continue
+        if re.match(r"(?:Part|Section)\s+\d+[.]?\s+\d+[.]", it.label, re.I):
+            labels.setdefault(tuple(word_keys(it.label)), []).append(x)
+    if not labels or ref.source != "rules":
+        return {}
+    # Several columns can be flattened into one line, even with their
+    # numbers omitted. A second caption belongs to the generic matcher.
+    titles = set()
+    for label in labels:
+        title = label[4:] if len(label) >= 4 and len(label[3]) == 1 and label[3].isalpha() else label[3:]
+        if len(title) >= 2:
+            titles.add(title[:4])
+    section: tuple[str, ...] = ()
+    block = ""
+    fields: dict[int, list[Occ]] = {}
+    for c in out.cells:
+        if c.table >= 0 or c.last < c.first:
+            continue
+        tokens = tuple(out.toks[j].key for j in range(c.first, c.last + 1))
+        if tokens[0] in ("part", "section") and len(tokens) > 1 and _isdigits(tokens[1]):
+            section = tokens[:2]
+            block = ""
+            continue
+        if not section:
+            continue
+        # A detached number may introduce several subfields. A new
+        # numbered line or a new heading ends that run.
+        if _isdigits(tokens[0]) or c.text.startswith("#"):
+            block = ""
+        if re.fullmatch(r"[* ]*\d+[.][* ]*", c.text):
+            block = tokens[0]
+            continue
+        for label, xs in labels.items():
+            local = label[2:]
+            if block and local[:1] == (block,):
+                local = local[1:]
+            if len(xs) != 1 or not local or label[:2] != section:
+                continue
+            x = xs[0]
+            if tokens[: len(local)] != local:
+                if (
+                    len(local) > 2
+                    and len(local[1]) == 1
+                    and local[1].isalpha()
+                    and tokens[:1] == local[:1]
+                    and tokens[2 : len(local)] == local[2:]
+                    and len(tokens[1]) == 1
+                    and tokens[1].isalpha()
+                ):
+                    fields.setdefault(x, [])
+                continue
+            end = c.first + len(local) - 1
+            tail = c.text[out.toks[end].end :]
+            answer = tokens[len(local) :]
+            blanks = _BLANK_MARK.findall(tail)
+            # A date mask alone is still a caption. In flattened forms
+            # the next line may hold the adjacent signature.
+            if (not blanks and all(key in _DATE_HINTS for key in answer)) or len(blanks) > 1:
+                continue
+            if re.search(r"(?:^|\s)[*]*\d+[.](?:[A-Za-z][.])?[*]*\s+\S", tail) or any(
+                answer[j : j + len(title)] == title for title in titles for j in range(len(answer) - len(title) + 1)
+            ):
+                continue
+            fields.setdefault(x, []).append(Occ(x, c.first, end, 1.0))
+    return {x: hits[0] if len(hits) == 1 else None for x, hits in fields.items()}
+
+
 def _local_rule_caption(label: str, out: Out, candidate: Occ, *, require_colon: bool = True) -> Occ | None:
     """A recovered text caption needs one local key:value boundary.
 
@@ -4983,16 +5055,26 @@ def _rating_marks(out: Out, rows: dict[str, list[int]], options: list[list[str]]
     }
 
 
-def _numbered_option_marks(out: Out, prompt: list[str], choices: dict[int, tuple[str, ...]]) -> dict[int, int]:
+def _numbered_option_marks(
+    out: Out, prompt: list[str], choices: dict[int, tuple[str, ...]], *, heading: bool = False
+) -> dict[int, int]:
     """Bind a complete numbered list by the captions between consecutive marks."""
     by_label = {label: x for x, label in choices.items()}
     if not all(by_label) or len(by_label) != len(choices):
         return {}
     matches = []
+    heading_seen = False
     for ci, c in enumerate(out.cells):
         pos = c.first + len(prompt)
         if c.table >= 0 or pos > c.last + 1 or [t.key for t in out.toks[c.first : pos]] != prompt:
             continue
+        if heading:
+            if not c.text.startswith("#") or any(t.box for t in out.toks[c.first : c.last + 1]):
+                continue
+            if heading_seen:
+                return {}
+            heading_seen = True
+            pos = c.last + 1
         if pos > c.last:
             # A bare number is too weak to own choices on another line.
             following = _next_cell(out, ci)
@@ -5130,7 +5212,9 @@ def _rule_box_marks(ref: Reference, out: Out) -> dict[int, int]:
             prompt = (number + " " + question).strip()
             numbered.setdefault((it.page, prompt), {})[x] = tuple(word_keys(option))
     scales: dict[tuple[int, tuple[str, ...]], dict[str, list[int]]] = {}
-    proposals = [_column_option_marks(ref, out)]
+    from .forms_v2_slots import section_option_marks, section_pair_marks
+
+    proposals = [_column_option_marks(ref, out), section_option_marks(ref, out), section_pair_marks(ref, out)]
     for (_, prompt), choices in numbered.items():
         # Flat rules repeat the shared number on each consecutive option.
         if len(choices) >= 2 and max(choices) - min(choices) + 1 == len(choices):
@@ -6030,8 +6114,13 @@ def _scoped_line_readings(ref: Reference, out: Out) -> dict[int, Reading | None]
             for owner, [x] in siblings.items():
                 readings = candidates.get(owner, [])
                 results[x] = readings[0] if len(readings) == 1 else None
+    from .forms_v2_slots import structured_readings
+
     for x, reading in _paired_column_readings(out, groups).items():
         results[x] = reading if x not in results else None
+    for x, reading in structured_readings(ref, out, groups).items():
+        if x not in results:
+            results[x] = reading
     return results
 
 
@@ -6281,6 +6370,15 @@ def _rule_table_slots(ref: Reference, out: Out) -> tuple[dict[int, int], set[int
 def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mirrored in JavaScript
     items = ref.items
     occ, used = locate(ref, out)
+    if exact_fields := _section_field_captions(ref, out):
+        for x, exact in exact_fields.items():
+            occ[x] = exact
+            if exact is not None:
+                # The generic matcher can swallow one field's answer in
+                # a fuzzy caption spanning the next line. Clear those stops.
+                field_cell = out.cells[out.tcell[exact.start]]
+                for j in range(exact.start, field_cell.last + 1):
+                    used[j] = j <= exact.end
     stop = [used[j] or bool(out.toks[j].box) for j in range(len(out.toks))]
     if _indexed_sections(ref):
         # Sparse annotations omit some sibling fields. A printed "6.a." in
