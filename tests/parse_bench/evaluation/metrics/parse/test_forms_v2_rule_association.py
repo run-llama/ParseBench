@@ -855,3 +855,108 @@ def test_scoped_dotted_fields_keep_compact_ids_distinct() -> None:
     assert score_forms(ref, text).score == 1
     assert score_forms(ref, text.replace("[3a]", "[3b]")).score < 1
     assert score_forms(ref, text.replace("[4d]**:", "[4d]**: 19")).score < 1
+
+
+def test_shared_number_does_not_shift_leading_checks_to_the_previous_option() -> None:
+    ref = reference_from_rules([field("8. Red", True, "checkbox"), field("8. Blue", False, "checkbox")])
+    assert ref is not None
+    good = "**8** [x] Red [ ] Blue"
+    assert score_forms(ref, good).score == 1
+    flipped = score_forms(ref, "8. [ ] Red [x] Blue")
+    assert [e.kind for e in flipped.events] == ["box state flipped"] * 2
+    assert score_forms(ref, "8. [ ] Blue [x] Red").score == 1
+    assert score_forms(ref, "8. [x] Blue [ ] Red").score == flipped.score
+    assert score_forms(ref, good + "\n8. [x] Blue [ ] Red").score < 1
+    assert score_forms(ref, "8. Red [ ] Blue").score < 1
+    assert score_forms(ref, "9. [x] Red [ ] Blue").score < 1
+
+
+def test_numbered_headings_keep_repeated_trailing_checks_separate() -> None:
+    ref = reference_from_rules(
+        [
+            field(f"{q} Choose transport: {mode}", mode == selected, "checkbox")
+            for q, selected in [(2, "Bike"), (4, "Train")]
+            for mode in ["Bike", "Bus", "Train"]
+        ]
+    )
+    assert ref is not None
+    first = "Bike [x] Bus [ ] Train [ ]"
+    second = "Bike [ ] Bus [ ] Train [x]"
+    output = f"### 2 Choose transport\n\n{first}\n### 4 Choose transport\n{second}"
+    assert score_forms(ref, output).score == 1
+    assert sum(e.kind == "box state flipped" for e in score_forms(ref, output.replace(second, first)).events) == 2
+
+
+def test_lettered_columns_follow_headers_and_row_ids_even_with_a_merged_stub() -> None:
+    ref = reference_from_rules(
+        [field("2a (c) Net income", "30"), field("2a (b) Gross amount", "90"), field("2b (c) Net income", "")]
+    )
+    assert ref is not None
+    header = '<tr><th colspan="2">Type</th><th>(b) Gross amount</th><th>(c) Net income<br>after fees</th></tr>'
+
+    def table(gross: str, net: str, other: str = "") -> str:
+        return (
+            f'<table>{header}<tr><td colspan="2">2a Retail sales</td><td>{gross}</td><td>{net}</td></tr>'
+            f'<tr><td colspan="2">2b Wholesale</td><td>30</td><td>{other}</td></tr></table>'
+        )
+
+    good = table("90", "30")
+    assert score_forms(ref, good).score == 1
+    assert {e.item for e in score_forms(ref, table("30", "90")).events} == {0, 1}
+    assert {e.item for e in score_forms(ref, table("90", "", "30")).events} == {0, 2}
+    assert score_forms(ref, good.replace("2a", "2c")).score < 1
+    assert score_forms(ref, good.replace("(b) Gross amount", "(c) Net income")).score < 1
+
+
+def test_dotted_id_in_amount_cell_requires_matching_row_and_header() -> None:
+    ref = reference_from_rules(
+        [field("4.20 Parts — Cost", "125"), field("4.21 Parts — Tax", ""), field("4.22 Labor — Cost", "125")]
+    )
+    assert ref is not None
+    good = "| Item | Cost | Tax |\n| Parts | 4.20 £ 125 | 4.21 £ [___] |\n| Labor | 4.22 £ 125 | |"
+    assert score_forms(ref, good).score == 1
+    for replacement in ["4.20 £ 126", "4.20 £ [___]", "4.20 £ -125", "4.20 - 125", "4.99 £ 125", "4.20125"]:
+        assert score_forms(ref, good.replace("4.20 £ 125", replacement)).score < 1
+    assert score_forms(ref, good.replace("[___]", "125")).score < 1
+    assert score_forms(ref, good.replace("Cost | Tax", "Tax | Cost")).score < 1
+    assert score_forms(ref, good.replace("Parts", "Labor")).score < 1
+
+
+@pytest.mark.parametrize(
+    ("label", "value", "line", "changed"),
+    [
+        (
+            "38 Amount carried over from prior period",
+            "1,240.07",
+            "Amount carried over from prior period 1,240.07 **38**",
+            "Amount carried over from prior period 1,240.08 **38**",
+        ),
+        ("Start date", "15/02/2025", "Start date DAY MONTH YEAR 15/02/2025", "Start date DAY MONTH YEAR 16/02/2025"),
+    ],
+)
+def test_printed_frame_preserves_digit_changes(label: str, value: str, line: str, changed: str) -> None:
+    ref = reference_from_rules([field(label, value)])
+    assert ref is not None
+    assert score_forms(ref, line).score == 1
+    assert any(e.cls == "critical" for e in score_forms(ref, changed).events)
+
+
+def test_continued_amount_grid_requires_the_same_columns_and_explicit_ids() -> None:
+    ref = reference_from_rules([field(["6.13 Local travel", "Cost"], "80"), field("6.23 Local travel — Tax", "12")])
+    assert ref is not None
+    start = "| Item | Cost | Tax |\n| Books | 6.12 £ 54 | 6.22 £ 8 |\n\nSubtotal\n\n"
+    row = "| Local travel | 6.13 £ 80 | 6.23 £ 12 |"
+    assert score_forms(ref, start + row).score == 1
+    assert score_forms(ref, start + row.replace("80", "81")).score < 1
+    assert score_forms(ref, start + "| Local travel | 6.23 £ 12 | 6.13 £ 80 |").score < 1
+    assert score_forms(ref, start + "| Item | Tax | Cost |\n" + row).score < 1
+
+
+def test_sparse_lettered_column_cannot_borrow_the_first_amount_under_a_matching_heading() -> None:
+    ref = reference_from_rules([field("2a (c) Net income", "30")])
+    assert ref is not None
+    good = "| Type | (c) Net income |\n| 2a Retail sales | 30 |"
+    assert score_forms(ref, good).score == 1
+    assert score_forms(ref, good.replace("2a", "2b")).score < 1
+    assert score_forms(ref, good.replace("(c)", "(d)")).score < 1
+    assert score_forms(ref, good + "\n| 2a Wholesale | 40 |").score < 1

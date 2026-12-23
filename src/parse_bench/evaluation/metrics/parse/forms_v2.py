@@ -3290,6 +3290,8 @@ _MONEY_MARK = _rx(r"[.,]|[$€£¥]")  # a reference amount written with a separ
 def _value_frames(expected: str, keys: Sequence[str], got: str = "") -> list[list[str]]:
     """``keys`` without the printed frame around a value (``got``: the reading's text).
 
+    A complete leading Day Month Year or Month Day Year mask requires a date on both sides of the comparison.
+
     * A trailing date-format hint: a whole one after any value (``MM/DD/YYYY``, ``mmddyyyy``), a lone hint word or
       ``Month Day Year`` only when the rest reads as a date (``12 mm`` and ``Alice year`` keep every key).
     * For an amount or a date the reference writes as digits only: a printed cents box (``.00``, ``0 0``) the text
@@ -3335,6 +3337,8 @@ def _value_frames(expected: str, keys: Sequence[str], got: str = "") -> list[lis
     if not whole_hint and not _date_parts(hintless):
         hintless = list(keys)  # "Alice year", "12 mm": a word or a unit after a value that is no date: extra text
     frames = [unframe(list(keys))] if numeric else []
+    if dated and list(keys[:3]) in (["day", "month", "year"], ["month", "day", "year"]) and _date_parts(keys[3:]):
+        frames.append(list(keys[3:]))
     if hintless:
         frames += [hintless] + ([unframe(hintless)] if numeric else [])
     return [k for k in frames if k != list(keys)]
@@ -4884,16 +4888,64 @@ def _rating_marks(out: Out, rows: dict[str, list[int]], options: list[list[str]]
     }
 
 
+def _numbered_option_marks(out: Out, prompt: list[str], choices: dict[int, tuple[str, ...]]) -> dict[int, int]:
+    """Bind a complete numbered list by the captions between consecutive marks."""
+    by_label = {label: x for x, label in choices.items()}
+    if not all(by_label) or len(by_label) != len(choices):
+        return {}
+    matches = []
+    for ci, c in enumerate(out.cells):
+        pos = c.first + len(prompt)
+        if c.table >= 0 or pos > c.last + 1 or [t.key for t in out.toks[c.first : pos]] != prompt:
+            continue
+        if pos > c.last:
+            # A bare number is too weak to own choices on another line.
+            following = _next_cell(out, ci)
+            if len(prompt) == 1 or following < 0:
+                continue
+            c = out.cells[following]
+            pos = c.first
+        marks = [j for j in range(pos, c.last + 1) if out.toks[j].box]
+        if len(marks) != len(choices):
+            continue
+        # Both ends marked or neither end marked means direction is ambiguous.
+        leading = marks[0] == pos
+        if leading == (marks[-1] == c.last):
+            continue
+        bounds = [*marks, c.last + 1] if leading else [pos - 1, *marks]
+        found = {}
+        for j, mark in enumerate(marks):
+            label = tuple(t.key for t in out.toks[bounds[j] + 1 : bounds[j + 1]])
+            if label in by_label:
+                found[by_label[label]] = mark
+        if len(found) == len(choices):
+            matches.append(found)
+    return matches[0] if len(matches) == 1 else {}
+
+
 def _rule_box_marks(ref: Reference, out: Out) -> dict[int, int]:
     """Resolve rule-owned box tokens before the generic reading-order matcher can claim them."""
     if ref.source != "rules":
         return {}
     groups: dict[tuple[int, str], list[int]] = {}
+    numbered: dict[tuple[int, str], dict[int, tuple[str, ...]]] = {}
     for x, it in enumerate(ref.items):
-        if it.kind == "box" and it.ctx and not it.location:
+        if it.kind != "box" or it.location:
+            continue
+        if it.ctx:
             groups.setdefault((it.page, it.ctx), []).append(x)
+            continue
+        section, number, caption = _caption_identity(it.label)
+        if number and not section:
+            question, _, option = caption.rpartition(":")
+            prompt = (number + " " + question).strip()
+            numbered.setdefault((it.page, prompt), {})[x] = tuple(word_keys(option))
     scales: dict[tuple[int, tuple[str, ...]], dict[str, list[int]]] = {}
     proposals = []
+    for (_, prompt), choices in numbered.items():
+        # Flat rules repeat the shared number on each consecutive option.
+        if len(choices) >= 2 and max(choices) - min(choices) + 1 == len(choices):
+            proposals.append(_numbered_option_marks(out, word_keys(prompt), choices))
     for (page, prompt), xs in groups.items():
         if len(xs) < 3:
             continue
@@ -4920,17 +4972,124 @@ def _rule_box_marks(ref: Reference, out: Out) -> dict[int, int]:
     }
 
 
-def _rule_table_slots(ref: Reference, out: Out) -> tuple[dict[int, int], set[int]]:
+_DOTTED_BOX_ID = re.compile(r"\s*([0-9]{1,3}\.[0-9]{1,3})(?=\s|[$€£¥]|$)")
+
+
+def _merged_cell(out: Out, ci: int) -> bool:
+    c = out.cells[ci]
+    right = _grid_cell(out, c.table, c.row, c.col + 1)
+    below = _grid_cell(out, c.table, c.row + 1, c.col)
+    return (
+        c.rowspanned
+        or c.colspanned
+        or (right >= 0 and out.cells[right].colspanned)
+        or (below >= 0 and out.cells[below].rowspanned)
+    )
+
+
+def _numbered_grid_slot(it: Item, out: Out) -> tuple[int, int] | None:
+    """Unique cell and count of leading ID tokens for two sparse form layouts.
+
+    "2a (b) Gross amount" gives the row ID and lettered column heading.
+    "4.20 Parts — Cost" prints the dotted ID inside the answer cell.
+    Cell -1 denotes conflicting coordinates. None leaves other layouts alone.
+    """
+    lettered = None if it.ctx else re.fullmatch(r"([0-9]{1,3}[a-z]?)\s+\(([a-z])\)\s+(.+)", it.label, re.I)
+    path = f"{it.ctx} — {it.label}" if it.ctx else it.label
+    dotted = re.fullmatch(r"([0-9]{1,3}\.[0-9]{1,3})\s+(.+?) — (.+)", path)
+    if lettered:
+        row = [lettered[1].casefold()]
+        header = [lettered[2].casefold(), *word_keys(lettered[3])]
+    elif dotted:
+        row = word_keys(dotted[2])
+        header = word_keys(dotted[3])
+    else:
+        return None
+    if not row or not header:
+        return None
+
+    matches = []
+    conflict = False
+    for table, grid in enumerate(out.grids):
+        if not grid:
+            continue
+        headings = grid[0]
+        rows = grid[1:]
+        # A subtotal can split an amount table. Inherit the preceding header
+        # only across equal-width grids with printed IDs on both sides.
+        if dotted and table and len(headings) >= 3:
+            previous = out.grids[table - 1]
+            if (
+                len(previous) >= 2
+                and len(previous[0]) == len(previous[-1]) == len(headings)
+                and all(
+                    ci >= 0 and _DOTTED_BOX_ID.match(out.cells[ci].text)
+                    for line in (previous[-1], headings)
+                    for ci in line[1:]
+                )
+            ):
+                headings, rows = previous[0], grid
+        columns = []
+        wrong_letter = False
+        for col, ci in enumerate(headings):
+            if col == 0 or ci < 0:
+                continue
+            keys = _cell_keys(out, ci)
+            # Lettered headers can continue with printed instructions.
+            if (keys[: len(header)] if lettered else keys) == header:
+                columns.append(col)
+            elif lettered and keys and re.fullmatch("[a-z]", keys[0]) and keys[1 : len(header)] == header[1:]:
+                wrong_letter = True
+        if not columns and not wrong_letter:
+            continue
+        for cells in rows:
+            if len(cells) != len(headings) or cells[0] < 0:
+                continue
+            stub = _cell_keys(out, cells[0])
+            if lettered:
+                if (
+                    not stub
+                    or not re.fullmatch(r"[0-9]{1,3}[a-z]?", stub[0])
+                    or _DOTTED_BOX_ID.match(out.cells[cells[0]].text)
+                ):
+                    continue
+                if stub[:1] != row:
+                    conflict |= bool(columns)
+                    continue
+            elif stub != row:
+                continue
+            if len(columns) != 1:
+                conflict = True
+                continue
+            col = columns[0]
+            target = cells[col]
+            if target < 0 or _merged_cell(out, headings[col]) or _merged_cell(out, target):
+                continue
+            if dotted:
+                code = _DOTTED_BOX_ID.match(out.cells[target].text)
+                if not code:
+                    continue
+                if code[1] != dotted[1]:
+                    conflict = True
+                    continue
+            matches.append((target, 2 if dotted else 0))
+    if len(matches) == 1:
+        return matches[0]
+    return (-1, 0) if matches or conflict else None
+
+
+def _rule_table_slots(ref: Reference, out: Out) -> tuple[dict[int, int], set[int], dict[int, int]]:
     """Resolve explicit row/column rule paths without consulting expected values.
 
-    Require an exact column caption and a unique numbered row in the same grid.
-    Caption instructions may differ, but the printed row ID must agree. Ambiguous
-    candidates keep legacy matching; a conflicting row ID cannot borrow its values.
+    Return unique cells, conflicting row IDs and the number of printed ID tokens
+    for each recognized numbered coordinate. A coordinate missing from the
+    unique cells is unresolved and must not borrow a neighboring amount.
     """
     slots: dict[int, int] = {}
     conflicting: set[int] = set()
+    id_tokens: dict[int, int] = {}
     if ref.source != "rules":
-        return slots, conflicting
+        return slots, conflicting, id_tokens
     sections: dict[int, str] = {}
     for table, grid in enumerate(out.grids):
         first = min((ci for row in grid for ci in row if ci >= 0), default=-1)
@@ -4957,6 +5116,11 @@ def _rule_table_slots(ref: Reference, out: Out) -> tuple[dict[int, int], set[int
     for x, it in enumerate(ref.items):
         if it.kind not in ("text", "box") or it.table >= 0:
             continue
+        if out.grids and it.kind == "text" and not it.indexed_cell and not it.location:
+            numbered = _numbered_grid_slot(it, out)
+            if numbered is not None:
+                slots[x], id_tokens[x] = numbered
+                continue
         # A two-row form grid can print the ID and caption above its value.
         # The exact ID/caption pair owns that cell even in interleaved output;
         # duplicate grids remain ambiguous and expected answers are not used.
@@ -5133,7 +5297,7 @@ def _rule_table_slots(ref: Reference, out: Out) -> tuple[dict[int, int], set[int
         elif not candidates and wrong_id:
             conflicting.add(x)
     counts = Counter(slots.values())
-    return {x: c for x, c in slots.items() if counts[c] == 1}, conflicting
+    return {x: c for x, c in slots.items() if c >= 0 and counts[c] == 1}, conflicting, id_tokens
 
 
 def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mirrored in JavaScript
@@ -5278,7 +5442,8 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
                 ):
                     cell_text = out.cells[out.tcell[words[-1]]].text
                     gap = cell_text[out.toks[words[-2]].end : last.start]
-                    if gap and gap.isspace():
+                    bold_id = gap.endswith("**") and gap[:-2].isspace() and cell_text[last.end :].startswith("**")
+                    if gap.isspace() or bold_id:
                         variants.append((rd, keys[:-1], _span_text(out, words[:-1])))
             if keys and keys[0] in ids:
                 # the printed line number repeated before the value
@@ -5501,9 +5666,14 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
             if below in caps:
                 column_cells[caps[below]] = above
 
-    rule_slots, conflicting_rows = _rule_table_slots(ref, out)
+    rule_slots, conflicting_rows, id_tokens = _rule_table_slots(ref, out)
     column_cells.update(rule_slots)
     owned.update(rule_slots.values())
+    # A recognized but unresolved coordinate must not fall through to a
+    # caption-only match, which can read the first amount under that header.
+    for x in id_tokens.keys() - rule_slots.keys():
+        column_cells.pop(x, None)
+        occ[x] = None
     for x in conflicting_rows:
         column_cells.pop(x, None)
         occ[x] = None
@@ -5527,7 +5697,14 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
         elif x in column_cells:
             located.add(x)
             toks = _cell_tokens(out, column_cells[x])
-            readings = [Reading(toks, _span_text(out, toks))]
+            if id_tokens.get(x):
+                # Start a new numeric span after the printed ID so a spaced
+                # minus sign is unary, even without an intervening currency.
+                suffix = out.cells[column_cells[x]].text[out.toks[toks[id_tokens[x] - 1]].end :]
+                toks = toks[id_tokens[x] :]
+                readings = [Reading(toks, _strip(suffix))]
+            else:
+                readings = [Reading(toks, _span_text(out, toks))]
             # some outputs repeat the column caption in each cell (Premium: 100); a value may also start with it
             ck = word_keys(it.label)
             if [out.toks[t].key for t in toks[: len(ck)]] == ck:

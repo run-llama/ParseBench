@@ -6,6 +6,10 @@ All notable changes to `parse-bench` are recorded here. The format follows
 
 ## [Unreleased]
 
+### Scoring
+- Forms scores can change on saved predictions. Rescore each system with the same scorer and dataset revision. The weights and annotations are unchanged.
+- Forms now pairs numbered checkbox choices with leading or trailing marks, reads lettered table columns and dotted field IDs, and separates leading date masks and bold line numbers from answers.
+
 ## [2.3.0] - 2026-12-18
 
 ### Scoring
