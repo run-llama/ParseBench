@@ -821,6 +821,22 @@ def _rate_id_slots(ref: Reference, out: Out) -> dict[int, int]:
     return slots
 
 
+def _axis_span(out: Out, row: list[int], col: int) -> int:
+    """Width of a cell starting here, or zero for a vertical merge or continuation."""
+    cell = out.cells[row[col]]
+    if cell.colspanned or cell.rowspanned:
+        return 0
+    end = col + 1
+    while end < len(row) and out.cells[row[end]].colspanned:
+        end += 1
+    grid = out.grids[cell.table]
+    if cell.row + 1 < len(grid):
+        below = grid[cell.row + 1]
+        if any(ci >= 0 and out.cells[ci].rowspanned for ci in below[col:end]):
+            return 0
+    return end - col
+
+
 def _coded_axis_slots(ref: Reference, out: Out) -> dict[int, int]:
     """Match a unique printed row code and column title, allowing a category before the code."""
     slots: dict[int, int] = {}
@@ -882,12 +898,10 @@ def _coded_axis_slots(ref: Reference, out: Out) -> dict[int, int]:
                         continue
                 elif not any(keys[j : j + len(caption)] == caption for j in range(1, len(keys))):
                     continue
-                if (
-                    x in slots
-                    or len(row) != len(grid[0])
-                    or _merged_cell(out, row[col])
-                    or _merged_cell(out, grid[0][col])
-                ):
+                # A header and its answer can both span the same physical
+                # columns. Unequal spans leave the answer's owner ambiguous.
+                width = _axis_span(out, grid[0], col)
+                if x in slots or len(row) != len(grid[0]) or not width or _axis_span(out, row, col) != width:
                     slots[x] = -1
                 else:
                     slots[x] = row[col]

@@ -115,3 +115,23 @@ def test_wrong_digits_in_part_lines_are_still_charged() -> None:
     res = score_forms(ref, md)
     assert res.extras == 3  # the part lines stay extra fields
     assert any(lab == "Date of birth" for _, lab in _charged(res))
+
+
+def test_repeated_day_cannot_also_fill_an_incorrect_or_missing_month() -> None:
+    ref = _parts_ref("Date of visit", ("DD", "MM", "YYYY"), ("08", "08", "2017"))
+    prefix = "Name: Ana Lopez\nDate of visit: "
+    assert score_forms(ref, prefix + "DD 08 / MM 08 / YYYY 2017").score == 1
+    assert score_forms(ref, prefix + "08 DD / 08 MM / 2017 YYYY").score == 1
+    for date, part in (
+        ("DD 08 / MM 09 / YYYY 2017", "MM"),
+        ("DD 08 / MM / YYYY 2017", "MM"),
+        ("DD 08 / MM 08 / YYYY 2018", "YYYY"),
+    ):
+        assert {label for _, label in _charged(score_forms(ref, prefix + date))} == {part}
+
+
+def test_four_digit_year_before_its_label_is_not_owned_by_a_month() -> None:
+    ref = _parts_ref("Expiry", ("Month", "Year"), ("09", "2027"))
+    md = "Name: Ana Lopez\nExpiry Month 2027 Year"
+    assert {label for _, label in _charged(score_forms(ref, md))} == {"Month"}
+    assert "Year" in {label for _, label in _charged(score_forms(ref, md.replace("2027", "2026")))}

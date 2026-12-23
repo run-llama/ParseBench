@@ -3158,6 +3158,21 @@ def read_before(out: Out, occ: Occ, stop: list[bool], claimed: set[int]) -> list
                 if stop[t]:
                     break
                 run.insert(0, t)
+            # In "DD 08 MM 09 YYYY 2017", 08 belongs only to DD. Follow the
+            # unit/number pairs back to distinguish "08 DD 09 MM 2017 YYYY".
+            if (
+                len(run) == 1
+                and occ.start == occ.end
+                and out.toks[occ.start].key in DATE_UNITS
+                and _isdigits(out.toks[run[0]].key)
+            ):
+                prev = run[0] - 1
+                while prev >= c.first and stop[prev] and out.toks[prev].key in DATE_UNITS:
+                    if DATE_UNITS[out.toks[prev].key] != "y" and len(out.toks[prev + 1].key) > 2:
+                        break
+                    if prev == c.first or not _isdigits(out.toks[prev - 1].key):
+                        return []
+                    prev -= 2
             return [Reading(run[i:], _span_text(out, run[i:]), before=True) for i in range(len(run))]
         if any(stop[t] for t in toks):
             return []

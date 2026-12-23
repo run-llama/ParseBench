@@ -149,3 +149,20 @@ def test_numbered_header_missing_corner_cannot_shift_amount_to_next_owner() -> N
     assert score_forms(ref, md).score < 1
     fixed = md.replace("| Asset 1", "| | Asset 1").replace("176 | 267 |", "267 | 176 | |")
     assert score_forms(ref, fixed).score == 1
+
+
+def test_matching_column_spans_keep_blanks_separate_from_neighboring_amounts() -> None:
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": f"302 Portfolio — Asset {n}", "value_type": "text", "value": v}
+            for n, v in [(1, "176"), (2, None)]
+        ]
+    )
+    assert ref
+    md = (
+        '<table><tr><th></th><th colspan="2">Asset 1</th><th colspan="2">Asset 2</th></tr>'
+        '<tr><td>Expenses 302 Portfolio</td><td colspan="2">176</td><td colspan="2"></td></tr></table>'
+    )
+    assert score_forms(ref, md).score == 1
+    assert score_forms(ref, md.replace(">176<", "><").replace("></td></tr>", ">176</td></tr>")).score < 1
+    assert score_forms(ref, md.replace('<td colspan="2">176</td>', "<td>176</td><td>50</td>")).score < 1
