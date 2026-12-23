@@ -76,3 +76,27 @@ def test_explicit_blank_date_cannot_be_charged_as_an_omission() -> None:
     line = "Date: DD: [___] / MM: [___] / YYYY: [___]"
     assert score_forms(ref, line).score == 1
     assert score_forms(ref, line.replace("MM: [___]", "MM: 12")).score < 1
+
+
+def test_repeated_flat_date_captions_keep_their_own_mask_and_digits() -> None:
+    ref = Reference(
+        [
+            Item("text", owner + label, value=value)
+            for owner, day in [("", "04"), ("Agent — ", "05")]
+            for label, value in [
+                ("Date (month / day / year) — month", "03"),
+                ("Date — day", day),
+                ("Date — year", "2024"),
+            ]
+        ],
+        [],
+        "rules",
+    )
+    md = "Date (month / day / year) 03/04/2024\nAgent\nDate (month / day / year) 03/05/2024"
+    assert score_forms(ref, md).score == 1
+    for wrong in ("05/03/2024", "03/04/2024", "03/05", "03/05/2024 9"):
+        assert score_forms(ref, md.replace("03/05/2024", wrong)).score < 1
+    assert score_forms(ref, md.splitlines()[0]).score < 1
+    assert score_forms(ref, md.replace("Agent", "Other")).score < 1
+    changed = score_forms(ref, md.replace("03/05", "03/06"))
+    assert {e.item for e in changed.events if e.charged} == {4}

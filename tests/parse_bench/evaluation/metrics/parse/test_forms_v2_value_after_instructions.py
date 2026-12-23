@@ -72,3 +72,27 @@ def test_a_value_right_after_an_unspaced_label_colon_is_read():
     assert ("Start time", "08:30") not in _charged(
         _ref(("Start time", "08:30")), md.replace("Spouse amount", "Start time") + "Time:08:30\n"
     )
+
+
+def test_multiline_value_can_span_paragraphs_but_must_end_before_the_next_field() -> None:
+    address = ("Mailing address", "21 Pine Street\nBristol")
+    ref = _ref(address, ("Postal code", "BS1 2AB"))
+    template = "Mailing address\n\n{}\n\nPostal code: BS1 2AB"
+    assert _charged(ref, template.format("21 Pine Street\n\nBristol")) == []
+    for lines in (
+        "21 Pine Street\n\nBath",
+        "21 Pine Street\n\n[___] Bristol",
+        "21 Pine Street\n\nBristol [x]",
+        "Bristol\n\n21 Pine Street",
+        "21 Pine Street\n\n[___]\n\nBristol",
+        "21 Pine Street\n\nBristol\n\nBath",
+        "21 Pine Street\n\nBristol, Bath",
+        "21 Pine Street\n\n[ ]\n\nBristol",
+    ):
+        assert address in _charged(ref, template.format(lines)), lines
+
+
+def test_multiline_value_cannot_consume_the_next_caption() -> None:
+    organization = ("Employer", "Acorn Ltd\nOffice")
+    ref = _ref(organization, ("Office", None))
+    assert organization in _charged(ref, "Employer\n\nAcorn Ltd\n\nOffice")

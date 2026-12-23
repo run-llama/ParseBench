@@ -36,6 +36,57 @@ from .forms_v2 import (
 from .forms_v2_grids import _ordinal_table_readings
 
 
+def _alternative_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
+    """Bind 'Caption $ [___] or 15 %' to a checkbox heading with a printed abbreviation."""
+    fields: dict[tuple[str, tuple[str, ...]], dict[str, list[int]]] = {}
+    headings: dict[str, list[tuple[str, ...]]] = {}
+    for x, it in enumerate(ref.items):
+        if it.kind == "box" and (abbr := re.search(r"\(([A-Z]{2,})\)$", it.label)):
+            headings.setdefault(abbr[1], []).append(tuple(word_keys(it.label)))
+        if it.kind != "text" or it.table >= 0 or it.location or it.indexed_cell:
+            continue
+        if rule := re.fullmatch(r"([A-Z]{2,}) — ([^—]+) ([$£€%])", _rule_path(it)):
+            key = rule[1], tuple(word_keys(rule[2]))
+            fields.setdefault(key, {}).setdefault(rule[3], []).append(x)
+    if not fields or not headings:
+        return {}
+
+    headers = {labels[0]: code for code, labels in headings.items() if len(labels) == 1}
+    seen: Counter[str] = Counter()
+    owner = ""
+    amount = r"(\[_{2,}\]|[-+−]?\d+(?:[.,]\d+)*)"
+    line = re.compile(rf"\s*(.+?)\s+([$£€])\s*{amount}\s+or\s+{amount}\s*%\s*", re.I)
+    results: dict[int, Reading | None] = {}
+    for ci, cell in enumerate(out.cells):
+        if cell.table >= 0:
+            owner = ""
+            continue
+        if not cell.text.strip():
+            continue
+        if owner and (row := line.fullmatch(cell.text)):
+            units = fields.get((owner, tuple(word_keys(row[1]))), {})
+            if set(units) == {row[2], "%"} and all(len(xs) == 1 for xs in units.values()):
+                for unit, j in ((row[2], 3), ("%", 4)):
+                    [x] = units[unit]
+                    a, b = row.span(j)
+                    ts = [t for t in range(cell.first, cell.last + 1) if a <= out.toks[t].start < b]
+                    results[x] = None if x in results else Reading(ts, row[j])
+                continue
+        owner = headers.get(tuple(_cell_keys(out, ci)), "")
+        if owner:
+            seen[owner] += 1
+    # Once the paired structure is recognized, an absent section or
+    # repeated owner cannot borrow answers from another heading.
+    if results:
+        for (code, _), units in fields.items():
+            if code in headings and len(units) == 2 and "%" in units:
+                for xs in units.values():
+                    for x in xs:
+                        if seen[code] != 1 or x not in results:
+                            results[x] = None
+    return results
+
+
 def _lettered_rows(ref: Reference, out: Out) -> dict[int, Reading | None]:
     """Read '12 Expenses (a) 0 (b) 130' under '(a) Direct (b) Indirect'."""
     rows: dict[str, list[tuple[int, str, list[str], list[str]]]] = {}
@@ -358,6 +409,105 @@ def _caption_number_readings(ref: Reference, out: Out) -> dict[int, Reading | No
         if occurrences[key] != 1:
             results[x] = None
     return {x: rd if seen[x] == 1 else None for x, rd in results.items()}
+
+
+def _margin_row_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
+    """Resolve a margin number followed by a contiguous block of individually captioned lines."""
+    groups: dict[str, dict[int, str]] = {}
+    for x, it in enumerate(ref.items):
+        if it.kind != "text" or it.location or it.indexed_cell or it.table >= 0:
+            continue
+        if m := re.fullmatch(r"(\d{1,3}) ([^—]+)", it.label):
+            groups.setdefault(m[1], {})[x] = m[2]
+    groups = {k: g for k, g in groups.items() if len(set(g.values())) == len(g) >= 2}
+    hits: dict[int, Reading | None] = {}
+    if not groups:
+        return hits
+    seen: set[str] = set()
+    for i, c in enumerate(out.cells):
+        number = c.text.strip(" *")
+        if c.table >= 0 or number not in groups:
+            continue
+        group = groups[number]
+        if number in seen:
+            for x in group.keys() & hits.keys():
+                hits[x] = None
+            continue
+        seen.add(number)
+        block: dict[int, Reading | None] = {}
+        for line in out.cells[i + 1 :]:
+            if line.table >= 0 or not line.text.strip():
+                break
+            matches = [(x, title) for x, title in group.items() if line.text.startswith((title + " ", title + ":"))]
+            if len(matches) != 1:
+                break
+            x, title = matches[0]
+            cut = len(title)
+            # A parenthesized code legend can sit before the answer. Require
+            # every entry verbatim on the blank form before skipping it.
+            if legend := re.match(r" \((\d+ = [^(),]+(?:, \d+ = [^(),]+)+)\)", line.text[cut:]):
+                if all(re.search(rf"\b{re.escape(part)}\b", ref.page_text) for part in legend[1].split(", ")):
+                    cut += legend.end()
+            if not (sep := re.match(r"[: ]+(?=\S)", line.text[cut:])):
+                break
+            block[x] = _line_reading(out, line, cut + sep.end()) if x not in block else None
+        if block.keys() == group.keys():
+            hits.update(block)
+    return hits
+
+
+def _dotted_date_ranges(ref: Reference, out: Out) -> dict[int, Reading | None]:
+    """Read paired German from/to dates under a dotted question number."""
+    groups: dict[str, dict[int, str]] = {}
+    for x, it in enumerate(ref.items):
+        if it.kind != "text" or it.location or it.indexed_cell or it.table >= 0:
+            continue
+        if m := re.fullmatch(r"(\d+(?:\.\d+)+) (.+)", it.label):
+            groups.setdefault(m[1], {})[x] = m[2].removeprefix("ja, ")
+    if not any(name == "bis" or name.endswith(" bis") for g in groups.values() for name in g.values()):
+        return {}
+    cells = [c for c in out.cells if c.text.strip()]
+    slots: dict[str, dict[str, tuple[int, Reading | None]]] = {}
+    headings: Counter[str] = Counter()
+    section = ""
+    for i, c in enumerate(cells):
+        if c.table >= 0 or c.text.startswith("#"):
+            section = ""
+            continue
+        if head := re.match(r"\**(\d+(?:\.\d+)+)\**\s+\w", c.text):
+            section = head[1]
+            headings[section] += 1
+            continue
+        if section not in groups:
+            continue
+        line = re.fullmatch(r"((?:\w+ )?vom|bis) (?:\(Tag Monat Jahr\)|Tag Monat Jahr): (.+)", c.text)
+        if not line:
+            line = re.fullmatch(r"(\w+): (.+)", c.text)
+            if not line or line[1] in {"vom", "bis"}:
+                continue
+        block = slots.setdefault(section, {})
+        block[line[1]] = (i, _line_reading(out, c, line.start(2))) if line[1] not in block else (-1, None)
+
+    hits: dict[int, Reading | None] = {}
+    for key, labels in slots.items():
+        starts = [title for title in labels if title.split()[-1] == "vom"]
+        if len(starts) != 1 or "bis" not in labels or headings[key] != 1:
+            continue
+        start = starts[0]
+        first = labels[start][0]
+        if first < 0 or first + 1 != labels["bis"][0]:
+            continue
+        # The second line may omit a shared qualifier. An additional
+        # field must immediately follow the pair and carry its own caption.
+        captions = {
+            x: "bis" if title == start.removesuffix("vom") + "bis" else title for x, title in groups[key].items()
+        }
+        if len(set(captions.values())) != len(captions) or "bis" not in captions.values():
+            continue
+        for x, caption in captions.items():
+            if caption in labels and first <= labels[caption][0] <= first + 2:
+                hits[x] = labels[caption][1]
+    return hits
 
 
 def _numbered_section_lines(ref: Reference, out: Out) -> dict[int, Reading | None]:
@@ -3384,12 +3534,123 @@ def _numbered_details(ref: Reference, out: Out) -> dict[int, Reading | None]:
     return results
 
 
+def _numbered_row_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
+    """Resolve a row code and caption followed by a numbered amount with printed cents."""
+    fields: dict[tuple[str, ...], dict[str, list[int]]] = {}
+    for x, it in enumerate(ref.items):
+        if it.kind != "text" or it.table >= 0 or it.location or it.indexed_cell:
+            continue
+        if (pair := _ROW_COLUMN.fullmatch(_rule_path(it))) and pair[2]:
+            fields.setdefault((pair[1].casefold(), *word_keys(pair[3])), {}).setdefault(pair[2], []).append(x)
+    if not fields:
+        return {}
+    result: dict[int, Reading | None] = {}
+    counts = Counter(out.toks[c.first].key for c in out.cells if c.first <= c.last)
+    for i, c in enumerate(out.cells):
+        heading = tuple(_cell_keys(out, i))
+        if c.table >= 0 or heading not in fields or counts[heading[0]] != 1:
+            continue
+        # The column title may be a description supplied by the annotator.
+        # Require a printed column number and a distinct cents placeholder.
+        seen: set[str] = set()
+        for j in range(i + 1, len(out.cells)):
+            row = out.cells[j]
+            if row.table >= 0 or ":" not in row.text:
+                break
+            if row.first <= row.last and re.fullmatch(r"[a-z]+[0-9]+", out.toks[row.first].key):
+                break
+            key, _, answer = row.text.partition(":")
+            number = key.strip()
+            xs = fields[heading].get(number, [])
+            if len(xs) != 1:
+                continue
+            x = xs[0]
+            if number in seen:
+                result[x] = None
+                continue
+            seen.add(number)
+            if m := re.fullmatch(r"\s*(\[_{2,}\]|[-+−]?\d+(?:\.\d{3})*)\s+,00\s*", answer):
+                start = len(key) + 1 + m.start(1)
+                toks = [t for t in range(row.first, row.last + 1) if start <= out.toks[t].start < start + len(m[1])]
+                result[x] = Reading(toks, m[1])
+    return result
+
+
+def _owner_dates(ref: Reference, out: Out) -> dict[int, Reading | None]:
+    """Read complete labelled dates below a shared caption and day/month/year mask."""
+    groups: dict[tuple[str, ...], dict[tuple[str, ...], dict[str, list[int]]]] = {}
+    for x, it in enumerate(ref.items):
+        if it.kind != "text" or it.table >= 0 or it.location or it.indexed_cell:
+            continue
+        if m := re.fullmatch(r"([^—]+) — ([^—]+) \((DD|MM|YYYY)\)", _rule_path(it)):
+            group = groups.setdefault(tuple(word_keys(m[1])), {})
+            group.setdefault(tuple(word_keys(m[2])), {}).setdefault(m[3], []).append(x)
+    result: dict[int, Reading | None] = {}
+    for heading, owners in groups.items():
+        if not heading or len(owners) < 2:
+            continue
+        mask = (*heading, "dd", "mm", "yyyy")
+        for i, c in enumerate(out.cells):
+            if c.table >= 0 or tuple(_cell_keys(out, i)[-len(mask) :]) != mask:
+                continue
+            for j in range(i + 1, len(out.cells)):
+                row = out.cells[j]
+                if row.table >= 0 or not (m := re.fullmatch(r"([^:]+):\s*(\d{2})/(\d{2})/(\d{4})\s*", row.text)):
+                    break
+                parts = owners.get(tuple(word_keys(m[1])), {})
+                if parts.keys() != {"DD", "MM", "YYYY"} or any(len(xs) != 1 for xs in parts.values()):
+                    continue
+                for pos, unit in enumerate(("DD", "MM", "YYYY")):
+                    x = parts[unit][0]
+                    result[x] = Reading([row.last - 2 + pos], m[pos + 2]) if x not in result else None
+    return result
+
+
+def _continuation_blanks(ref: Reference, out: Out) -> dict[int, Reading | None]:
+    """A printed prompt can own consecutive answer lines labelled (line 2), (line 3), ..."""
+    groups: dict[str, list[tuple[int, int]]] = {}
+    for x, it in enumerate(ref.items):
+        if it.kind != "text" or it.table >= 0 or it.location or it.indexed_cell:
+            continue
+        if m := re.fullmatch(r"(?:\d+\. )?(.+) \(line (\d{1,2})\)", _rule_path(it)):
+            groups.setdefault(m[1], []).append((int(m[2]), x))
+    result: dict[int, Reading | None] = {}
+    for label, lines in groups.items():
+        first = lines[0][1] - 1
+        if first < 0 or ref.items[first].kind != "text" or lines != [(n + 2, first + n + 1) for n in range(len(lines))]:
+            continue
+        title = word_keys(_rule_path(ref.items[first]))
+        # The continuation labels often omit instructions inside the full prompt.
+        words = iter(title)
+        if len(words_to_match := word_keys(label)) < 3 or not all(word in words for word in words_to_match):
+            continue
+        starts = [i for i, c in enumerate(out.cells) if c.table < 0 and word_keys(c.text.partition(":")[0]) == title]
+        if len(starts) != 1:
+            continue
+        i = starts[0]
+        if not re.fullmatch(r"\s*\[_{2,}\]\s*", out.cells[i].text.partition(":")[2]):
+            continue
+        rows = out.cells[i + 1 : i + 1 + len(lines)]
+        if len(rows) != len(lines) or any(row.table >= 0 or not row.text.strip() or ":" in row.text for row in rows):
+            continue
+        stop = i + 1 + len(lines)
+        if stop < len(out.cells) and out.cells[stop].text.strip():
+            continue
+        if any(re.fullmatch(r"\s*\[_{2,}\]\s*", row.text) for row in rows):
+            for (_, x), row in zip(lines, rows, strict=True):
+                result[x] = _line_reading(out, row, 0)
+    return result
+
+
 def structured_readings(
     ref: Reference, out: Out, groups: dict[tuple[str, str, str], dict[str, list[int]]]
 ) -> dict[int, Reading | None]:
     """Collect independently located slots. Conflicting positions stay unresolved."""
     results: dict[int, Reading | None] = {}
     for proposal in (
+        _numbered_row_amounts(ref, out),
+        _owner_dates(ref, out),
+        _continuation_blanks(ref, out),
         _numbered_amount_readings(ref, out),
         _coded_grid_rows(ref, out),
         _coded_amount_lines(ref, out),
@@ -3413,6 +3674,8 @@ def structured_readings(
         _scoped_numbered_lines(ref, out),
         _section_code_readings(ref, out),
         _numbered_section_lines(ref, out),
+        _margin_row_readings(ref, out),
+        _dotted_date_ranges(ref, out),
         _line_code_readings(ref, out),
         _period_readings(ref, out),
         _echoed_caption_readings(ref, out),
@@ -3430,6 +3693,7 @@ def structured_readings(
         _dated_signatures(ref, out),
         _numbered_details(ref, out),
         _unit_date_readings(ref, out),
+        _alternative_amounts(ref, out),
         _lettered_rows(ref, out),
         _numbered_date_readings(ref, out),
         _ordinal_table_readings(ref, out),

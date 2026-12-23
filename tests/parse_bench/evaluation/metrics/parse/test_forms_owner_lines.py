@@ -30,3 +30,12 @@ def test_reordered_options_stay_with_their_owner_and_date_parts() -> None:
     assert score_forms(ref, md.replace("2<sup>ème", "1<sup>er")).score < 1
     assert score_forms(ref, md + "\nDate de début : 08/03/2014").score < 1
     assert score_forms(ref, md + "\nStatut : [ ] Autre situation [x] Étudiant").score < 1
+
+
+def test_superscript_ordinal_attaches_to_number_without_changing_the_caption() -> None:
+    ref = reference_from_rules([{"type": "form_field", "label": "Date de 1re inscription", "value": "27/02/2015"}])
+    assert ref
+    line = "Date de 1<sup>re</sup> inscription: 27/02/2015"
+    assert score_forms(ref, line).score == 1
+    assert score_forms(ref, line.replace("1<", "2<")).score < 1
+    assert score_forms(ref, line.replace("2015", "2016")).score < 1

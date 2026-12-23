@@ -74,3 +74,31 @@ def test_next_record_caption_bounds_a_digit_box_prefix_on_a_sparse_row() -> None
         row = f"Parcel prefix: {digits} Section: L J\nParcel prefix: [___] Section: [___]"
         assert (score_forms(ref, row).score == 1) == valid
     assert score_forms(ref, "Parcel prefix: 000 Other: 34\nParcel prefix: [___] Section: [___]").score < 1
+
+
+@pytest.mark.parametrize(
+    "cells",
+    [
+        '<td colspan="2">Tax due</td><td>12345</td><td>=</td><td>312.40</td>',
+        "<td>Tax due</td><td></td><td>12345 = 312.40</td>",
+        "<td>Tax due 12345 = 312.40</td>",
+    ],
+)
+def test_split_amount_row_requires_its_own_code_line_and_single_value(cells: str) -> None:
+    label = "12345 (6) Add lines 3 to 5. Tax due"
+    ref = reference_from_rules([{"type": "form_field", "label": label, "value_type": "text", "value": "312.40"}])
+    assert ref
+    row = f"<tr><td>Add lines 3 to 5.</td>{cells}<td>• 6</td></tr>"
+    grid = f"<table>{row}</table>"
+    assert score_forms(ref, grid).score == 1
+    for wrong in (
+        grid.replace("312.40", "-312.40"),
+        grid.replace("312.40", "312.40 1.00"),
+        grid.replace("312.40", ""),
+        grid.replace("12345", "12346"),
+        grid.replace("• 6", "• 7"),
+        grid.replace("Tax due", "Tax paid"),
+        grid.replace("</table>", row.replace("312.40", "58.50") + "</table>"),
+        grid + "\nAdd lines 3 to 5. Tax due 12345 = 58.50 6",
+    ):
+        assert score_forms(ref, wrong).score < 1, wrong

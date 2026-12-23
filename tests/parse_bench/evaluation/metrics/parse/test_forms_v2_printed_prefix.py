@@ -48,3 +48,25 @@ def test_prefix_continuation_stops_at_another_fields_caption() -> None:
     )
     assert ref is not None
     assert score_forms(ref, "30 IBAN: DE\n31 Amount: 123").score == 1
+
+
+def test_printed_instruction_before_address_cannot_hide_extra_or_missing_text() -> None:
+    hint = "Use the street address only."
+    rule = {"type": "form_field", "label": "Address", "value": "3 Pine Lane", "printed_value_prefix": hint}
+    ref = reference_from_rules([rule])
+    assert ref is not None
+    line = f"Address **{hint}** "
+    assert score_forms(ref, line + "3 Pine Lane").score == 1
+    assert score_forms(ref, "Address 3 Pine Lane").score == 1
+    for bad in ("", "4 Pine Lane", "3 Pine Lane Apt 8", "Incorrect 3 Pine Lane"):
+        assert score_forms(ref, line + bad).score < 1
+
+
+def test_colspan_padding_cannot_hide_a_value_after_a_printed_example() -> None:
+    hint = "For example: house number, street, city, region, postal code and country"
+    ref = reference_from_rules([{"type": "form_field", "label": "Address", "value": "", "printed_value_prefix": hint}])
+    assert ref is not None
+    row = f'<table><tr><td colspan="3">Address: {hint}{{}}</td></tr></table>'
+    assert score_forms(ref, row.format("")).score == 1
+    assert score_forms(ref, row.format(" Marina")).score < 1
+    assert score_forms(ref, row.format(" 23")).score < 1

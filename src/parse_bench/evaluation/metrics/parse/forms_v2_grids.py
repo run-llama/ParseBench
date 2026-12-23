@@ -155,6 +155,42 @@ def _positioned_cell(out: Out, loc: FieldLocation) -> int | None:
     return grid[loc.body_row][col]
 
 
+def _suffix_row_slots(ref: Reference, out: Out) -> dict[int, int]:
+    """Match 'Caption — row N' when all named columns cover the same complete body."""
+    columns: dict[tuple[str, ...], dict[int, int]] = {}
+    for x, it in enumerate(ref.items):
+        if it.kind not in ("text", "box") or it.ctx or it.location or it.indexed_cell:
+            continue
+        if m := re.fullmatch(r"(.+) — row ([1-9]\d?)", it.label):
+            rows = columns.setdefault(tuple(word_keys(m[1])), {})
+            if int(m[2]) in rows:
+                return {}
+            rows[int(m[2])] = x
+    if len(columns) < 2:
+        return {}
+    n = len(next(iter(columns.values())))
+    if n < 2 or any(rows.keys() != set(range(1, n + 1)) for rows in columns.values()):
+        return {}
+    matches = []
+    for grid in out.grids:
+        if len(grid) != n + 1 or any(len(row) != len(grid[0]) or -1 in row for row in grid):
+            continue
+        if any(_merged_cell(out, ci) for row in grid for ci in row):
+            continue
+        # A printed separator such as "or" may have an empty header.
+        heads = [tuple(_cell_keys(out, ci)) for ci in grid[0]]
+        if Counter(h for h in heads if h) != Counter(columns.keys()):
+            continue
+        if any(not h and _cell_keys(out, ci) != ["or"] for row in grid[1:] for h, ci in zip(heads, row, strict=True)):
+            continue
+        cells = {x: grid[row][heads.index(h)] for h, rows in columns.items() for row, x in rows.items()}
+        # A separator folded into an answer cell makes its extent ambiguous.
+        if any(_cell_keys(out, ci)[:1] == ["or"] for ci in cells.values()):
+            continue
+        matches.append(cells)
+    return matches[0] if len(matches) == 1 else {}
+
+
 def _ordinal_row_slots(ref: Reference, out: Out) -> dict[int, int]:
     """Resolve paths like '3. Dependent 2 — Birth year' when the grid omits row labels."""
     groups: dict[tuple[str, str], dict[str, dict[int, int]]] = {}
@@ -168,7 +204,7 @@ def _ordinal_row_slots(ref: Reference, out: Out) -> dict[int, int]:
             row = int(m[3])
             rows[row] = -1 if row in rows else x
 
-    slots: dict[int, int] = {}
+    slots = _suffix_row_slots(ref, out)
     for (number, _), columns in groups.items():
         n = len(next(iter(columns.values())))
         if (
