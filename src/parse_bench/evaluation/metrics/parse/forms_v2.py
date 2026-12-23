@@ -2364,6 +2364,7 @@ class Reading:
     lines: int = 0  # a paragraph reading past the next line / two continuation lines: the lines it spans
     after_blank: bool = False  # follows a blank marker ([___]) in its cell, no digit outside a (hint)
     exact: bool = False  # past printed instructions: taken only when it reads the value exactly (ok)
+    date_order: str = ""  # explicit unit labels interleaved with a whole date
 
 
 def _signed_span(text: str, start: int, end: int, *, markdown_line: bool = False) -> str:
@@ -5105,6 +5106,8 @@ def _column_option_marks(ref: Reference, out: Out) -> dict[int, int]:
     if not out.grids:
         return {}
     rules: dict[tuple[str, ...], list[tuple[int, str, list[str]]]] = {}
+    options: dict[int, str] = {}
+    headings = {tuple(_cell_keys(out, ci)) for grid in out.grids if grid for ci in grid[0] if ci >= 0}
     for x, it in enumerate(ref.items):
         if it.kind != "box" or it.location or it.indexed_cell or it.group >= 0:
             continue
@@ -5115,8 +5118,15 @@ def _column_option_marks(ref: Reference, out: Out) -> dict[int, int]:
         if number:
             if sep:
                 owner, caption = caption, owner
+                if choice := re.fullmatch(r"([^:]+): (\w+)", owner):
+                    owner = choice[1]
+                    options[x] = choice[2].casefold()
             else:
                 owner, sep, caption = label.partition(":")
+        elif sep and it.ctx and tuple(word_keys(caption)) in headings:
+            # A nested rule can name the row in its context and the owner
+            # in its label. Require the exact row after the printed number.
+            rules.setdefault(tuple(word_keys(caption)), []).append((x, "", word_keys(owner)))
         if sep and (header := tuple(word_keys(owner))) and (keys := word_keys(caption)):
             rules.setdefault(header, []).append((x, number, keys))
     if len(rules) < 2:
@@ -5174,6 +5184,20 @@ def _column_option_marks(ref: Reference, out: Out) -> dict[int, int]:
                     continue
                 for x, number, expected in rules[owners[i]]:
                     pos = cell.first
+                    if x in options:
+                        # Two named marks in one owner cell, for example Yes [ ] No [x].
+                        if (
+                            not words
+                            or words[0] != number
+                            or not any(words[j : j + len(expected)] == expected for j in range(1, len(words)))
+                        ):
+                            continue
+                        ts = out.toks[cell.first : cell.last + 1]
+                        if len(ts) == 4 and ts[1].box and ts[3].box and ts[0].key != ts[2].key:
+                            for offset in (0, 2):
+                                if ts[offset].key == options[x]:
+                                    grid_hits.append((x, pos + offset + 1))
+                        continue
                     if number:
                         # Legal captions can be condensed. Require the exact printed
                         # number, all cited numbers and substantial caption agreement.
@@ -5184,7 +5208,8 @@ def _column_option_marks(ref: Reference, out: Out) -> dict[int, int]:
                             continue
                         pos += 1
                     elif expected != words and expected != shortened:
-                        continue
+                        if not ref.items[x].ctx or not words or not words[0].isdigit() or expected != words[1:]:
+                            continue
                     marks = [t for t in range(cell.first, cell.last + 1) if out.toks[t].box]
                     grid_hits.append((x, pos if marks == [pos] else -1))
         else:
@@ -5212,9 +5237,14 @@ def _rule_box_marks(ref: Reference, out: Out) -> dict[int, int]:
             prompt = (number + " " + question).strip()
             numbered.setdefault((it.page, prompt), {})[x] = tuple(word_keys(option))
     scales: dict[tuple[int, tuple[str, ...]], dict[str, list[int]]] = {}
-    from .forms_v2_slots import section_option_marks, section_pair_marks
+    from .forms_v2_slots import printed_option_marks, section_option_marks, section_pair_marks
 
-    proposals = [_column_option_marks(ref, out), section_option_marks(ref, out), section_pair_marks(ref, out)]
+    proposals = [
+        printed_option_marks(ref, out),
+        _column_option_marks(ref, out),
+        section_option_marks(ref, out),
+        section_pair_marks(ref, out),
+    ]
     for (_, prompt), choices in numbered.items():
         # Flat rules repeat the shared number on each consecutive option.
         if len(choices) >= 2 and max(choices) - min(choices) + 1 == len(choices):
@@ -5302,6 +5332,21 @@ def _question_column(out: Out, grid: list[list[int]], col: int, header: list[str
     return all(key in words for key in prefix)
 
 
+def _question_grid_id(out: Out, first: int) -> str:
+    # One instruction can intervene. A different question, heading
+    # or preceding table terminates the search for the printed number.
+    preceding = [c for c in out.cells[:first] if c.last >= c.first][-2:]
+    for c in reversed(preceding):
+        if c.table >= 0:
+            break
+        number = re.match(r"^(?:#{1,6}\s+)?(?:\*\*)?([0-9]{1,3})[.)]?(?:\*\*)?\s+", c.text)
+        if number:
+            return number[1]
+        if c.text.startswith("#"):
+            break
+    return ""
+
+
 def _numbered_grid_slot(it: Item, out: Out) -> tuple[int, int] | None:
     """Unique cell and count of leading ID tokens for sparse form layouts.
 
@@ -5337,18 +5382,7 @@ def _numbered_grid_slot(it: Item, out: Out) -> tuple[int, int] | None:
         if question:
             if not grid[0] or grid[0][0] < 0:
                 continue
-            # One instruction can intervene. A different question, heading
-            # or preceding table terminates the search for the printed number.
-            preceding = [c for c in out.cells[: grid[0][0]] if c.last >= c.first][-2:]
-            for c in reversed(preceding):
-                if c.table >= 0:
-                    break
-                number = re.match(r"^(?:#{1,6}\s+)?(?:\*\*)?([0-9]{1,3})[.)]?(?:\*\*)?\s+", c.text)
-                if number:
-                    prompt_id = number[1]
-                    break
-                if c.text.startswith("#"):
-                    break
+            prompt_id = _question_grid_id(out, grid[0][0])
             if not prompt_id:
                 continue
             grid = _dedupe_question_grid(out, grid)
@@ -6136,6 +6170,14 @@ def _rule_table_slots(ref: Reference, out: Out) -> tuple[dict[int, int], set[int
     id_tokens: dict[int, int] = {}
     if ref.source != "rules":
         return slots, conflicting, id_tokens
+    from .forms_v2_grids import _ordinal_row_slots, _paired_id_slot, _section_row_slots, legend_slots
+
+    if out.grids:
+        slots.update(_section_row_slots(ref, out))
+        slots.update(_ordinal_row_slots(ref, out))
+        id_tokens.update(dict.fromkeys(slots, 0))
+        for x, (ci, skip) in legend_slots(ref, out).items():
+            slots[x], id_tokens[x] = ci, skip
     sections: dict[int, str] = {}
     for table, grid in enumerate(out.grids):
         first = min((ci for row in grid for ci in row if ci >= 0), default=-1)
@@ -6160,8 +6202,13 @@ def _rule_table_slots(ref: Reference, out: Out) -> tuple[dict[int, int], set[int
             peer_section, peer_id, peer_caption = _caption_identity(peer.label)
             caption_scopes.setdefault(tuple(word_keys(peer_caption)), []).append((peer_id, peer.ctx or peer_section))
     for x, it in enumerate(ref.items):
+        if x in slots:
+            continue
         if out.grids and not it.location and not it.indexed_cell:
             path = _rule_path(it)
+            if it.kind == "text" and (paired := _paired_id_slot(out, path)) is not None:
+                slots[x], id_tokens[x] = paired, 0
+                continue
             if it.kind == "text" and (pair := _ROW_COLUMN.fullmatch(path)):
                 slot = _captioned_row_slot(out, pair[1].casefold(), pair[2] or "", pair[3], pair[4])
                 if slot is not None:
@@ -6169,8 +6216,14 @@ def _rule_table_slots(ref: Reference, out: Out) -> tuple[dict[int, int], set[int
                     continue
 
             target = None
-            if it.kind == "text" and (numbered_col := re.fullmatch(r"([A-Za-z]+[0-9]+) col\. ([0-9]+) — (.+)", path)):
+            if it.kind in ("text", "box") and (
+                numbered_col := re.fullmatch(r"([A-Za-z]+[0-9]+) col\. ([0-9]+) — (.+)", path)
+            ):
                 target = _stacked_column(out, numbered_col[1].casefold(), numbered_col[2], numbered_col[3])
+                if it.kind == "box" and target is not None and target >= 0:
+                    cell = out.cells[target]
+                    if cell.first != cell.last or not out.toks[cell.first].box:
+                        target = None
             elif it.kind in ("text", "box") and (grouped := re.fullmatch(r"([0-9]+) — ([^—]+ [0-9]+) — (.+)", path)):
                 target = _banded_slot(out, grouped[1], grouped[2], grouped[3].split(" — "), it.kind == "box")
             elif it.kind == "sig" and (sign := re.fullmatch(r"(.+?\([0-9]+\)) (.+) \(([0-9]+)\)", path)):
@@ -6555,7 +6608,14 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
                 else:
                     v = Verdict("critical", "signature invented") if has else Verdict("ok", "")
             else:
-                v = compare_value(it.value, keys, others, got_text if keys else "", orders[x], it.printed_value_prefix)
+                v = compare_value(
+                    it.value,
+                    keys,
+                    others,
+                    got_text if keys else "",
+                    rd.date_order or orders[x],
+                    it.printed_value_prefix,
+                )
                 # past a blank marker ([___] SQ FT), up to 3 words of printed form text: each printed on the form,
                 # a unit or format hint, a _FORM_TEXT_WORDS word or a 1-2 letter code (CT, OR), not all numbers
                 # (after_blank admits digits only inside a worded hint), no email or web address. A name, a
@@ -6755,7 +6815,11 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
         occ[x] = None
         ev(x, "field row id mismatch", "major", "conflicting printed row identifier")
 
+    from .forms_v2_grids import owner_grid_answers
+
+    grid_answers, grid_marks = owner_grid_answers(ref, out)
     scoped_readings = _scoped_line_readings(ref, out)
+    scoped_readings.update(grid_answers)
     line_ids = Counter(it.label.split(" ", 1)[0] for it in items if it.kind == "text")
     scoped_readings.update(_inline_numbered_amounts(ref, out, line_ids))
 
@@ -7009,6 +7073,7 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
     el = _box_elements(out, occ, ref)
     claimed = [False] * len(out.toks)
     bound_marks = _rule_box_marks(ref, out)
+    bound_marks.update(grid_marks)
     for mark in bound_marks.values():
         if mark >= 0:
             claimed[mark] = True
