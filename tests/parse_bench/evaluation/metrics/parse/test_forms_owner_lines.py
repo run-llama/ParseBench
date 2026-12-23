@@ -39,3 +39,18 @@ def test_superscript_ordinal_attaches_to_number_without_changing_the_caption() -
     assert score_forms(ref, line).score == 1
     assert score_forms(ref, line.replace("1<", "2<")).score < 1
     assert score_forms(ref, line.replace("2015", "2016")).score < 1
+
+
+def test_superscript_applicant_captions_after_signatures_do_not_become_signatures() -> None:
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": label + " Applicant", "value_type": "signature", "value": idx == 0}
+            for idx, label in enumerate(["1st", "2nd"])
+        ]
+    )
+    assert ref
+    line = (
+        "Signature: [signature: Alex] 1<sup>st</sup> Applicant "
+        "2<sup>nd</sup> Applicant [___] 3<sup>rd</sup> Applicant [___]"
+    )
+    assert not any(e.kind == "signature invented" for e in score_forms(ref, line).events)

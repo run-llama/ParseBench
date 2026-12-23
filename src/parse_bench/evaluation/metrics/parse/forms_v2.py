@@ -1544,14 +1544,21 @@ def locate(ref: Reference, out: Out) -> tuple[list[Occ | None], list[bool]]:
         at_start = it.role == "rowhead" or (it.kind == "anchor" and all(_isdigits(k) for k in full))
         cands = found(x, full, at_start)
         # HTML cleanup separates superscript ordinal suffixes. Match
-        # only a complete caption with both parts in the same cell.
+        # a whole caption at the start of its own line. A signature
+        # can precede its ordinal, and grid headings can span records.
         if it.kind in ("text", "sig"):
             for i, key in enumerate(full):
                 if not (ordinal := re.fullmatch(r"([0-9]+)(er|re|eme|e|st|nd|rd|th)", key)):
                     continue
                 split = [*full[:i], ordinal[1], ordinal[2], *full[i + 1 :]]
                 for hit in found(x, split, at_start):
-                    if out.tcell[hit.start] == out.tcell[hit.end] and _span_keys(out, hit) == split:
+                    line = out.cells[out.tcell[hit.start]]
+                    if (
+                        line.table < 0
+                        and hit.start == line.first
+                        and hit.end <= line.last
+                        and _span_keys(out, hit) == split
+                    ):
                         cands.append(hit)
                 cands.sort(key=lambda hit: hit.start)
         for alt in alts:
@@ -2382,6 +2389,7 @@ class Reading:
     after_blank: bool = False  # follows a blank marker ([___]) in its cell, no digit outside a (hint)
     exact: bool = False  # past printed instructions: taken only when it reads the value exactly (ok)
     date_order: str = ""  # explicit unit labels interleaved with a whole date
+    padding_only: bool = False  # prose fills a merged cell with no separate answer cell
 
 
 def _signed_span(text: str, start: int, end: int, *, markdown_line: bool = False) -> str:
@@ -2633,15 +2641,15 @@ def _right_of_prose(
     # empty slots right of the caption cell may be its colspan: the value is the next cell with words
     col = c.col + 1
     right = _grid_cell(out, c.table, c.row, col)
-    # Colspan padding extends the caption itself. Only a separate
-    # physical cell can provide an alternative empty answer.
+    # Unannotated prose can fill a whole merged cell. Distinguish
+    # that fallback from a separate empty cell after the instruction.
     empty = False
     while right >= 0 and out.cells[right].last < out.cells[right].first and right not in owned:
         empty |= not out.cells[right].colspanned
         col += 1
         nxt = _grid_cell(out, c.table, c.row, col)
         if nxt < 0:
-            return [Reading([], "")] if empty else []
+            return [Reading([], "", padding_only=not empty)]
         right = nxt
     if right < 0 or right in owned:
         return []
@@ -7066,6 +7074,10 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
         variants: list[tuple[Reading, list[str], str]] = []
         ids = _printed_ids(it, out, o)
         for rd in readings:
+            # When the printed text is known, compare the actual cell
+            # with that literal so trailing answers remain visible.
+            if rd.padding_only and it.printed_value_prefix:
+                continue
             words = [t for t in rd.toks if not out.toks[t].box]
             keys = [out.toks[t].key for t in words]
             variants.append((rd, keys, rd.text))

@@ -70,3 +70,13 @@ def test_colspan_padding_cannot_hide_a_value_after_a_printed_example() -> None:
     assert score_forms(ref, row.format("")).score == 1
     assert score_forms(ref, row.format(" Marina")).score < 1
     assert score_forms(ref, row.format(" 23")).score < 1
+
+
+def test_merged_caption_can_contain_an_unentered_instruction() -> None:
+    ref = reference_from_rules([{"type": "form_field", "label": "Former address", "value": ""}])
+    assert ref
+    instructions = (
+        "If you lived outside the country, please read the attached instructions before completing this section."
+    )
+    html = f'<table><tr><td colspan="3">Former address: {instructions}</td></tr></table>'
+    assert score_forms(ref, html).score == 1
