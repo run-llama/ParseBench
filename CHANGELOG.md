@@ -8,7 +8,8 @@ All notable changes to `parse-bench` are recorded here. The format follows
 
 ### Scoring
 - Forms scores can change on saved predictions. Rescore each system with the same scorer and dataset revision. The weights and annotations are unchanged.
-- Forms now pairs numbered checkbox choices with leading or trailing marks, reads lettered table columns and dotted field IDs, and separates leading date masks and bold line numbers from answers.
+- Forms now pairs numbered checkbox choices with leading or trailing marks, reads lettered table columns and dotted field IDs, and separates bold line numbers from amounts. A printed day/month mask now distinguishes otherwise ambiguous dates.
+- A single annotated Yes or No can use both printed options to locate its mark. Numbered questions above a grid can identify repeated rows, and inline totals can follow a printed range of box numbers.
 
 ## [2.3.0] - 2026-12-18
 

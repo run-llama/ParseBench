@@ -960,3 +960,81 @@ def test_sparse_lettered_column_cannot_borrow_the_first_amount_under_a_matching_
     assert score_forms(ref, good.replace("2a", "2b")).score < 1
     assert score_forms(ref, good.replace("(c)", "(d)")).score < 1
     assert score_forms(ref, good + "\n| 2a Wholesale | 40 |").score < 1
+
+
+@pytest.mark.parametrize("mask", ["DAY MONTH YEAR", "Month Day Year"])
+def test_leading_date_mask_does_not_make_swapped_day_and_month_equivalent(mask: str) -> None:
+    ref = reference_from_rules([field("Visit date", "07/08/2026")])
+    assert ref is not None
+    assert score_forms(ref, f"Visit date {mask} 07/08/2026").score == 1
+    assert any(e.kind == "wrong value" for e in score_forms(ref, f"Visit date {mask} 08/07/2026").events)
+    assert score_forms(ref, "Visit date 08/07/2026").score == 1
+
+
+@pytest.mark.parametrize(("line", "option"), [("Yes [ ] No [x]", "No"), ("No [ ] Yes [x]", "Yes")])
+def test_single_annotated_option_does_not_read_its_neighbors_trailing_mark(line: str, option: str) -> None:
+    question = "Are you registered?"
+    ref = reference_from_rules([field([question, option], True, "checkbox")])
+    assert ref is not None
+    assert score_forms(ref, question + "\n" + line).score == 1
+    flipped = line.replace("[x]", "___").replace("[ ]", "[x]").replace("___", "[ ]")
+    assert [e.kind for e in score_forms(ref, question + "\n" + flipped).events] == ["box state flipped"]
+    assert score_forms(ref, question + "\n" + line[:-3]).score < 1
+
+
+def test_numbered_question_above_grid_keeps_dates_and_split_headers_with_their_rows() -> None:
+    ref = reference_from_rules(
+        [
+            field("8. Plan 1 — Start at age (18 to 60)", "40"),
+            field("8. Plan 1 — In (year month)", "2032-03"),
+            field(["8. Plan 2", "In (year month)"], "2035-09"),
+            field("8. Plan 3 — In (year month)", ""),
+        ]
+    )
+    assert ref is not None
+    md = (
+        "**8.** Choose a plan\nList the three plans below.\n"
+        "| Start | At age (18 to 60) | In (year month) |\n"
+        "| Plan 2 | 43 | 2035-09 |\n| Plan 1 | 40 | 2032-03 |\n| Plan 3 | | |"
+    )
+    assert score_forms(ref, md).score == 1
+    swapped = md.replace("2035-09", "@").replace("2032-03", "2035-09").replace("@", "2032-03")
+    assert len([e for e in score_forms(ref, swapped).events if e.cls == "critical"]) == 2
+    assert score_forms(ref, md.replace("Plan 3 | | |", "Plan 3 | | 2032-03 |")).score < 1
+    assert score_forms(ref, md.replace("**8.**", "**9.**")).score < 1
+    assert score_forms(ref, md.replace("Plan 2", "Plan 1")).score < 1
+
+
+def test_dotted_total_excludes_printed_box_range_without_dropping_sign_or_digits() -> None:
+    ref = reference_from_rules([field("7.10 Supply expenses", "1,240")])
+    assert ref is not None
+    line = "Supply expenses 7.10 £ boxes 7.02 to 7.09 "
+    assert score_forms(ref, line + "1,240").score == 1
+    for wrong in ("1,241", "-1,240", "[___]", "1,240 500", ""):
+        assert score_forms(ref, line + wrong).score < 1
+    assert score_forms(ref, line.replace("7.10", "7.11") + "1,240").score < 1
+    assert score_forms(ref, line + "1,240\n" + line + "999").score < 1
+
+
+def test_single_date_must_match_both_question_and_row_even_in_a_repeated_grid() -> None:
+    ref = reference_from_rules([field("8. Plan 1 — In (year month)", "2032-03")])
+    assert ref is not None
+    heading = "**8.** Terms\n"
+    grid = "| Type | In (year month) |\n| Plan 1 | 2032-03 |\n| Plan 2 | 2034-01 |\n"
+    assert score_forms(ref, heading + grid + grid).score == 1
+    assert score_forms(ref, heading + grid + grid.replace("2032-03", "2032-04")).score < 1
+    assert score_forms(ref, heading.replace("8", "9") + grid).score < 1
+    assert score_forms(ref, heading + grid.replace("Plan 1", "Plan 3")).score < 1
+
+
+def test_rowspanning_instruction_does_not_move_age_to_an_adjacent_column() -> None:
+    ref = reference_from_rules([field("6. Option 2 — Expected benefit at age (55 to 70)", "62")])
+    assert ref is not None
+    md = (
+        "### 6 Forecast\n<table><tr><th>Plan</th><th>Age</th>"
+        "<th>What is my expected monthly benefit</th><th>at age (55 to 70)?</th></tr>"
+        '<tr><td>Option 1</td><td>45</td><td rowspan="2"></td><td>61</td></tr>'
+        "<tr><td>Option 2</td><td>62</td><td>62</td></tr></table>"
+    )
+    assert score_forms(ref, md).score == 1
+    assert score_forms(ref, md.replace("62</td></tr>", "63</td></tr>")).score < 1

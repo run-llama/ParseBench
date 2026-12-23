@@ -3290,8 +3290,6 @@ _MONEY_MARK = _rx(r"[.,]|[$€£¥]")  # a reference amount written with a separ
 def _value_frames(expected: str, keys: Sequence[str], got: str = "") -> list[list[str]]:
     """``keys`` without the printed frame around a value (``got``: the reading's text).
 
-    A complete leading Day Month Year or Month Day Year mask requires a date on both sides of the comparison.
-
     * A trailing date-format hint: a whole one after any value (``MM/DD/YYYY``, ``mmddyyyy``), a lone hint word or
       ``Month Day Year`` only when the rest reads as a date (``12 mm`` and ``Alice year`` keep every key).
     * For an amount or a date the reference writes as digits only: a printed cents box (``.00``, ``0 0``) the text
@@ -3337,8 +3335,6 @@ def _value_frames(expected: str, keys: Sequence[str], got: str = "") -> list[lis
     if not whole_hint and not _date_parts(hintless):
         hintless = list(keys)  # "Alice year", "12 mm": a word or a unit after a value that is no date: extra text
     frames = [unframe(list(keys))] if numeric else []
-    if dated and list(keys[:3]) in (["day", "month", "year"], ["month", "day", "year"]) and _date_parts(keys[3:]):
-        frames.append(list(keys[3:]))
     if hintless:
         frames += [hintless] + ([unframe(hintless)] if numeric else [])
     return [k for k in frames if k != list(keys)]
@@ -3402,6 +3398,12 @@ def compare_value(
     v = _compare_value(expected, keys, others, got, order)
     if v.cls == "ok" or expected is None:
         return v
+    # A leading mask fixes the order for an otherwise ambiguous date. Dropping
+    # the mask before comparison would give a day/month swap full credit.
+    if list(keys[:3]) in (["day", "month", "year"], ["month", "day", "year"]):
+        if _date_parts(word_keys(expected)) and _date_parts(keys[3:]):
+            mask_order = "dmy" if keys[0] == "day" else "mdy"
+            return _compare_value(expected, keys[3:], others, " ".join(keys[3:]), order or mask_order)
     for k in _value_frames(expected, keys, got):
         framed = " ".join(k)
         raw_tokens = [t for t in tokenize(got) if not t.box]
@@ -3569,6 +3571,16 @@ def find_glyph(
                     return glyph
     elems = el.get(cell, [])
     trailing = bool(elems) and elems[0][1] == 1 and elems[-1][1] == 0
+    # Sparse rules may annotate only No in "Yes ☐ No ☒". Both printed
+    # captions establish direction even when the first is absent from el.
+    if c.table < 0 and c.last == c.first + 3 and o.start == o.end == c.first + 2:
+        first_label, first_mark, second_label, second_mark = out.toks[c.first : c.last + 1]
+        if (
+            first_mark.box
+            and second_mark.box
+            and {first_label.key, second_label.key} in ({"yes", "no"}, {"ja", "nein"})
+        ):
+            return o.end + 1 if not claimed[o.end + 1] else -1
     # “Insert ☒ in the box ☐” includes a printed example before the answer.
     # Require the entire instruction and its own terminal mark in this cell.
     if trailing and o.end + 6 == c.last and out.toks[c.last].box and out.toks[o.end + 2].box:
@@ -4229,6 +4241,30 @@ def _show(it: Item) -> str:
 
 
 _LOST_KINDS = frozenset({"value lost", "field missing", "value without its caption"})
+
+
+def _range_total(it: Item, out: Out) -> Reading | None:
+    """Read an inline total after its caption, dotted field ID and printed box range."""
+    match = re.fullmatch(r"([0-9]{1,3}\.[0-9]{1,3})\s+(.+)", it.label)
+    if not match or it.ctx or it.location:
+        return None
+    caption = word_keys(match[2])
+    readings = []
+    for c in out.cells:
+        if c.table >= 0 or c.last < c.first + len(caption):
+            continue
+        code = c.first + len(caption)
+        if [t.key for t in out.toks[c.first : code]] != caption:
+            continue
+        tail = c.text[out.toks[code].start :]
+        prefix = re.match(
+            re.escape(match[1]) + r"\s*[$€£¥]\s*boxes\s+\d{1,3}\.\d{1,3}\s+to\s+\d{1,3}\.\d{1,3}(?=\s|$)", tail, re.I
+        )
+        if prefix:
+            start = out.toks[code].start + prefix.end()
+            toks = [j for j in range(code, c.last + 1) if out.toks[j].start >= start]
+            readings.append(Reading(toks, _strip(c.text[start:])))
+    return readings[0] if len(readings) == 1 else None
 
 
 def _numbered_amount(
@@ -4987,17 +5023,64 @@ def _merged_cell(out: Out, ci: int) -> bool:
     )
 
 
+def _dedupe_question_grid(out: Out, grid: list[list[int]]) -> list[list[int]]:
+    """Accept an exact repeat of the entire header and body, including cell spans."""
+    half = len(grid) // 2
+    if half < 2 or len(grid) % 2:
+        return grid
+    for first, second in zip(grid[:half], grid[half:], strict=True):
+        if len(first) != len(second):
+            return grid
+        for a, b in zip(first, second, strict=True):
+            if a < 0 or b < 0:
+                return grid
+            left, right = out.cells[a], out.cells[b]
+            if (left.text.strip(), left.rowspanned, left.colspanned) != (
+                right.text.strip(),
+                right.rowspanned,
+                right.colspanned,
+            ):
+                return grid
+    return grid[:half]
+
+
+def _question_column(out: Out, grid: list[list[int]], col: int, header: list[str]) -> bool:
+    """A column title may start in the stub or in a neighboring instruction spanning the data rows."""
+    keys = _cell_keys(out, grid[0][col])
+    if keys == header:
+        return True
+    if len(keys) < 2 or header[-len(keys) :] != keys or grid[0][col - 1] < 0:
+        return False
+    prefix = header[: -len(keys)]
+    left = _cell_keys(out, grid[0][col - 1])
+    if col == 1:
+        return left == prefix
+    # A vertically merged, empty column may carry explanatory text above
+    # it. Allow intervening words there but require the prefix in order.
+    if len(prefix) < 2 or len(grid) < 3 or any(len(row) <= col or row[col - 1] < 0 for row in grid[1:]):
+        return False
+    if _cell_keys(out, grid[1][col - 1]) or not all(out.cells[row[col - 1]].rowspanned for row in grid[2:]):
+        return False
+    words = iter(left)
+    return all(key in words for key in prefix)
+
+
 def _numbered_grid_slot(it: Item, out: Out) -> tuple[int, int] | None:
-    """Unique cell and count of leading ID tokens for two sparse form layouts.
+    """Unique cell and count of leading ID tokens for sparse form layouts.
 
     "2a (b) Gross amount" gives the row ID and lettered column heading.
     "4.20 Parts — Cost" prints the dotted ID inside the answer cell.
+    "8. Plan 1 — Start date" prints the question number above the grid.
     Cell -1 denotes conflicting coordinates. None leaves other layouts alone.
     """
     lettered = None if it.ctx else re.fullmatch(r"([0-9]{1,3}[a-z]?)\s+\(([a-z])\)\s+(.+)", it.label, re.I)
     path = f"{it.ctx} — {it.label}" if it.ctx else it.label
     dotted = re.fullmatch(r"([0-9]{1,3}\.[0-9]{1,3})\s+(.+?) — (.+)", path)
-    if lettered:
+    question = re.fullmatch(r"([0-9]{1,3})[.)]?\s+([^—]+ [0-9]{1,3}) — (.+)", path)
+    if question:
+        row = word_keys(question[2])
+        header = word_keys(question[3])
+    elif lettered:
         row = [lettered[1].casefold()]
         header = [lettered[2].casefold(), *word_keys(lettered[3])]
     elif dotted:
@@ -5013,6 +5096,25 @@ def _numbered_grid_slot(it: Item, out: Out) -> tuple[int, int] | None:
     for table, grid in enumerate(out.grids):
         if not grid:
             continue
+        prompt_id = ""
+        if question:
+            if not grid[0] or grid[0][0] < 0:
+                continue
+            # One instruction can intervene. A different question, heading
+            # or preceding table terminates the search for the printed number.
+            preceding = [c for c in out.cells[: grid[0][0]] if c.last >= c.first][-2:]
+            for c in reversed(preceding):
+                if c.table >= 0:
+                    break
+                number = re.match(r"^(?:#{1,6}\s+)?(?:\*\*)?([0-9]{1,3})[.)]?(?:\*\*)?\s+", c.text)
+                if number:
+                    prompt_id = number[1]
+                    break
+                if c.text.startswith("#"):
+                    break
+            if not prompt_id:
+                continue
+            grid = _dedupe_question_grid(out, grid)
         headings = grid[0]
         rows = grid[1:]
         # A subtotal can split an amount table. Inherit the preceding header
@@ -5033,6 +5135,12 @@ def _numbered_grid_slot(it: Item, out: Out) -> tuple[int, int] | None:
         wrong_letter = False
         for col, ci in enumerate(headings):
             if col == 0 or ci < 0:
+                continue
+            if question:
+                # Multi-row headings stay with the existing table matcher.
+                # They cannot establish a conflict from a different data row.
+                if not _merged_cell(out, ci) and _question_column(out, grid, col, header):
+                    columns.append(col)
                 continue
             keys = _cell_keys(out, ci)
             # Lettered headers can continue with printed instructions.
@@ -5057,8 +5165,10 @@ def _numbered_grid_slot(it: Item, out: Out) -> tuple[int, int] | None:
                     conflict |= bool(columns)
                     continue
             elif stub != row:
+                if question and prompt_id == question[1] and stub and stub[-1].isdigit() and stub[:-1] == row[:-1]:
+                    conflict = True
                 continue
-            if len(columns) != 1:
+            if len(columns) != 1 or (question and prompt_id != question[1]):
                 conflict = True
                 continue
             col = columns[0]
@@ -5688,6 +5798,8 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
         o = occ[x]
         subfield = _rule_subfield_reading(it, out) if ref.source == "rules" and it.kind == "text" else None
         amount = _amount_reading(it, out)
+        if amount is None and ref.source == "rules" and it.kind == "text":
+            amount = _range_total(it, out)
         if amount is not None:
             located.add(x)
             readings = [amount]
