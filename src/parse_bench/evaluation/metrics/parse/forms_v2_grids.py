@@ -11,6 +11,7 @@ import re
 from collections import Counter
 
 from .forms_v2 import (
+    Cell,
     Out,
     Reading,
     Reference,
@@ -348,6 +349,96 @@ def _ordinal_table_readings(ref: Reference, out: Out) -> dict[int, Reading | Non
     return results
 
 
+def _indexed_records(ref: Reference, out: Out) -> tuple[dict[int, Reading | None], dict[int, int]]:
+    """Resolve repeated records with a printed row-number header and complete column captions."""
+    records: dict[tuple[str, ...], dict[str, list[int]]] = {}
+    captions: dict[int, list[str]] = {}
+    for x, it in enumerate(ref.items):
+        if it.kind not in ("text", "box") or it.location or it.indexed_cell:
+            continue
+        m = re.fullmatch(r"([^\d—]+) ([1-9]\d?) — ([^—]+)", _rule_path(it))
+        if m and len(name := tuple(word_keys(m[1]))) >= 2:
+            records.setdefault(name, {}).setdefault(m[2], []).append(x)
+            captions[x] = word_keys(m[3])
+    if not records:
+        return {}, {}
+    values: dict[int, Reading | None] = {}
+    marks: dict[int, int] = {}
+    patterns: set[tuple[tuple[str, ...], frozenset[tuple[str, ...]]]] = set()
+
+    def options(cell: Cell, start: int, title: list[str], xs: list[int]) -> None:
+        # Box-first options can contain several words or initials. Bind the
+        # complete set by the words between marks, independent of order.
+        labels = {tuple(captions[x][len(title) :]): x for x in xs}
+        key = (tuple(title), frozenset(labels))
+        if not all(labels) or (cell.table < 0 and key not in patterns):
+            return
+        idx = [j for j in range(start, cell.last + 1) if out.toks[j].box]
+        if len(labels) < 2 or len(labels) != len(xs) or len(idx) != len(xs) or idx[0] != start:
+            return
+        found = {
+            tuple(t.key for t in out.toks[i + 1 : j]): i for i, j in zip(idx, [*idx[1:], cell.last + 1], strict=True)
+        }
+        if found.keys() == labels.keys():
+            patterns.add(key)
+            for label, x in labels.items():
+                marks[x] = found[label] if x not in marks else -1
+
+    for grid in out.grids:
+        if len(grid) < 3 or not grid[0] or grid[0][0] < 0:
+            continue
+        rows = records.get(tuple(_cell_keys(out, grid[0][0])))
+        if (
+            not rows
+            or len(rows) != len(grid) - 1
+            or any(len(row) != len(grid[0]) or -1 in row or any(_merged_cell(out, ci) for ci in row) for row in grid)
+        ):
+            continue
+        nums = [out.cells[row[0]].text.strip() for row in grid[1:]]
+        if set(nums) != rows.keys():
+            continue
+        for col, ci in enumerate(grid[0][1:], 1):
+            title = _cell_keys(out, ci)
+            # Ignore a separate parenthesized instruction after the caption.
+            short = word_keys(re.sub(r"\s+\([^()]*\)\s*$", "", out.cells[ci].text))
+            if not title:
+                continue
+            for num, row in zip(nums, grid[1:], strict=True):
+                target = row[col]
+                fields = [x for x in rows[num] if ref.items[x].kind == "text" and captions[x] in (title, short)]
+                if len(fields) == 1:
+                    x = fields[0]
+                    ts = _cell_tokens(out, target)
+                    values[x] = Reading(ts, _span_text(out, ts)) if x not in values else None
+                boxes = [x for x in rows[num] if ref.items[x].kind == "box" and captions[x][: len(title)] == title]
+                if boxes:
+                    cell = out.cells[target]
+                    options(cell, cell.first, title, boxes)
+    # A separate owner block can repeat the table's option list. Require
+    # a distinct heading suffix and the same complete local prompt.
+    if patterns:
+        groups: dict[tuple[str, ...], list[int]] = {}
+        for x, it in enumerate(ref.items):
+            if it.kind != "box" or it.location or it.indexed_cell or x in captions:
+                continue
+            owner, sep, label = _rule_path(it).partition(" — ")
+            if sep and len(words := word_keys(owner)) >= 3:
+                captions[x] = word_keys(label)
+                groups.setdefault(tuple(words[-3:]), []).append(x)
+        heading: tuple[str, ...] = ()
+        counts = Counter(tuple(word_keys(c.text)[-3:]) for c in out.cells if c.text.startswith("#"))
+        for c in out.cells:
+            if c.table >= 0:
+                heading = ()
+            elif c.text.startswith("#"):
+                heading = tuple(word_keys(c.text)[-3:])
+            elif heading in groups and counts[heading] == 1 and ":" in c.text:
+                title = word_keys(c.text.partition(":")[0])
+                boxes = [x for x in groups[heading] if captions[x][: len(title)] == title]
+                options(c, c.first + len(title), title, boxes)
+    return values, marks
+
+
 def owner_grid_answers(ref: Reference, out: Out) -> tuple[dict[int, Reading | None], dict[int, int]]:
     """Read repeated records and numbered sections across a complete set of owners."""
     if ref.source != "rules" or not out.grids:
@@ -363,8 +454,9 @@ def owner_grid_answers(ref: Reference, out: Out) -> tuple[dict[int, Reading | No
         elif m := re.fullmatch(r"(\d+) (.+) \(([^()]+)\)(?: — \w+)?", path):
             questions.setdefault((m[1], m[2].split(" — ")[-1]), {}).setdefault(m[3], []).append(x)
 
+    indexed = _indexed_records(ref, out)
     if not records and not questions:
-        return {}, {}
+        return indexed
     # Each hit carries the cell and part (0 whole, 1 date, 2 remaining
     # text, 3 named option). Repeated hits are ambiguous.
     hits: dict[int, list[tuple[int, int]]] = {}
@@ -455,9 +547,8 @@ def owner_grid_answers(ref: Reference, out: Out) -> tuple[dict[int, Reading | No
     # Some parsers stack several whole question rows in each cell.
     # Such grids have no individual row boundaries for this matcher.
     if any(n > (2 if part == 3 else 1) for (_, part), n in claims.items()):
-        return {}, {}
-    readings: dict[int, Reading | None] = {}
-    marks: dict[int, int] = {}
+        return indexed
+    readings, marks = indexed
     for x, targets in hits.items():
         ci, part = targets[0]
         cell = out.cells[ci]

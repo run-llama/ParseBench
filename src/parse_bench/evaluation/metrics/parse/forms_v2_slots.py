@@ -1236,10 +1236,10 @@ def printed_option_marks(ref: Reference, out: Out) -> dict[int, int]:
     for x, it in enumerate(ref.items):
         if it.kind == "box" and it.ctx and it.group < 0 and not it.location:
             labels.setdefault(tuple(word_keys(it.label)), []).append(x)
+    result = _letter_marks(ref, out)
     if not labels:
-        return {}
+        return result
     paper = ""
-    result = {}
     for c in out.cells:
         if c.table >= 0 or c.last - c.first < 3 or not out.toks[c.last].box:
             continue
@@ -1455,12 +1455,452 @@ def _inline_date_slots(ref: Reference, out: Out) -> dict[int, Reading | None]:
     return results
 
 
+def _adjacent_subcaptions(ref: Reference, out: Out) -> dict[int, Reading | None]:
+    """Two parenthesized parts of a caption can each introduce a separate answer line."""
+    result: dict[int, Reading | None] = {}
+    counts = Counter(it.label.casefold() for it in ref.items if it.kind == "text")
+    for x, it in enumerate(ref.items):
+        if it.kind != "text" or it.location or it.indexed_cell or it.table >= 0:
+            continue
+        label = it.label.casefold()
+        parts = re.fullmatch(r"(\([^()]+\)) (\([^()]+\))", label)
+        if not parts or counts[label] != 1:
+            continue
+        for a, b in zip(out.cells, out.cells[1:], strict=False):
+            if a.table >= 0 or b.table >= 0 or a.line + 1 != b.line:
+                continue
+            left, _, first = a.text.partition(":")
+            right, _, last = b.text.partition(":")
+            if (left.casefold(), right.casefold()) != parts.groups() or not first.strip() or not last.strip():
+                continue
+            ts = [j for c in (a, b) for j in range(c.first, c.last + 1) if out.toks[j].start > c.text.index(":")]
+            result[x] = Reading(ts, first.strip() + " " + last.strip()) if x not in result else None
+    return result
+
+
+def _indexed_caption_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
+    """Resolve complete ordinal series under their own heading, independent of answers."""
+    series: dict[tuple[str, str, str], list[tuple[int, int]]] = {}
+    for x, it in enumerate(ref.items):
+        if it.kind != "text" or it.location or it.indexed_cell or it.table >= 0:
+            continue
+        if m := re.fullmatch(r"([^—]+) — ([^—]+) \((\d{1,2})(?:/(\d{1,2}))?\)", _rule_path(it)):
+            series.setdefault((m[1], m[2], m[4] or ""), []).append((int(m[3]), x))
+    results: dict[int, Reading | None] = {}
+    for (owner, label, width), fields in series.items():
+        n = len(fields)
+        if n < 2 or [j for j, _ in fields] != list(range(1, n + 1)):
+            continue
+        title, caption = word_keys(owner), word_keys(label)
+        if not title or not caption:
+            continue
+        candidates: list[list[Reading]] = []
+        if width and int(width) == n:
+            # One field split into N groups of digits under an explicit owner.
+            active = False
+            for c in out.cells:
+                if c.table >= 0 or c.text.startswith("#"):
+                    active = c.table < 0 and word_keys(re.sub(r"\s*\(\w\)\s*$", "", c.text)) == title
+                elif active and word_keys(c.text.partition(":")[0]) == caption:
+                    tail = c.text.partition(":")[2]
+                    groups = list(range(c.first + len(caption), c.last + 1))
+                    if len(groups) == n and re.fullmatch(r"\s*\d+(?:\s+\d+)+\s*", tail):
+                        candidates.append([Reading([t], out.toks[t].key) for t in groups])
+                    else:
+                        candidates.append([])
+        elif not width and len(caption) >= 2:
+            # Repeated row labels occupy parallel columns, each read top to bottom.
+            for grid in out.grids:
+                if not grid or not grid[0] or grid[0][0] < 0 or _cell_keys(out, grid[0][0])[: len(title)] != title:
+                    continue
+                cells = [
+                    out.cells[ci]
+                    for row in grid[1:]
+                    for ci in row
+                    if ci >= 0 and _cell_keys(out, ci)[: len(caption)] == caption and not _merged_cell(out, ci)
+                ]
+                if not cells:
+                    continue
+                cols = {c.col for c in cells}
+                rows = {c.row for c in cells}
+                if len(cols) < 2 or len(rows) < 2 or len(cols) * len(rows) != len(cells):
+                    continue
+                cells.sort(key=lambda c: (c.col, c.row))
+                candidates.append([_line_reading(out, c, out.toks[c.first + len(caption) - 1].end) for c in cells])
+        if candidates:
+            valid = len(candidates) == 1 and len(candidates[0]) == n
+            for j, x in fields:
+                results[x] = candidates[0][j - 1] if valid else None
+    return results
+
+
+def _leader_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
+    """A printed letter beside a count is a field code, also identifying the list below it."""
+    fields: dict[tuple[str, ...], list[int]] = {}
+    lists: dict[tuple[str, ...], list[tuple[int, int]]] = {}
+    unqualified: dict[tuple[str, ...], list[tuple[int, int]]] = {}
+    for x, it in enumerate(ref.items):
+        if it.kind != "text" or it.location or it.indexed_cell or it.table >= 0:
+            continue
+        if m := re.fullmatch(r"([A-Z]) ([^—]+)", it.label):
+            fields.setdefault((m[1], *word_keys(m[2])), []).append(x)
+        elif m := re.fullmatch(r"[A-Z] — (.+) \(([A-Z])\) (\d{1,2})", _rule_path(it)):
+            lists.setdefault((m[2], *word_keys(m[1])), []).append((int(m[3]), x))
+        elif m := re.fullmatch(r"([^—]+) — ([^—]+) (\d{1,2})", _rule_path(it)):
+            unqualified.setdefault(tuple(word_keys(m[2])), []).append((int(m[3]), x))
+    results: dict[int, Reading | None] = {}
+    if not fields:
+        return results
+    owners = {tuple(word_keys(ref.items[x].ctx)) for xs in fields.values() for x in xs if ref.items[x].ctx}
+    owner: tuple[str, ...] = ()
+    paper = ""
+    for ci, c in enumerate(out.cells):
+        if c.table >= 0 or c.text.startswith("#"):
+            owner = ()
+        if owners and c.table < 0 and (title := tuple(_cell_keys(out, ci))) in owners:
+            owner = title
+        if c.table < 0 and (year := re.search(r" ([A-Z]) (\d{4}): (\[_{2,}\]|\d[\d/ ]*)$", c.text)):
+            label = word_keys(c.text[: year.start()])
+            xs = fields.get((year[1], *label), [])
+            if len(xs) == 1:
+                if not paper:
+                    paper = " " + " ".join(word_keys(ref.page_text)) + " "
+                if " " + " ".join([*label, year[1].lower(), *year[2]]) + " " in paper:
+                    x = xs[0]
+                    results[x] = None if x in results else _line_reading(out, c, year.start(3))
+        heading, dots, tail = c.text.rpartition("..")
+        if not dots or c.table >= 0 or not (slot := re.fullmatch(r"\s*([A-Z])\s+(\[_{2,}\]|\d+)\s*", tail)):
+            continue
+        xs = fields.get((slot[1], *word_keys(heading)), [])
+        if len(xs) != 1:
+            continue
+        x = xs[0]
+        scope = ref.items[x].ctx
+        if scope and owner != tuple(word_keys(scope)):
+            continue
+        results[x] = None if x in results else _line_reading(out, c, len(heading) + 2 + slot.start(2))
+        if not (lists or unqualified) or ci + 1 >= len(out.cells) or out.cells[ci + 1].table >= 0:
+            continue
+        below = out.cells[ci + 1]
+        heading, dots, tail = below.text.rpartition("..")
+        parts = lists.get((slot[1], *word_keys(heading)), [])
+        if not parts and ci >= 2:
+            fallback = unqualified.get(tuple(word_keys(heading)), [])
+            if fallback:
+                scope_keys = word_keys(_rule_path(ref.items[fallback[0][1]]).partition(" — ")[0])
+                if _cell_keys(out, ci - 2)[: len(scope_keys)] == scope_keys:
+                    parts = fallback
+        values = list(re.finditer(r"\S+", tail))
+        if not parts or not dots or not all(re.fullmatch(r"\d{4}|\[_{2,}\]", v[0]) for v in values):
+            continue
+        if [j for j, _ in parts] != list(range(1, len(parts) + 1)):
+            continue
+        for j, y in parts:
+            if j > len(values) or y in results or len(values) > len(parts) or results[x] is None:
+                results[y] = None
+                continue
+            start = len(heading) + 2 + values[j - 1].start()
+            toks = [t for t in range(below.first, below.last + 1) if out.toks[t].start == start]
+            results[y] = Reading(toks, values[j - 1][0])
+    return results
+
+
+def _letter_marks(ref: Reference, out: Out) -> dict[int, int]:
+    """A long question can end with a dotted leader, a printed option code and one box."""
+    labels: dict[str, list[tuple[int, str]]] = {}
+    for x, it in enumerate(ref.items):
+        if it.kind != "box" or it.location or it.group >= 0:
+            continue
+        if m := re.fullmatch(r"(.+) \(([A-Z])\)", it.label):
+            caption = word_keys(m[1].split(" — ")[-1])
+            if len(caption) >= 2:
+                labels.setdefault(m[2], []).append((x, " " + " ".join(caption) + " "))
+    marks: dict[int, int] = {}
+    if len(labels) < 2:
+        return marks
+    for ci, c in enumerate(out.cells):
+        if c.table >= 0 or c.last < c.first + 1 or not out.toks[c.last].box:
+            continue
+        code = out.toks[c.last - 1]
+        xs = labels.get(c.text[code.start : code.end], [])
+        if len(xs) != 1 or not c.text[: code.start].rstrip().endswith(".."):
+            continue
+        # The identifying words must occur since the preceding option.
+        left = out.cells[max(ci - 4, 0)].first
+        start = next((t + 1 for t in range(c.last - 1, left - 1, -1) if out.toks[t].box), left)
+        x, title = xs[0]
+        if title in " " + " ".join(t.key for t in out.toks[start : c.last - 1]) + " ":
+            marks[x] = c.last if x not in marks else -1
+    return marks
+
+
+def _repeated_line_blocks(ref: Reference, out: Out) -> dict[int, Reading | None]:
+    """Match adjacent caption cycles with explicit ordinals under separate headings."""
+    rows: dict[str, list[tuple[int, tuple[str, ...], int]]] = {}
+    for x, it in enumerate(ref.items):
+        if it.kind != "text" or it.location or it.indexed_cell or it.table >= 0:
+            continue
+        if m := re.fullmatch(r"([^—]+) — ([^—]+) \((\d{1,2})\)", _rule_path(it)):
+            rows.setdefault(m[1], []).append((x, tuple(word_keys(m[2])), int(m[3])))
+    if len(rows) < 2:
+        return {}
+    # A repeated heading may introduce every block. Require the separate
+    # owner in the interval before each full run, with no gaps or duplicate runs.
+    sequence = [(keys, i) for _, keys, i in next(iter(rows.values()))]
+    captions = [keys for keys, i in sequence if i == 1]
+    if len(set(captions)) < 2 or sequence != [(k, i) for i in (1, 2) for k in captions]:
+        return {}
+    if any([(k, i) for _, k, i in row] != sequence for row in rows.values()):
+        return {}
+    lines: list[tuple[int, tuple[str, ...], Reading]] = []
+    for ci, c in enumerate(out.cells):
+        heading, dots, tail = c.text.rpartition("..")
+        if dots and c.table < 0 and tail.strip() and (caption := tuple(word_keys(heading))) in captions:
+            lines.append((ci, caption, _line_reading(out, c, len(heading) + 2)))
+    blocks = []
+    for i, (ci, caption, _) in enumerate(lines):
+        if caption == captions[0] and (not i or lines[i - 1][0] != ci - 1):
+            block = lines[i : i + len(sequence)]
+            if i + len(sequence) < len(lines) and lines[i + len(sequence)][0] == ci + len(sequence):
+                return {}
+            if block[-1][0] - ci == len(sequence) - 1 and [k for _, k, _ in block] == captions * 2:
+                blocks.append(block)
+    if len(blocks) != len(rows):
+        return {}
+    results: dict[int, Reading | None] = {}
+    start = 0
+    for (owner, fields), block in zip(rows.items(), blocks, strict=True):
+        title = " " + " ".join(word_keys(owner)) + " "
+        if not any(title in " " + " ".join(word_keys(c.text)) + " " for c in out.cells[start : block[0][0]]):
+            return {}
+        for (x, _, _), (_, _, rd) in zip(fields, block, strict=True):
+            results[x] = rd
+        start = block[-1][0] + 1
+    return results
+
+
+def _adjacent_subfields(ref: Reference, out: Out) -> dict[int, Reading | None]:
+    """Split adjacent rules only where a printed unit, caption or group count fixes the boundary."""
+    fields = [(x, it) for x, it in enumerate(ref.items) if it.kind != "anchor"]
+    results: dict[int, Reading | None] = {}
+    for pos, ((x, a), (y, b)) in enumerate(zip(fields, fields[1:], strict=False)):
+        if any(it.kind != "text" or it.location or it.indexed_cell or it.table >= 0 for it in (a, b)):
+            continue
+        owner, sep, first = _rule_path(a).partition(" — ")
+        other, _, second = _rule_path(b).partition(" — ")
+        date = re.fullmatch(r"(.+) \((\w+)\)", b.label)
+        amount = re.fullmatch(r"(.+) \((?:euros?|dollars?|pounds?)\)", a.label, re.I)
+        continuation = re.fullmatch(r"(.*)\((?:suite|continued)\)", b.label.split(" — ")[-1], re.I)
+        if date and date[1] == a.label and _date_unit(date[2]) == "m" and pos + 2 < len(fields):
+            z, year = fields[pos + 2]
+            if (
+                year.kind != "text"
+                or year.location
+                or year.ctx != b.ctx
+                or not year.label.startswith(a.label + " (")
+                or _date_unit(year.label[len(a.label) :]) != "y"
+            ):
+                continue
+            keys = word_keys(a.label)
+            active = not b.ctx
+            for c in out.cells:
+                if b.ctx and c.text.startswith("#"):
+                    active = word_keys(re.sub(r"\s*\(\w\)\s*$", "", c.text)) == word_keys(b.ctx)
+                if not active or c.table >= 0 or c.last - c.first != len(keys) + 2:
+                    continue
+                if [t.key for t in out.toks[c.first : c.last - 2]] != keys:
+                    continue
+                if re.fullmatch(r"\d{1,2} \d{1,2} \d{4}", c.text[out.toks[c.last - 2].start :].strip()):
+                    for index, t in zip((x, y, z), range(c.last - 2, c.last + 1), strict=True):
+                        results[index] = Reading([t], out.toks[t].key) if index not in results else None
+        elif amount and re.fullmatch(re.escape(amount[1]) + r" \((?:centimes?|cents?|pence)\)", b.label, re.I):
+            for c in out.cells:
+                m = re.fullmatch(r"([^()€$£]+)(?:\([^()]+\)\s*)?[€$£]\s*(\d+)[.,](\d{2})\s*", c.text)
+                if c.table < 0 and m and word_keys(m[1]) == word_keys(amount[1]):
+                    results[x] = Reading([c.last - 1], m[2]) if x not in results else None
+                    results[y] = Reading([c.last], m[3]) if y not in results else None
+        elif continuation and (not continuation[1] or word_keys(continuation[1]) == word_keys(a.label)):
+            for c in out.cells:
+                if c.table >= 0 or (blank := re.search(r"\[_{2,}\]\s+", c.text)) is None:
+                    continue
+                if word_keys(c.text[: blank.start()]) == word_keys(a.label) and c.text[blank.end() :].strip():
+                    results[x] = Reading([], "") if x not in results else None
+                    results[y] = _line_reading(out, c, blank.end()) if y not in results else None
+        elif a.ctx and a.label.startswith(b.ctx) and b.ctx and re.search(r"n°$", a.label, re.I):
+            caption = word_keys(a.label)
+            following = word_keys(b.label)
+            active = False
+            for ci, c in enumerate(out.cells):
+                if c.table >= 0 or c.text.startswith("#"):
+                    active = c.table < 0 and word_keys(re.sub(r"\s*\(\w\)\s*$", "", c.text)) == word_keys(a.ctx)
+                elif active and following:
+                    keys = _cell_keys(out, ci)
+                    t = c.first + len(caption)
+                    if (
+                        keys[: len(caption)] == caption
+                        and t <= c.last
+                        and out.toks[t].key.isdigit()
+                        and keys[len(caption) + 1 :][: len(following)] == following
+                    ):
+                        results[x] = Reading([t], out.toks[t].key) if x not in results else None
+        elif sep and owner == other and re.match(r"^(?:n°|no\.) ", first, re.I):
+            for c in out.cells:
+                m = re.fullmatch(r"([^()]+)\(([^()]+)\)\s*:\s+(\d+|\d(?: +\d)+)\s+([^\W\d_].*)", c.text)
+                if c.table >= 0 or not m or word_keys(m[1])[: len(word_keys(owner))] != word_keys(owner):
+                    continue
+                pair = re.split(r"\s+(?:and|et|&)\s+", m[2])
+                if list(map(word_keys, pair)) == [word_keys(first), word_keys(second)]:
+                    toks = [t for t in range(c.first, c.last + 1) if m.start(3) <= out.toks[t].start < m.end(3)]
+                    results[x] = Reading(toks, m[3].replace(" ", "")) if x not in results else None
+                    results[y] = _line_reading(out, c, m.start(4)) if y not in results else None
+    return results
+
+
+def _numbered_cjk_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
+    """Resolve 第N行 by both printed coordinates, and Japanese numbered sections by their own headings."""
+    results: dict[int, Reading | None] = {}
+
+    def record(x: int, c: Cell, match: re.Match[str] | None = None, group: int = 1) -> None:
+        a, b = match.span(group) if match else (0, len(c.text))
+        toks = [j for j in range(c.first, c.last + 1) if a <= out.toks[j].start < b]
+        results[x] = None if x in results else Reading(toks, c.text[a:b].strip())
+
+    captions = {_rule_path(it).partition(" ")[2] for it in ref.items if re.match(r"\d+ [一-鿿ぁ-ヿ]", _rule_path(it))}
+    for x, it in enumerate(ref.items):
+        if it.kind not in ("text", "sig") or it.table >= 0 or it.location or it.indexed_cell:
+            continue
+        path = _rule_path(it)
+        if line := re.fullmatch(r"第(\d+)行 (.+)", path):
+            for grid in out.grids:
+                for row in grid:
+                    if len(row) != 3 or min(row) < 0 or out.cells[row[1]].text.strip() != line[1]:
+                        continue
+                    caption = "".join(out.cells[row[0]].text.split())
+                    # The group number and explanatory notes may be omitted in the rule.
+                    if re.fullmatch(
+                        r"(?:[一二三四五六七八九十]+、)?" + re.escape("".join(line[2].split())) + r"(?:（.*）|\[.*\])?",
+                        caption,
+                    ) and not any(_merged_cell(out, j) for j in row):
+                        record(x, out.cells[row[2]])
+            continue
+        if not re.match(r"\d+ [一-鿿ぁ-ヿ]", path):
+            continue
+        owner = re.fullmatch(r"(\d+ [一-鿿ぁ-ヿ]+)([1-9]\d*) (?:\((\d+)\)|(\d+)) (.+)", path)
+        if not owner:
+            number, _, label = path.partition(" ")
+            heading = ""
+            for i, c in enumerate(out.cells):
+                if c.table >= 0 or c.text.startswith("#"):
+                    prefix = c.text.lstrip("# ").partition(" ")
+                    heading = prefix[2] if c.table < 0 and prefix[0] == number else ""
+                    continue
+                if not heading:
+                    continue
+                following = out.cells[i + 1] if i + 1 < len(out.cells) else None
+                if following and (
+                    following.table >= 0
+                    or not re.fullmatch(r"\s*[一-鿿ぁ-ヿ][^:：#]*", following.text)
+                    or following.text.split()[0] in captions
+                ):
+                    following = None
+                if m := re.fullmatch(r"(\S+)\s+フリガナ\s+(.+)", c.text):
+                    if label == "フリガナ":
+                        record(x, c, m, 2)
+                    elif m[1] == label and following:
+                        record(x, following)
+                elif (
+                    re.fullmatch(r"\S+\s+〒\s*\d{3}\s*-\s*\d{4}\s*", c.text)
+                    and label in heading
+                    and label.endswith(c.text.split()[0])
+                    and following
+                ):
+                    record(x, following)
+                elif m := re.fullmatch(re.escape(label) + r"\s+([一-鿿ぁ-ヿ][^:：#]*)", c.text):
+                    record(x, c, m)
+                elif m := re.fullmatch(r"(?:（[^）]+）\s*)+([-\d,]+)\s*円(…\w)", c.text):
+                    if label == heading + " " + m[2]:
+                        record(x, c, m)
+            continue
+
+        field, _, suffix = owner[5].partition("（")
+        for grid in out.grids:
+            width = 0
+            section = ""
+            for row in grid:
+                if len(row) < 4 or min(row) < 0:
+                    width = 0
+                    section = ""
+                    continue
+                first, stub = (out.cells[j] for j in row[:2])
+                start = 2
+                while start < len(row) and out.cells[row[start]].colspanned:
+                    start += 1
+                if not first.rowspanned:
+                    section = first.text.strip()
+                    if section.startswith(owner[1]):
+                        width = len(row) - start
+                if owner[3]:
+                    tag, _, caption = stub.text.strip().partition(" ")
+                    if not section.startswith(owner[1]) or tag != "(" + owner[3] + ")":
+                        continue
+                else:
+                    if not section.startswith(owner[4] + " ") or start + 1 >= len(row):
+                        continue
+                    caption = out.cells[row[start]].text.partition("（")[0].strip()
+                    start += 1
+                if (
+                    width != len(row) - start
+                    or not 1 <= int(owner[2]) <= width
+                    or any(_merged_cell(out, j) for j in row[start:])
+                ):
+                    continue
+                c = out.cells[row[start + int(owner[2]) - 1]]
+                text = c.text
+                # Resolve subfields inside a single owner's cell by printed units or component order.
+                if (m := re.fullmatch(r"\s*フリガナ\s+([ァ-ヿー ]+?)\s+([^ァ-ヿ\s].*)", text)) and (
+                    caption == owner[5] or field == "フリガナ"
+                ):
+                    record(x, c, m, 1 if field == "フリガナ" else 2)
+                elif caption == owner[5] and text.strip().startswith("フリガナ"):
+                    results[x] = None
+                elif (
+                    field in caption
+                    and (m := re.fullmatch(r"\s*(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s*", text))
+                    and m[1] in caption
+                    and m[3] in caption
+                ):
+                    if field.endswith(m[1]) or field.endswith(m[3]):
+                        record(x, c, m, 2 if field.endswith(m[1]) else 4)
+                elif caption.replace(" ", "") == field.replace(" ", ""):
+                    components = (
+                        (r"^\s*〒\s*(\d{3})\s*-\s*(\d{4})\s+(.+)", ("〒 前3桁）", "〒 後4桁）", "")),
+                        (r"^\s*(\d+)\s*-\s*(\d+)\s*-\s*(\d+)\s*\Z", ("市外局番）", "局番）", "番号）")),
+                        (r"(?:^|\s)(\d+)\s*年\s*(\d+)\s*月\s*(\d+)\s*日\s*\Z", ("年）", "月）", "日）")),
+                    )
+                    for pattern, parts in components:
+                        if suffix in parts and (m := re.search(pattern, text)):
+                            record(x, c, m, parts.index(suffix) + 1)
+                    if suffix.startswith("00円") and (m := re.fullmatch(r"\s*([\d,]+)\s+00\s*円\s*", text)):
+                        record(x, c, m)
+                    elif not suffix and (m := re.search(r"(?:^|\s)(\d+/\d+)\s*$", text)):
+                        record(x, c, m)
+                    elif not suffix and text.strip().isdigit():
+                        record(x, c)
+    return results
+
+
 def structured_readings(
     ref: Reference, out: Out, groups: dict[tuple[str, str, str], dict[str, list[int]]]
 ) -> dict[int, Reading | None]:
     """Collect independently located slots. Conflicting positions stay unresolved."""
     results: dict[int, Reading | None] = {}
     for proposal in (
+        _adjacent_subcaptions(ref, out),
+        _indexed_caption_readings(ref, out),
+        _leader_readings(ref, out),
+        _repeated_line_blocks(ref, out),
+        _adjacent_subfields(ref, out),
+        _numbered_cjk_readings(ref, out),
         _caption_number_readings(ref, out),
         _section_code_readings(ref, out),
         _numbered_section_lines(ref, out),
