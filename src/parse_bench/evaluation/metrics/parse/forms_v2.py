@@ -3273,12 +3273,16 @@ def _date_parts(keys: Sequence[str], order: str = "") -> list[tuple[int, int, in
     return out
 
 
-def _is_blank(keys: Sequence[str]) -> bool:
+def _is_blank(keys: Sequence[str], text: str = "") -> bool:
     """No value: no words, a blank word (N/A, none, blank), format hints and units, printed cents (00)."""
     if not keys:
         return True
     compact = "".join(keys)
-    return compact in BLANK_WORDS or compact in ("00", "000") or all(k in HINT_WORDS for k in keys)
+    # Tokenization erases decimal separators. A zero before a decimal
+    # separator is an entered amount even when the cents are printed.
+    if compact in ("00", "000"):
+        return not re.search(r"0[ \t]*[.,][ \t]*0", text)
+    return compact in BLANK_WORDS or all(k in HINT_WORDS for k in keys)
 
 
 _CURRENCY = _rx(r"[$€£¥]|\b(?:USD|EUR|GBP|CAD|AUD|CHF|JPY)\b", re.IGNORECASE)
@@ -3291,6 +3295,8 @@ def _amount(text: str) -> str | None:
     Accounting parentheses and Unicode minus denote negative amounts. Positive
     and negative zero compare equally; identifiers and dates are not amounts.
     """
+    if re.fullmatch(r"0[ \t]*[.,][ \t]*0{1,2}", text.strip()):
+        return "0"
     text = re.sub(r"(?<=\d)[ \t]+(?=[.,]\d{2}(?:\)|$))", "", _strip(_CURRENCY.sub("", text)))
     text = re.sub(r"[ \t]*%$", "", text)
     text = re.sub(r"(?<=\d)[ \t]+(?=\d{3}(?:[ \t.,)]|$))", "", text)
@@ -3499,9 +3505,11 @@ def _compare_value(
 ) -> Verdict:
     """``compare_value`` on the reading as read."""
     exp = word_keys(expected) if expected is not None else []
-    hint_value = len(exp) == 1 and exp[0] in HINT_WORDS  # "DD" alone is a value, not a format hint
-    blank_exp = _is_blank(exp) and not hint_value
-    blank_got = _is_blank(keys) and not (hint_value and list(keys) == exp)
+    # A standalone reference such as DD or the parcel prefix 000
+    # requires a value even if the same token can be a printed hint.
+    literal = len(exp) == 1 and (exp[0] in HINT_WORDS or exp[0] in ("00", "000"))
+    blank_exp = _is_blank(exp, expected or "") and not literal
+    blank_got = _is_blank(keys, got) and not (literal and "".join(keys) == exp[0])
     if _illegible(keys):
         # the parser marked the value unreadable: nothing false is claimed, the value is lost
         if blank_exp:
@@ -4340,6 +4348,54 @@ def _range_total(it: Item, out: Out) -> Reading | None:
     return readings[0] if len(readings) == 1 else None
 
 
+def _calculation_rows(out: Out, headings: dict[tuple[str, ...], tuple[int, str, str]]) -> dict[int, Reading | None]:
+    """A heading can precede instructions and a separate 'code – amount • line' row."""
+    if not headings:
+        return {}
+    results: dict[int, Reading | None] = {}
+    amounts: Counter[int] = Counter()
+    active = None
+    for ci, c in enumerate(out.cells):
+        if c.text.startswith("#") and (not active or active[1] not in c.text):
+            active = None
+        if ":" in c.text:
+            title = tuple(word_keys(c.text.partition(":")[0]))
+            if title in headings:
+                active = headings[title]
+        if active is None or c.last < c.first:
+            continue
+        x, code, line = active
+        for start in range(c.first, c.last + 1):
+            if out.toks[start].key != code:
+                continue
+            # A second copy can omit the line ID. Count decimal amounts
+            # immediately after the field code even on those partial rows.
+            if start + 2 < len(out.toks) and out.tcell[start + 1] == out.tcell[start + 2]:
+                whole, cents = out.toks[start + 1 : start + 3]
+                cell = out.cells[out.tcell[start + 1]]
+                if whole.key.isdigit() and cell.text[whole.end : cents.start] in (".", ","):
+                    amounts[x] += 1
+            # Keep the amount together. A line ID can be in a separate
+            # column or on its own line, never in the next table row.
+            for end in range(start + 3, min(start + 7, len(out.toks))):
+                if out.toks[end].key != line or out.tcell[end] > ci + 6:
+                    continue
+                last = out.cells[out.tcell[end]]
+                if last.table != c.table or last.row != c.row or end != last.last:
+                    continue
+                cells = out.cells[ci : out.tcell[end] + 1]
+                raw = " ".join(cell.text for cell in cells)[out.toks[start].end :].strip().strip("* ")
+                raw = " ".join(raw.replace("**", "").replace("$$", "").split())
+                amount = re.fullmatch(
+                    r"\.? *([+−–—=-]?) *(\d[\d,]*\.\d{2}) *(?:[—–] *(?:line )?)?[•·⚫.]? *" + line, raw
+                )
+                if amount:
+                    sign = "-" if amount[1] in ("−", "-") else ""
+                    rd = Reading(list(range(start + 1, end)), sign + amount[2])
+                    results[x] = rd if x not in results else None
+    return {x: rd for x, rd in results.items() if amounts[x] == 1}
+
+
 def _inline_numbered_amounts(ref: Reference, out: Out, ids: Counter[str]) -> dict[int, Reading | None]:
     """Bind a flattened amount row by its exact caption, field code and line number.
 
@@ -4351,6 +4407,7 @@ def _inline_numbered_amounts(ref: Reference, out: Out, ids: Counter[str]) -> dic
         return {}
     slots: dict[str, list[tuple[int, list[str], str]]] = {}
     direct: dict[str, tuple[int, list[str]]] = {}
+    headings: dict[tuple[str, ...], tuple[int, str, str]] = {}
     for x, it in enumerate(ref.items):
         if it.kind != "text" or it.location or it.indexed_cell or it.ctx:
             continue
@@ -4366,12 +4423,17 @@ def _inline_numbered_amounts(ref: Reference, out: Out, ids: Counter[str]) -> dic
             keys.append(code)
         slots.setdefault(keys[0], []).append((x, keys, line))
         if code and line:
+            if len(keys) >= 3:
+                headings[tuple(keys[:-1])] = (x, code, line)
             slots.setdefault(line, []).append((x, [line, *keys], ""))
     if not slots:
         return {}
     results: dict[int, Reading | None] = {}
     seen: Counter[int] = Counter()
+    heading: list[str] = []
     for c in out.cells:
+        if c.table >= 0 or c.text.startswith("#"):
+            heading = []
         if c.table >= 0 or c.last < c.first:
             continue
         keys = [out.toks[j].key for j in range(c.first, c.last + 1)]
@@ -4381,6 +4443,23 @@ def _inline_numbered_amounts(ref: Reference, out: Out, ids: Counter[str]) -> dic
             if keys[: len(label)] == label:
                 seen[x] += 1
         found: list[tuple[int, Reading]] = []
+        # A calculation row can put both printed identifiers before the
+        # amount, with the caption in bold above a block of instructions.
+        if c.text.endswith(":**") and "**" in c.text:
+            heading = keys
+        if m := re.search(
+            r"(?<!\w)(\d{4,5})\**\s+(?:[+=–]\s+)?•?(\d{1,3}):\**\s+([-+−]?\d[\d,]*\.\d{2}|\[_{2,}\])\s*$", c.text
+        ):
+            if m[1] in direct:
+                x, label = direct[m[1]]
+                prefix_keys = word_keys(c.text[: m.start()])
+                if (
+                    len(label) >= 4
+                    and ref.items[x].label.startswith(f"{m[1]} ({m[2]}) ")
+                    and (heading == label[2:] or prefix_keys[-len(label[2:]) :] == label[2:])
+                ):
+                    seen[x] += 1
+                    found.append((x, _line_reading(out, c, m.start(3))))
         for x, prefix, line in slots.get(keys[0], []):
             if keys[: len(prefix)] != prefix or (line and keys[-1] != line):
                 continue
@@ -4396,7 +4475,12 @@ def _inline_numbered_amounts(ref: Reference, out: Out, ids: Counter[str]) -> dic
         if len(found) == 1:
             x, reading = found[0]
             results[x] = reading
-    return {x: rd if seen[x] == 1 else None for x, rd in results.items()}
+    final = {x: rd if seen[x] == 1 else None for x, rd in results.items()}
+    for x, rd in _calculation_rows(out, headings).items():
+        # One inline row may also match after splitting at its colon.
+        if x not in final or rd != final[x]:
+            final[x] = rd if not seen[x] else None
+    return final
 
 
 def _numbered_amount(
@@ -6554,6 +6638,16 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
             words = [t for t in rd.toks if not out.toks[t].box]
             keys = [out.toks[t].key for t in words]
             variants.append((rd, keys, rd.text))
+            # A sparse record can omit the next caption from its rules.
+            # Bound a zero-padded code by a known caption from another
+            # record, preserving every digit in the printed boxes.
+            if it.value in ("00", "000"):
+                # Reading spans end at the last token, before a closing brace.
+                plain = re.sub(r"\\?underline\{(\d)(?:\}|$)", r"\1", rd.text).replace("$", " ").strip()
+                prefix = re.match(r"(\d(?:\s*\d)*)(?:\s+\**([^\W\d_]+)\s*:|$)", plain)
+                if prefix and (not prefix[2] or "".join(word_keys(prefix[2])) in captions):
+                    digits = "".join(prefix[1].split())
+                    variants.append((rd, [digits], digits))
             _, printed_id, _ = _caption_identity(it.label)
             if printed_id and len(words) > 1:
                 first, second, last = (out.toks[t] for t in (words[0], words[1], words[-1]))
@@ -7622,7 +7716,7 @@ def _printed_ids(it: Item, out: Out, o: Occ | None) -> set[str]:
         k = out.toks[o.start - 1].key
         if _LINE_NO.match(k):
             ids.add(k)
-    if it.kind == "text" and _is_blank(word_keys(it.value or "")):
+    if it.kind == "text" and _is_blank(word_keys(it.value or ""), it.value or ""):
         _, printed_id, _ = _caption_identity(it.label)
         if printed_id and not _isdigits(printed_id):
             ids.add(printed_id)

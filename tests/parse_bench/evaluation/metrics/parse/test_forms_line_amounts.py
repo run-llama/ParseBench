@@ -31,3 +31,46 @@ def test_blank_requires_its_own_code_line_number_and_marker() -> None:
     assert score_forms(ref, "☐\nTax due 12345 + [___] 6").score == 1
     for wrong in ("12346 [___] 6", "12345 [___] 7", "12345 6", "12345 740.50 6", "12345 [___] 740.50 6"):
         assert score_forms(ref, f"Tax due {wrong}").score < 1
+
+
+@pytest.mark.parametrize("amount", ["0.00", "0,00", "0.0", "0 , 00", "0. 00"])
+def test_explicit_zero_cannot_trade_places_with_a_blank_cents_box(amount: str) -> None:
+    zero = reference_from_rules([{"type": "form_field", "label": "Balance", "value_type": "text", "value": amount}])
+    empty = reference_from_rules([{"type": "form_field", "label": "Balance", "value_type": "text", "value": None}])
+    assert zero and empty
+    assert score_forms(zero, "Balance: 0").score == 1
+    assert score_forms(zero, f"Balance: {amount}").score == 1
+    assert score_forms(empty, "Balance: [___] 00").score == 1
+    assert score_forms(zero, "Balance: [___]").score < 1
+    assert score_forms(empty, f"Balance: {amount}").score < 1
+
+
+def test_zero_padded_prefix_cannot_be_omitted_as_printed_cents() -> None:
+    ref = reference_from_rules([{"type": "form_field", "label": "Parcel prefix", "value_type": "text", "value": "000"}])
+    assert ref
+    assert score_forms(ref, "Parcel prefix: 000").score == 1
+    assert score_forms(ref, "Parcel prefix: 0 0 0").score == 1
+    assert score_forms(ref, "Parcel prefix: [___]").score < 1
+    assert score_forms(ref, "Parcel prefix: 00").score < 1
+
+
+def test_next_record_caption_bounds_a_digit_box_prefix_on_a_sparse_row() -> None:
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": label, "value_type": "text", "value": value}
+            for label, value in [("Parcel prefix", "000"), ("Parcel prefix", None), ("Section", None)]
+        ]
+    )
+    assert ref
+    boxes = r"$ \underline{0} $ $ \underline{0} $ $ \underline{0} $"
+    for digits, valid in (
+        ("0 0 0", True),
+        (boxes, True),
+        ("0 0", False),
+        ("0 0 3", False),
+        ("0 0 0 1", False),
+        ("[___]", False),
+    ):
+        row = f"Parcel prefix: {digits} Section: L J\nParcel prefix: [___] Section: [___]"
+        assert (score_forms(ref, row).score == 1) == valid
+    assert score_forms(ref, "Parcel prefix: 000 Other: 34\nParcel prefix: [___] Section: [___]").score < 1

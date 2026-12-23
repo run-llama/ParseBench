@@ -8,6 +8,7 @@ layouts leave the ordinary caption and grid readers in charge.
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections import Counter
 
 from .forms_v2 import (
@@ -1771,17 +1772,8 @@ def _numbered_cjk_readings(ref: Reference, out: Out) -> dict[int, Reading | None
             continue
         path = _rule_path(it)
         if line := re.fullmatch(r"第(\d+)行 (.+)", path):
-            for grid in out.grids:
-                for row in grid:
-                    if len(row) != 3 or min(row) < 0 or out.cells[row[1]].text.strip() != line[1]:
-                        continue
-                    caption = "".join(out.cells[row[0]].text.split())
-                    # The group number and explanatory notes may be omitted in the rule.
-                    if re.fullmatch(
-                        r"(?:[一二三四五六七八九十]+、)?" + re.escape("".join(line[2].split())) + r"(?:（.*）|\[.*\])?",
-                        caption,
-                    ) and not any(_merged_cell(out, j) for j in row):
-                        record(x, out.cells[row[2]])
+            for cell in _cjk_row_values(out, line[1], line[2]):
+                record(x, cell)
             continue
         if not re.match(r"\d+ [一-鿿ぁ-ヿ]", path):
             continue
@@ -1889,6 +1881,319 @@ def _numbered_cjk_readings(ref: Reference, out: Out) -> dict[int, Reading | None
     return results
 
 
+def _lettered_total_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
+    """'Section Caption (Total A)' can span a heading and a caption | A | amount row."""
+    results: dict[int, Reading | None] = {}
+    for x, it in enumerate(ref.items):
+        if it.kind != "text" or it.table >= 0 or it.location or it.indexed_cell:
+            continue
+        match = re.fullmatch(r"(?:(\d+\.\d+) )?(.+) \(Total ([A-Z])\)", _rule_path(it))
+        if not match:
+            continue
+        caption = word_keys(match[2])
+        for grid in out.grids:
+            if not grid or not grid[0] or grid[0][0] < 0:
+                continue
+            if match[1]:
+                heading = next(
+                    (c for c in reversed(out.cells[: grid[0][0]]) if c.table >= 0 or c.last >= c.first), None
+                )
+                if (
+                    not heading
+                    or heading.table >= 0
+                    or not re.match(r"[#*\s]*" + re.escape(match[1]) + r"(?=\s|\*)", heading.text)
+                ):
+                    continue
+            for row in grid:
+                if not 2 <= len(row) <= 4 or -1 in row:
+                    continue
+                # The reference may be joined to the caption or separated by a spacer.
+                # All words before the answer must belong to that caption and its code.
+                printed = [key for j in row[:-1] for key in _cell_keys(out, j)]
+                if not caption or printed[: len(caption)] != caption or len(printed) > len(caption) + 1:
+                    continue
+                if (
+                    x in results
+                    or printed[len(caption) :] != [match[3].lower()]
+                    or any(out.cells[j].fill for j in row[:-1])
+                    or any(_merged_cell(out, j) for j in row)
+                ):
+                    results[x] = None
+                else:
+                    results[x] = _line_reading(out, out.cells[row[-1]], 0)
+    return results
+
+
+def _lettered_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
+    """Under a numbered heading, '12A [___] 0.00' separates a description from an amount."""
+    amounts: dict[str, list[tuple[int, str]]] = {}
+    labels: dict[str, list[tuple[int, list[str]]]] = {}
+    for x, it in enumerate(ref.items):
+        if it.kind != "text" or it.table >= 0 or it.location or it.indexed_cell:
+            continue
+        if rule := re.fullmatch(r"(\d+[A-Z]) ([^—]+) — amount", _rule_path(it), re.I):
+            amounts.setdefault(rule[1], []).append((x, rule[2]))
+        elif rule := re.fullmatch(r"(\d+[A-Z]) ([^—]+ \([^)]+\))", it.label):
+            labels.setdefault(rule[1], []).append((x, word_keys(rule[2])))
+    if not amounts:
+        return {}
+    heading = ""
+    results: dict[int, Reading | None] = {}
+    seen: Counter[str] = Counter()
+    number = r"[-+−]?\d[\d,]*\.\d{2}"
+    for ci, c in enumerate(out.cells):
+        if not c.text.strip():
+            continue
+        row = re.match(r"\s*(?:-\s+)?\**(\d+[A-Z]):?\**(?:\s+|$)", c.text)
+        if c.table >= 0:
+            heading = ""
+        if not row:
+            if c.table < 0:
+                heading = c.text if re.match(r"\s*(?:-\s+)?\**\d+\**\s+", c.text) else ""
+            continue
+        code = row[1]
+        if len(amounts.get(code, [])) != 1:
+            continue
+        seen[code] += 1
+        [(x, label)] = amounts[code]
+        caption = [code[:-1], *word_keys(label)]
+        tail = c.text[row.end() :].strip()
+        if c.table >= 0:
+            # The heading can span separate number and caption cells.
+            # A two-row block may print the caption again beside the ID.
+            grid = out.grids[c.table]
+            heads = []
+            previous = grid[max(0, c.row - 2) : c.row]
+            if len(previous) == 2 and not any(
+                j >= 0 and re.match(rf"^{code[:-1]}[A-Z]\b", out.cells[j].text.strip()) for j in previous[-1]
+            ):
+                previous = previous[-1:]
+            for cells in previous:
+                for j, cell in enumerate(cells):
+                    if cell < 0 or _cell_keys(out, cell)[:1] != caption[:1]:
+                        continue
+                    title = out.cells[cell].text.strip()
+                    if _cell_keys(out, cell) == caption[:1] and j + 1 < len(cells) and cells[j + 1] >= 0:
+                        title += " " + out.cells[cells[j + 1]].text
+                    if word_keys(title.partition("(")[0]) == caption:
+                        heads.append(title)
+            cells = grid[c.row][c.col :]
+            if -1 in cells or any(out.cells[j].rowspanned for j in cells):
+                continue
+            cells = [j for j in cells if not out.cells[j].colspanned]
+            inline = tail or (out.cells[cells[1]].text.strip() if len(cells) == 3 else "")
+            named = word_keys(inline.partition("(")[0]) == caption[1:]
+            if not named and len(heads) != 1:
+                continue
+            if len(cells) == 1 and re.fullmatch(number, tail):
+                results[x] = _line_reading(out, c, row.end())
+                continue
+            if len(cells) not in (2, 3) or (len(cells) == 3 and tail) or any(k.isdigit() for k in word_keys(tail)):
+                continue
+            value = out.cells[cells[-1]]
+            if named:
+                slot = re.fullmatch(rf"\s*(?:(?:—|\[_+\]);\s*)?({number})\s*", value.text)
+                results[x] = _line_reading(out, value, slot.start(1)) if slot else None
+                continue
+            if len(cells) == 3:
+                desc = out.cells[cells[1]]
+                if any(k.isdigit() for k in _cell_keys(out, cells[1])):
+                    continue
+                for y, description in labels.get(code, []):
+                    if word_keys(heads[0])[1:] == description:
+                        results[y] = _line_reading(out, desc, 0)
+            results[x] = _line_reading(out, value, 0) if re.fullmatch(number, value.text.strip()) else None
+            continue
+        if word_keys(heading.partition("(")[0]) != caption:
+            continue
+        if not tail and (nxt := _next_cell(out, ci)) >= 0:
+            value = out.cells[nxt]
+            if re.fullmatch(number, value.text.strip()):
+                results[x] = _line_reading(out, value, 0)
+                continue
+        pair = re.fullmatch(
+            rf"(?:(\[_{{2,}}\]|[^\W\d_][^\d\[\]]{{0,160}}?)\s+)?({number}|\[_{{2,}}\])\s*", c.text[row.end() :]
+        )
+        if not pair or (pair[1] or "").rstrip().endswith(("-", "−", "+")):
+            results[x] = None
+            for y, _ in labels.get(code, []):
+                results[y] = None
+            continue
+        start = row.end() + pair.start(2)
+        results[x] = _line_reading(out, c, start)
+        for y, description in labels.get(code, []):
+            if pair[1] and word_keys(heading)[1:] == description:
+                toks = [j for j in range(c.first + 1, c.last + 1) if out.toks[j].start < start]
+                results[y] = Reading(toks, pair[1])
+    for code, count in seen.items():
+        if count > 1:
+            results[amounts[code][0][0]] = None
+            for y, _ in labels.get(code, []):
+                results[y] = None
+    return results
+
+
+def _printed_id_columns(ref: Reference, out: Out) -> dict[int, Reading | None]:
+    """Bind amount columns by printed IDs even when a row span shifts the column index."""
+    if not out.grids:
+        return {}
+    labels: dict[str, list[tuple[int, str]]] = {}
+    sections: dict[tuple[str, ...], set[str]] = {}
+    for x, it in enumerate(ref.items):
+        if it.kind != "text" or it.location or it.indexed_cell or it.table >= 0:
+            continue
+        if m := re.fullmatch(r"(\d{3}) (.+)", _rule_path(it)):
+            labels.setdefault(m[1], []).append((x, m[2]))
+            if m[2].startswith("— "):
+                sections.setdefault(tuple(word_keys(m[2][2:])), set()).add(m[1])
+    if len(labels) < 3:
+        return {}
+    codes = {code: items[0] for code, items in labels.items() if len(items) == 1}
+    titles: dict[tuple[str, ...], list[int]] = {}
+    if sections:
+        for i in range(len(out.cells)):
+            words = _cell_keys(out, i)
+            title = tuple(words[1:] if words and _isdigits(words[0]) else words)
+            if title in sections:
+                titles.setdefault(title, []).append(i)
+    active: set[str] = set()
+    targets: dict[str, list[int]] = {}
+    for grid in out.grids:
+        found: list[tuple[str, int]] = []
+        for row in grid:
+            if len(row) < 3 or -1 in row:
+                continue
+            row = [ci for ci in row if not out.cells[ci].rowspanned]
+            if len(row) < 3:
+                continue
+            # A continuation grid can omit the column headings. Require
+            # complete alternating pairs belonging to a single printed section.
+            if len(row) >= 6 and not out.cells[row[0]].text.strip():
+                row = row[1:]
+            if len(row) >= 5 and len(row) % 2 and _cell_keys(out, row[0]):
+                ids = [out.cells[ci].text.strip() for ci in row[1::2]]
+                if all(code in codes for code in ids) and not any(_merged_cell(out, ci) for ci in row[1:]):
+                    title = tuple(word_keys(codes[ids[0]][1].removeprefix("— ")))
+                    heads = titles.get(title, [])
+                    if len(heads) == 1 and heads[0] < row[0] and set(ids) <= sections[title]:
+                        found.extend(zip(ids, row[2::2], strict=True))
+                        continue
+            # A single pair ends the row. Its caption must agree with the
+            # rule independently of the trailing parenthesized instructions.
+            code = out.cells[row[-2]].text.strip()
+            if code not in codes or _merged_cell(out, row[-2]) or _merged_cell(out, row[-1]):
+                continue
+            label = codes[code][1]
+            if label.startswith("— "):
+                continue
+            title_words = word_keys(re.split(r"[\[(]", label, maxsplit=1)[0])
+            caption = word_keys(re.split(r"[\[(]", out.cells[row[-3]].text, maxsplit=1)[0])
+            if len(title_words) >= 2 and title_words == caption and any(k.isalpha() for k in title_words):
+                found.append((code, row[-1]))
+        if len({code for code, _ in found}) >= 3:
+            active.update(code for code, _ in found)
+        for code, ci in found:
+            targets.setdefault(code, []).append(ci)
+    # A shorter copy of an otherwise valid grid may repeat one amount.
+    results: dict[int, Reading | None] = {}
+    for code in active:
+        candidates = targets[code]
+        ci = candidates[0]
+        results[codes[code][0]] = (
+            Reading(_cell_tokens(out, ci), _strip(out.cells[ci].text)) if len(candidates) == 1 else None
+        )
+    return results
+
+
+def _cjk_row_values(out: Out, number: str, title: str) -> list[Cell]:
+    """Match a caption, its printed row number and the adjacent value."""
+
+    def compact(text: str) -> str:
+        return "".join(unicodedata.normalize("NFKC", text).split())
+
+    # Section ordinals and trailing instructions are optional in rule labels.
+    label = re.compile(
+        r"(?:[一二三四五六七八九十]+、)?" + re.escape(compact(title)) + r"(?:\(.*\)|\[.*\])?(?:\[_{2,}\])?"
+    )
+    values = []
+    for grid in out.grids:
+        for row in grid:
+            if len(row) < 2 or min(row) < 0 or any(out.cells[ci].rowspanned for ci in row):
+                continue
+            # A wide caption can span columns or leave padding before the
+            # number. The number and amount must own separate unmerged cells.
+            caption = out.cells[row[0]].text
+            if len(row) == 2:
+                caption, sep, code = caption.rstrip().rpartition(" ")
+                if not sep or code != number:
+                    continue
+                pos = 1
+            else:
+                pos = next((i + 1 for i in range(1, len(row)) if out.cells[row[i]].text.strip()), len(row))
+                if pos >= len(row) or out.cells[row[pos - 1]].text.strip() != number or _merged_cell(out, row[pos - 1]):
+                    continue
+                if any(out.cells[ci].text.strip() for ci in row[pos + 1 :]):
+                    continue
+            if not _merged_cell(out, row[pos]) and label.fullmatch(compact(caption)):
+                values.append(out.cells[row[pos]])
+
+    # Flattened rows keep all three components on consecutive nonempty lines.
+    lines = [c for c in out.cells if c.text.strip()]
+    for i, c in enumerate(lines[1:-1], 1):
+        if c.table >= 0 or c.text.strip() != number:
+            continue
+        before, after = lines[i - 1], lines[i + 1]
+        # A final bare number can be a page footer under an empty grid.
+        if i + 2 == len(lines) and after.text.strip().isdigit():
+            continue
+        if (
+            before.table < 0
+            and after.table < 0
+            and label.fullmatch(compact(before.text))
+            and re.fullmatch(r"[-+]?\d[\d,.]*|\[_{2,}\]", after.text.strip())
+        ):
+            values.append(after)
+    return values
+
+
+def _trailing_code_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
+    """Match 'Caption (printed instruction) | amount | 12A' across cells or lines."""
+    titles: dict[tuple[str, ...], list[tuple[int, str]]] = {}
+    for x, it in enumerate(ref.items):
+        if it.kind != "text" or it.ctx or it.table >= 0 or it.location or it.indexed_cell:
+            continue
+        if m := re.fullmatch(r"(\d+[A-Z]) ([^—]+)", it.label):
+            titles.setdefault(tuple(word_keys(m[2])), []).append((x, m[1]))
+    if not titles or not ref.page_text:
+        return {}
+    paper = " " + " ".join(word_keys(ref.page_text)) + " "
+    cells = [c for c in out.cells if not c.colspanned and (c.table >= 0 or c.text.strip())]
+    results: dict[int, Reading | None] = {}
+    for i, c in enumerate(cells):
+        code = c.text.strip()
+        if i < 2 or not re.fullmatch(r"\d+[A-Z]", code):
+            continue
+        caption, amount = cells[i - 2 : i]
+        if (caption.table, caption.row) != (c.table, c.row) or (amount.table, amount.row) != (c.table, c.row):
+            continue
+        if not re.fullmatch(r"[-+−]?\d[\d,]*\.\d{2}", amount.text.strip()):
+            continue
+        text = caption.text.strip()
+        if text.startswith("(") and c.table < 0 and i >= 3 and cells[i - 3].table < 0:
+            text = cells[i - 3].text + " " + text
+        note = re.search(r"\([^()]+\)[.\s]*$", text)
+        if not note:
+            continue
+        matches = titles.get(tuple(word_keys(text[: note.start()])), [])
+        if len(matches) != 1:
+            continue
+        [(x, expected)] = matches
+        if " " + " ".join(word_keys(text + " " + expected)) + " " not in paper:
+            continue
+        results[x] = _line_reading(out, amount, 0) if code == expected and x not in results else None
+    return results
+
+
 def structured_readings(
     ref: Reference, out: Out, groups: dict[tuple[str, str, str], dict[str, list[int]]]
 ) -> dict[int, Reading | None]:
@@ -1901,6 +2206,10 @@ def structured_readings(
         _repeated_line_blocks(ref, out),
         _adjacent_subfields(ref, out),
         _numbered_cjk_readings(ref, out),
+        _lettered_total_readings(ref, out),
+        _lettered_amounts(ref, out),
+        _trailing_code_amounts(ref, out),
+        _printed_id_columns(ref, out),
         _caption_number_readings(ref, out),
         _section_code_readings(ref, out),
         _numbered_section_lines(ref, out),

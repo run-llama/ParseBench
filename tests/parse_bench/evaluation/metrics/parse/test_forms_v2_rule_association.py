@@ -467,9 +467,15 @@ def test_prefix_recovery_preserves_explicit_spouse_context() -> None:
         ),
         (
             "25B Previous Employer, if applicable",
-            "0.00",
+            "",
             "Previous Employer, if applicable: 25B",
             "Previous Employer, if applicable: 250.00",
+        ),
+        (
+            "25B Previous Employer, if applicable",
+            "0.00",
+            "Previous Employer, if applicable: 25B 0.00",
+            "Previous Employer, if applicable: 25B",
         ),
     ],
 )

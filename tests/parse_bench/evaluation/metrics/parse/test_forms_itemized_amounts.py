@@ -1,0 +1,102 @@
+"""Printed field IDs distinguish a missing amount from a literal zero."""
+
+from parse_bench.evaluation.metrics.parse.forms_v2 import reference_from_rules, score_forms
+
+
+def test_repeated_code_in_prose_cannot_supply_a_missing_or_wrong_amount() -> None:
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": "12345 (12) Annual rebate", "value_type": "text", "value": "0.00"},
+            {"type": "form_field", "label": "12346 (13) Closing balance", "value_type": "text", "value": "20.00"},
+        ]
+    )
+    assert ref
+    md = "**Annual rebate:**\nEnter 0 on line 12345. **12345** – •12: 0.00\nClosing balance 12346 = 13: 20.00"
+    assert score_forms(ref, md).score == 1
+    assert score_forms(ref, md.replace("0.00\n", "[___]\n")).score < 1
+    assert score_forms(ref, md.replace("•12", "•13")).score < 1
+    assert score_forms(ref, md.replace("**12345**", "**12347**")).score < 1
+    assert score_forms(ref, md.replace("20.00", "-20.00")).score < 1
+    assert score_forms(ref, md + "\nClosing balance 12346 = 13: 10.00").score < 1
+
+
+def test_itemized_description_blank_does_not_replace_a_zero_amount() -> None:
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": "14A Allowances (specify)", "value_type": "text", "value": None},
+            {"type": "form_field", "label": "14A Allowances — amount", "value_type": "text", "value": "0.00"},
+            {"type": "form_field", "label": "14B Allowances — amount", "value_type": "text", "value": "550.00"},
+        ]
+    )
+    assert ref
+    md = "14 Allowances *(specify)*\n14A [___] 0.00\n14B Travel 550.00"
+    assert score_forms(ref, md).score == 1
+    assert score_forms(ref, md.replace("[___]", "Bonus")).score < 1
+    assert score_forms(ref, md.replace("0.00\n", "[___]\n")).score < 1
+    assert score_forms(ref, md.replace("14A", "14B")).score < 1
+    assert score_forms(ref, md.replace("14 Allowances", "15 Allowances")).score < 1
+    assert score_forms(ref, md.replace("550.00", "-550.00")).score < 1
+    assert score_forms(ref, md + "\n14A [___] 50.00").score < 1
+
+
+def test_amount_between_code_and_line_number_is_bound_to_one_row_only() -> None:
+    ref = reference_from_rules(
+        [{"type": "form_field", "label": "12345 (12) Annual rebate", "value_type": "text", "value": "0.00"}]
+    )
+    assert ref
+    heading = "## Annual rebate:\nEnter 0 on line 12345 if excluded.\n"
+    row = "<tr><td>12345</td><td>–</td><td>0.00</td><td>•12</td></tr>"
+    md = heading + "<table>" + row + "</table>"
+    assert score_forms(ref, md).score == 1
+    assert score_forms(ref, heading + "12345 − 0.00 • **12**").score == 1
+    assert score_forms(ref, "Annual rebate: 12345 + 0.00 12").score == 1
+    assert score_forms(ref, md.replace("0.00", "[___]")).score < 1
+    assert score_forms(ref, md.replace("0.00", "1.00")).score < 1
+    assert score_forms(ref, md.replace("•12", "•13")).score < 1
+    assert score_forms(ref, md.replace("<td>0.00", "</tr><tr><td>0.00")).score < 1
+    assert score_forms(ref, md + "\n12345 – 1.00").score < 1
+
+
+def test_lettered_grid_requires_an_amount_in_the_same_row_under_its_own_heading() -> None:
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": "12A Rebates (specify)", "value_type": "text", "value": None},
+            {"type": "form_field", "label": "12A Rebates — amount", "value_type": "text", "value": "0.00"},
+            {"type": "form_field", "label": "12B Rebates — amount", "value_type": "text", "value": "56.00"},
+        ]
+    )
+    assert ref
+    md = "| 12 | Rebates (specify) | |\n| 12A | | 0.00 |\n| 12B | Travel | 56.00 |"
+    assert score_forms(ref, md).score == 1
+    assert score_forms(ref, md.replace("0.00", "[___]")).score < 1
+    assert score_forms(ref, md.replace("0.00", "").replace("Travel", "0.00")).score < 1
+    assert score_forms(ref, md.replace("12A | |", "12A | Other |")).score < 1
+    assert score_forms(ref, md.replace("12 | Rebates", "13 | Rebates")).score < 1
+    assert score_forms(ref, md + "\n| 12A | | 20.00 |").score < 1
+
+
+def test_standalone_lettered_code_does_not_borrow_zero_from_the_next_item() -> None:
+    ref = reference_from_rules(
+        [{"type": "form_field", "label": "12A Rebates — amount", "value_type": "text", "value": "0.00"}]
+    )
+    assert ref
+    md = "**12** Rebates (specify)\n**12A**\n0.00\n12B\n0.00"
+    assert score_forms(ref, md).score == 1
+    assert score_forms(ref, md.replace("0.00\n12B", "12B")).score < 1
+    assert score_forms(ref, md.replace("0.00\n12B", "[___]\n12B")).score < 1
+
+
+def test_printed_instructions_do_not_supply_or_hide_a_trailing_code_amount() -> None:
+    caption = "Balance carried forward: Amount 6A less amount 6B"
+    note = '(enter "0" if negative)'
+    ref = reference_from_rules(
+        [{"type": "form_field", "label": "6C " + caption, "value_type": "text", "value": "0.00"}]
+    )
+    assert ref
+    ref.page_text = f"{caption}\n{note} 6C"
+    for md in [f"{caption}\n\n{note}\n\n0.00\n\n6C", f"| {caption} {note} | 0.00 | 6C |"]:
+        assert score_forms(ref, md).score == 1
+        assert score_forms(ref, md.replace("0.00", "0.01")).score < 1
+        assert score_forms(ref, md.replace("0.00", "")).score < 1
+        assert score_forms(ref, md.replace("6C", "6D")).score < 1
+        assert score_forms(ref, md + "\n" + md.replace("0.00", "0.01")).score < 1

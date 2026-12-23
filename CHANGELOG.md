@@ -10,6 +10,7 @@ All notable changes to `parse-bench` are recorded here. The format follows
 - Forms scores can change on saved predictions. Rescore each system with the same scorer and dataset revision. The weights and annotations are unchanged.
 - Use printed section numbers, field codes, table headings and row spans to distinguish repeated fields, signatures and checkbox options. A numbered question above a grid can identify the row. Explicit blanks preserve position when a row becomes a list.
 - Separate printed examples, column numbers and units from entered amounts. Use printed date masks to resolve day and month order. Keep each period with the year and amount in its column.
+- Distinguish an entered decimal zero from an empty amount with printed cents. Require literal zero-padded identifiers when the form specifies them.
 
 ## [2.3.0] - 2026-12-18
 

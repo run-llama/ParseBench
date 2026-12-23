@@ -52,3 +52,32 @@ def test_phonetic_line_does_not_replace_name_on_following_line() -> None:
     assert score_forms(ref, md).score == 1
     assert score_forms(ref, md.replace("井上", "森")).score < 1
     assert score_forms(ref, md.replace("8", "9")).score < 1
+
+
+def test_row_number_after_wide_caption_keeps_a_decimal_zero_distinct_from_blank() -> None:
+    ref = reference_from_rules(
+        [{"type": "form_field", "label": "第9行 （一）费用", "value_type": "text", "value": "0.00"}]
+    )
+    assert ref
+    md = '<table><tr><td colspan="3">(一)费用(含税)</td><td>9</td><td>0.00</td></tr></table>'
+    assert score_forms(ref, md).score == 1
+    assert score_forms(ref, md.replace("0.00", "")).score < 1
+    assert score_forms(ref, md.replace("0.00", "15.00")).score < 1
+    assert score_forms(ref, md.replace(">9<", ">8<")).score < 1
+    assert score_forms(ref, md.replace("费用", "收入")).score < 1
+    assert score_forms(ref, md + md.replace("0.00", "15.00")).score < 1
+
+
+def test_separated_row_number_uses_only_the_immediate_amount() -> None:
+    ref = reference_from_rules([{"type": "form_field", "label": "第8行 费用", "value_type": "text", "value": "78.00"}])
+    assert ref
+    md = "费用\n\n8\n\n78.00"
+    assert score_forms(ref, md).score == 1
+    assert score_forms(ref, md.replace("8\n", "9\n")).score < 1
+    assert score_forms(ref, md.replace("78.00", "收入\n9\n78.00")).score < 1
+
+
+def test_page_number_under_an_empty_form_cannot_supply_a_missing_amount() -> None:
+    ref = reference_from_rules([{"type": "form_field", "label": "第8行 费用", "value_type": "text", "value": "1.00"}])
+    assert ref
+    assert score_forms(ref, "费用\n8\n1").score < 1
