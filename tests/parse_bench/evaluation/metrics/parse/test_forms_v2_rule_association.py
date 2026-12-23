@@ -1038,3 +1038,173 @@ def test_rowspanning_instruction_does_not_move_age_to_an_adjacent_column() -> No
     )
     assert score_forms(ref, md).score == 1
     assert score_forms(ref, md.replace("62</td></tr>", "63</td></tr>")).score < 1
+
+
+def test_stacked_numbered_headers_select_the_right_subrow_and_preserve_explicit_blanks() -> None:
+    ref = reference_from_rules([field("AA2 col. 1 — Gross", ""), field("AA2 col. 3 — Net", "87")])
+    assert ref is not None
+    md = (
+        '<table><tr><th rowspan="2"></th><th>1 Gross</th><th>2 Fee</th></tr>'
+        '<tr><th colspan="2">3 Net</th></tr>'
+        '<tr><td rowspan="2">AA1</td><td>12</td><td>13</td></tr><tr><td colspan="2">50</td></tr>'
+        '<tr><td rowspan="2">AA2</td><td>[___] ,00</td><td>90</td></tr><tr><td colspan="2">87</td></tr></table>'
+    )
+    assert score_forms(ref, md).score == 1
+    for wrong in (
+        md.replace("[___]", "45"),
+        md.replace("87", "78"),
+        md.replace("AA1", "AA2"),
+        md.replace("3 Net", "4 Net"),
+        md.replace("AA2", "AA3"),
+    ):
+        assert score_forms(ref, wrong).score < 1
+
+
+def test_repeated_caption_uses_printed_block_numbers_even_in_reverse_rule_order() -> None:
+    ref = reference_from_rules(
+        [
+            field(["Part B", "3. Name of institution"], "River College"),
+            field("Part B — 2. Name of institution", "Lake College"),
+        ]
+    )
+    assert ref is not None
+    a = "2. Highest qualification: Master\n[ ] Part time [x] Full time\nName of institution (City / Province): "
+    b = "3. First degree: Bachelor\n[ ] Part time [x] Full time\nName of institution (City / Province): "
+    md = "## Part B — Education\n" + a + "Lake College\n" + b + "River College"
+    assert score_forms(ref, md).score == 1
+    swapped = md.replace("Lake", "@@").replace("River", "Lake").replace("@@", "River")
+    assert len([e for e in score_forms(ref, swapped).events if e.cls == "critical"]) == 2
+    assert score_forms(ref, md.replace("3. First", "2. First")).score < 1
+    assert score_forms(ref, md.replace("River College", "")).score < 1
+    assert score_forms(ref, md.replace("Part B", "Part D")).score < 1
+
+
+def test_flattened_column_names_own_their_signed_amount_after_printed_cents() -> None:
+    ref = reference_from_rules(
+        [field("6 - Taxable income — Member", "-1,200"), field(["6 - Taxable income", "Partner"], "2,900")]
+    )
+    assert ref is not None
+    md = "**6 - Earnings**\nTaxable income .00 Partner: 2,900\nTaxable income .00 Member: -1,200"
+    assert score_forms(ref, md).score == 1
+    assert score_forms(ref, md.replace("-1,200", "1,200")).score < 1
+    assert score_forms(ref, md.replace("Partner", "@@").replace("Member", "Partner").replace("@@", "Member")).score < 1
+    assert score_forms(ref, md + "\nTaxable income .00 Member: 680").score < 1
+
+
+def test_signature_ordinal_belongs_to_the_rowspan_owner() -> None:
+    ref = reference_from_rules(
+        [field("Signer(2) Signature (1)", False, "signature"), field("Signer(2) Signature (2)", True, "signature")]
+    )
+    assert ref is not None
+    md = (
+        "<table><tr><th>Details</th><th>Signature</th></tr>"
+        '<tr><td rowspan="2">Signer(1) Name: Blue</td><td>(1) [signature: Blue]</td></tr><tr><td>(2) [___]</td></tr>'
+        '<tr><td rowspan="2">Signer(2) Name: Red</td><td>(1) [___]</td></tr><tr><td>(2) [signature: Red]</td></tr>'
+        "</table>"
+    )
+    assert score_forms(ref, md).score == 1
+    assert any(
+        e.kind == "signature invented"
+        for e in score_forms(ref, md.replace("(1) [___]", "(1) [signature: Blue]")).events
+    )
+    assert score_forms(ref, md.replace("signature: Red", "___")).score < 1
+
+
+def test_grouped_checkbox_header_binds_only_its_numbered_row_and_parent_band() -> None:
+    ref = reference_from_rules(
+        [
+            field("51 — Site 2 — Local — Solar", True, "checkbox"),
+            field("51 — Site 1 — Local — Solar", False, "checkbox"),
+        ]
+    )
+    assert ref is not None
+    md = (
+        '**51 Power**\n<table><tr><th rowspan="2"></th><th colspan="2">Local</th><th>Remote</th></tr>'
+        "<tr><th>Solar</th><th>Wind</th><th>Solar</th></tr>"
+        "<tr><td>Site 1</td><td>[ ]</td><td>[x]</td><td>[x]</td></tr>"
+        "<tr><td>Site 2</td><td>[x]</td><td>[ ]</td><td>[ ]</td></tr></table>"
+    )
+    assert score_forms(ref, md).score == 1
+    assert score_forms(ref, md.replace("Site 2</td><td>[x]", "Site 2</td><td>[ ]")).score < 1
+    assert score_forms(ref, md.replace("Site 2", "Site 1")).score < 1
+    assert score_forms(ref, md.replace("51 Power", "52 Power")).score < 1
+
+
+def test_parallel_numbered_slots_under_one_caption_do_not_share_a_blank() -> None:
+    ref = reference_from_rules([field("412. Deduction for equipment", ""), field("411. Deduction for equipment", "12")])
+    assert ref is not None
+    md = "**Deduction for equipment**\n411. 12\n412. [___]"
+    assert score_forms(ref, md).score == 1
+    assert score_forms(ref, md.replace("[___]", "15")).score < 1
+    assert score_forms(ref, md.replace("412. [___]", "")).score < 1
+    assert score_forms(ref, md.replace("412.", "411.")).score < 1
+
+
+def test_numbered_subfields_consume_only_their_own_slot_in_a_coded_list() -> None:
+    ref = reference_from_rules(
+        [
+            field(["C", "Year of entry child 2 (F)"], "2019"),
+            field("C — Year of entry child 3 (F)", ""),
+            field("C — Year of entry child 4 (F)", ""),
+        ]
+    )
+    assert ref is not None
+    md = "## C Details\nNumber of entries .... F 2\nYear of entry .... 2011 2019 [___] [___]"
+    assert score_forms(ref, md).score == 1
+    assert score_forms(ref, md.replace("2019", "2018")).score < 1
+    assert score_forms(ref, md.replace("F 2", "G 2")).score < 1
+    assert score_forms(ref, md.replace(" [___] [___]", " [___]")).score < 1
+    assert score_forms(ref, md.replace(" [___] [___]", " [___] 2020")).score < 1
+
+
+def test_unlabelled_parallel_blanks_require_one_marker_per_column() -> None:
+    ref = reference_from_rules([field("5 - Annual fee — Buyer", ""), field("5 - Annual fee — Seller", "")])
+    assert ref is not None
+    one = "**5 - Charges**\nAnnual fee .00 [___]"
+    assert score_forms(ref, one + "\nAnnual fee .00 [___]").score == 1
+    assert score_forms(ref, one).score < 1
+    assert score_forms(ref, one + "\nAnnual fee .00 80").score < 1
+
+
+def test_banded_text_header_uses_row_owner_for_reordered_rows() -> None:
+    ref = reference_from_rules(
+        [field("45 — Team 1 — Division name", "North"), field(["45", "Team 2", "Division name"], "South")]
+    )
+    assert ref is not None
+    md = (
+        '**45 Locations**\n<table><tr><th></th><th colspan="2">Location</th></tr>'
+        "<tr><th></th><th>Division name</th><th>Office</th></tr>"
+        "<tr><td>Team 2</td><td>South</td><td>North</td></tr>"
+        "<tr><td>Team 1</td><td>North</td><td>South</td></tr></table>"
+    )
+    assert score_forms(ref, md).score == 1
+    assert score_forms(ref, md.replace("Team 2", "Team 3")).score < 1
+    assert score_forms(ref, md.replace("Team 2</td><td>South", "Team 2</td><td>North")).score < 1
+
+
+def test_ordinal_numbers_together_in_a_signature_cell_are_not_invented_signatures() -> None:
+    ref = reference_from_rules(
+        [field("Signer(2) Signature (1)", False, "signature"), field("Signer(2) Signature (2)", False, "signature")]
+    )
+    assert ref is not None
+    md = "| Details | Signature |\n| Signer(2) Name: Blue | (1) (2) |"
+    assert not any(e.kind == "signature invented" for e in score_forms(ref, md).events)
+
+
+def test_separate_printed_number_strip_does_not_turn_repeated_ids_into_amounts() -> None:
+    ref = reference_from_rules([field("AB2 col. 1 — Gross income", "")])
+    assert ref is not None
+    md = "| | Gross income | Fee |\n| | 1 | 2 |\n| AB1 | ,00 | ,00 |\n| AB2 | 1 ,00 | 2 ,00 |"
+    assert not any(e.kind == "invented value" for e in score_forms(ref, md).events)
+
+
+def test_percent_header_under_a_spanning_caption_is_distinct_from_a_bare_number() -> None:
+    ref = reference_from_rules([field("AA1 col. 5 — Share %", "")])
+    assert ref is not None
+    md = (
+        '<table><tr><th rowspan="2"></th><th colspan="2">Share</th></tr>'
+        "<tr><th>4 Days</th><th>5 %</th></tr><tr><td>AA1</td><td>10</td><td>[___]</td></tr></table>"
+    )
+    assert score_forms(ref, md).score == 1
+    assert score_forms(ref, md.replace("[___]", "20")).score < 1
+    assert score_forms(ref, md.replace("5 %", "5")).score < 1

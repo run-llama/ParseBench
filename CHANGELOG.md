@@ -10,6 +10,7 @@ All notable changes to `parse-bench` are recorded here. The format follows
 - Forms scores can change on saved predictions. Rescore each system with the same scorer and dataset revision. The weights and annotations are unchanged.
 - Forms now pairs numbered checkbox choices with leading or trailing marks, reads lettered table columns and dotted field IDs, and separates bold line numbers from amounts. A printed day/month mask now distinguishes otherwise ambiguous dates.
 - A single annotated Yes or No can use both printed options to locate its mark. Numbered questions above a grid can identify repeated rows, and inline totals can follow a printed range of box numbers.
+- Forms now uses printed row and column numbers for stacked tables, parent headers for checkbox groups, and row spans for numbered signatures. Repeated captions can use their numbered block or column name. Explicit blanks preserve position in numbered fields and lists.
 
 ## [2.3.0] - 2026-12-18
 

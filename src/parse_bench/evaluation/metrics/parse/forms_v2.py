@@ -5188,6 +5188,279 @@ def _numbered_grid_slot(it: Item, out: Out) -> tuple[int, int] | None:
     return (-1, 0) if matches or conflict else None
 
 
+def _rule_path(it: Item) -> str:
+    return " — ".join([*it.ctx.split(" > "), it.label]) if it.ctx else it.label
+
+
+def _header_path(out: Out, grid: list[list[int]], row: int, col: int) -> list[list[str]]:
+    """Read the printed path above one column, resolving its horizontal header bands."""
+    path = []
+    for cells in grid[:row]:
+        if col >= len(cells) or cells[col] < 0:
+            continue
+        left = col
+        while left and cells[left] >= 0 and out.cells[cells[left]].colspanned:
+            left -= 1
+        if cells[left] >= 0 and (keys := _cell_keys(out, cells[left])):
+            path.append(keys)
+    return path
+
+
+def _stacked_column(out: Out, row_id: str, column: str, caption: str) -> int | None:
+    """Map 'AA2 col. 3 — Net' through a numbered header to a stacked data row."""
+    matches = []
+    for grid in out.grids:
+        # A blank, vertically merged stub spans the header. Each data stub
+        # spans its own block, whose subrows share the header's bottom edge.
+        if not grid or not grid[0] or grid[0][0] < 0 or _cell_keys(out, grid[0][0]):
+            continue
+        start = next((r for r, cells in enumerate(grid) if cells and cells[0] >= 0 and _cell_keys(out, cells[0])), 0)
+        if not start:
+            continue
+        for r, cells in enumerate(grid):
+            if not cells or cells[0] < 0 or _cell_keys(out, cells[0]) != [row_id]:
+                continue
+            end = r + 1
+            while end < len(grid) and grid[end] and grid[end][0] >= 0 and out.cells[grid[end][0]].rowspanned:
+                end += 1
+            if end - r > start:
+                continue
+            for offset in range(end - r):
+                h = start - (end - r) + offset
+                targets = grid[r + offset]
+                if len(targets) != len(grid[h]) or -1 in targets or -1 in grid[h]:
+                    continue
+                for col in range(1, len(targets)):
+                    top = h
+                    while top and col < len(grid[top]) and grid[top][col] >= 0 and out.cells[grid[top][col]].rowspanned:
+                        top -= 1
+                    if col >= len(grid[top]) or grid[top][col] < 0:
+                        continue
+                    title = _cell_keys(out, grid[top][col])
+                    if title[:1] != [column]:
+                        continue
+                    target = targets[col]
+                    if out.cells[target].rowspanned or out.cells[target].colspanned:
+                        continue
+                    # A split header can place a shared caption above the
+                    # number. A percent sign identifies a unit, whereas a strip
+                    # of bare numbers may be repeated as IDs in the body.
+                    ancestors = _header_path(out, grid, top, col)
+                    if title[1:] != word_keys(caption) and (
+                        not ancestors or ancestors[-1] + title[1:] != word_keys(caption)
+                    ):
+                        continue
+                    if len(title) == 1 and not (caption.endswith("%") and "%" in out.cells[grid[top][col]].text):
+                        matches.append(-1)
+                        continue
+                    if any(
+                        out.cells[a].colspanned != out.cells[b].colspanned
+                        for a, b in zip(grid[h], targets, strict=True)
+                    ):
+                        continue
+                    matches.append(target)
+    return matches[0] if len(matches) == 1 else -1 if matches else None
+
+
+def _banded_slot(out: Out, section: str, row_label: str, columns: list[str], checkbox: bool) -> int | None:
+    """Find a specific row and leaf under the printed question and optional parent column."""
+    targets = []
+    for grid in out.grids:
+        if not grid or not grid[0] or grid[0][0] < 0:
+            continue
+        heading = next((c for c in reversed(out.cells[: grid[0][0]]) if c.last >= c.first), None)
+        if heading is None or heading.table >= 0 or out.toks[heading.first].key != section:
+            continue
+        row = word_keys(row_label)
+        start = next(
+            (
+                r
+                for r, cells in enumerate(grid)
+                if cells and cells[0] >= 0 and _cell_keys(out, cells[0])[:-1] == row[:-1]
+            ),
+            0,
+        )
+        if not start:
+            continue
+        for cells in grid[start:]:
+            if not cells or cells[0] < 0 or _cell_keys(out, cells[0]) != row:
+                continue
+            for col, ci in enumerate(cells[1:], 1):
+                if ci < 0 or _merged_cell(out, ci):
+                    continue
+                headers = _header_path(out, grid, start, col)
+                if headers[-len(columns) :] == [word_keys(c) for c in columns]:
+                    targets.append(ci)
+    if len(targets) != 1:
+        return -1 if targets else None
+    if not checkbox:
+        return targets[0]
+    cell = out.cells[targets[0]]
+    return targets[0] if cell.first == cell.last and out.toks[cell.first].box else -1
+
+
+def _signature_slot(out: Out, owner: str, header: str, ordinal: str) -> int | None:
+    """Resolve a repeated signature ordinal inside a single applicant's row span."""
+    targets = []
+    for grid in out.grids:
+        if not grid:
+            continue
+        cols = [col for col, ci in enumerate(grid[0]) if ci >= 0 and _cell_keys(out, ci) == word_keys(header)]
+        if len(cols) != 1:
+            continue
+        col = cols[0]
+        active = False
+        for ri, row in enumerate(grid[1:], 1):
+            if not row or row[0] < 0:
+                active = False
+                continue
+            if not out.cells[row[0]].rowspanned:
+                # A single collapsed cell can include ordinals from
+                # several lines. Require a real span and one local ordinal.
+                active = (
+                    ri + 1 < len(grid)
+                    and bool(grid[ri + 1])
+                    and grid[ri + 1][0] >= 0
+                    and out.cells[grid[ri + 1][0]].rowspanned
+                    and _cell_keys(out, row[0])[: len(word_keys(owner))] == word_keys(owner)
+                )
+            if (
+                active
+                and col < len(row)
+                and row[col] >= 0
+                and len(re.findall(r"\(\d+\)", out.cells[row[col]].text)) == 1
+                and re.match(r"\s*\(" + ordinal + r"\)\s+", out.cells[row[col]].text)
+            ):
+                targets.append(row[col])
+    return targets[0] if len(targets) == 1 else -1 if targets else None
+
+
+def _line_reading(out: Out, c: Cell, offset: int) -> Reading:
+    toks = [j for j in range(c.first, c.last + 1) if out.toks[j].start >= offset]
+    return Reading(toks, _strip(c.text[offset:]))
+
+
+def _scoped_line_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
+    """Bind repeated labels to printed owners before comparing any answers.
+
+    Each keyed group has sibling rules with different owners. A recognized
+    group with a missing or duplicate owner leaves that field unresolved.
+    """
+    if ref.source != "rules":
+        return {}
+    groups: dict[tuple[str, str, str], dict[str, list[int]]] = {}
+    for x, it in enumerate(ref.items):
+        if it.kind != "text" or it.location or it.indexed_cell:
+            continue
+        path = _rule_path(it)
+        if m := re.fullmatch(r"(Part \w+) — (\d+)\. (.+)", path):
+            group = ("block", m[1], m[3])
+            owner = m[2]
+        elif m := re.fullmatch(r"(\d+) - ([^—]+) — ([^—]+)", path):
+            group = ("column", m[1], m[2])
+            owner = m[3]
+        elif m := re.fullmatch(r"(\d{2,4})\. (.+)", path):
+            group = ("line", "", m[2])
+            owner = m[1]
+        elif m := re.fullmatch(r"([A-Z]) — (.+) ([1-9]\d?) \(([A-Z])\)", path):
+            group = ("list", m[1] + m[4], m[2])
+            owner = m[3]
+        else:
+            continue
+        groups.setdefault(group, {}).setdefault(owner, []).append(x)
+    results: dict[int, Reading | None] = {}
+    for (kind, section, caption), siblings in groups.items():
+        if len(siblings) < 2 or any(len(xs) != 1 for xs in siblings.values()):
+            continue
+        keys = word_keys(caption)
+        if len(keys) < 2:
+            continue
+        candidates: dict[str, list[Reading]] = {}
+        active = False
+        block = ""
+        previous = ""
+        blanks: list[int] = []
+        for ci, c in enumerate(out.cells):
+            if c.table >= 0:
+                if kind == "line":
+                    active = False
+                block = previous = ""
+                continue
+            if c.last < c.first:
+                continue
+            words = _cell_keys(out, ci)
+            if kind == "line":
+                # One caption followed by several numbered amounts or
+                # explicit blanks. A new caption ends the run.
+                number = re.fullmatch(r"\s*(\d{2,4})\.\s+(\[_{2,}\]|[-+−]?\d[\d .,]*)\s*", c.text)
+                if active and number and number[1] in siblings:
+                    candidates.setdefault(number[1], []).append(_line_reading(out, c, number.start(2)))
+                else:
+                    active = words == keys
+            elif kind == "column":
+                if heading := re.match(r"^[#* ]*(\d+)\s+-\s+", c.text):
+                    active = heading[1] == section
+                if (
+                    active
+                    and c.text.rstrip().endswith("]")
+                    and (blank := re.fullmatch(r"(.+?)\s+(?:[.,]00\s+)?\[_{2,}\]\s*", c.text))
+                ):
+                    if word_keys(blank[1]) == keys:
+                        blanks.append(ci)
+                if active and ":" in c.text:
+                    label, _, _ = c.text.partition(":")
+                    prefix = word_keys(re.sub(r"\s+[.,]00\s+", " ", label))
+                    for owner in siblings:
+                        if prefix == keys + word_keys(owner):
+                            candidates.setdefault(owner, []).append(_line_reading(out, c, len(label) + 1))
+            elif kind == "block":
+                if re.match(r"^[* ]*part\s+\w+\b", c.text, re.I) or c.text.startswith("#"):
+                    active = words[:2] == word_keys(section)
+                    block = ""
+                if not active:
+                    continue
+                if number := re.match(r"^[* ]*(\d+)\.\s+", c.text):
+                    block = number[1]
+                # A parenthesized instruction can separate the printed
+                # caption from the colon that introduces its answer.
+                if block in siblings and ":" in c.text:
+                    label, _, _ = c.text.partition(":")
+                    if word_keys(re.sub(r"\s*\([^()]*\)\s*$", "", label)) == keys:
+                        candidates.setdefault(block, []).append(_line_reading(out, c, len(label) + 1))
+            else:
+                if c.text.startswith("#"):
+                    active = words[:1] == [section[0].lower()]
+                # The preceding count line ends in the code and a count.
+                # Preserve every explicit blank as one positional slot.
+                # Split once from the right. Dot leaders can be extremely
+                # long on OCR output, especially in flattened HTML tables.
+                leader, dots, tail = c.text.rpartition("..")
+                if active and previous == section[1] and dots and word_keys(leader) in (keys, keys[:-1]):
+                    slots = list(re.finditer(r"\S+", tail))
+                    if len(word_keys(leader)) >= 2 and all(re.fullmatch(r"\d{4}|\[_{2,}\]", slot[0]) for slot in slots):
+                        for index, slot in enumerate(slots, 1):
+                            start = len(leader) + 2 + slot.start()
+                            tokens = [t for t in range(c.first, c.last + 1) if out.toks[t].start == start]
+                            candidates.setdefault(str(index), []).append(Reading(tokens, slot[0]))
+                code = re.fullmatch(r"\s*([A-Z])\s+(?:\d+|\[_{2,}\])\s*", tail) if dots else None
+                previous = code[1] if code else ""
+        # No column names are needed when every sibling has an explicit
+        # empty slot and all the lines are adjacent and interchangeable.
+        if (
+            not candidates
+            and len(blanks) == len(siblings)
+            and all(_next_cell(out, a) == b for a, b in zip(blanks, blanks[1:], strict=False))
+        ):
+            candidates = {owner: [Reading([], "")] for owner in siblings}
+        if kind == "column" and candidates.keys() != siblings.keys():
+            continue
+        if candidates.keys() & siblings.keys():
+            for owner, [x] in siblings.items():
+                readings = candidates.get(owner, [])
+                results[x] = readings[0] if len(readings) == 1 else None
+    return results
+
+
 def _rule_table_slots(ref: Reference, out: Out) -> tuple[dict[int, int], set[int], dict[int, int]]:
     """Resolve explicit row/column rule paths without consulting expected values.
 
@@ -5224,6 +5497,19 @@ def _rule_table_slots(ref: Reference, out: Out) -> tuple[dict[int, int], set[int
             peer_section, peer_id, peer_caption = _caption_identity(peer.label)
             caption_scopes.setdefault(tuple(word_keys(peer_caption)), []).append((peer_id, peer.ctx or peer_section))
     for x, it in enumerate(ref.items):
+        if out.grids and not it.location and not it.indexed_cell:
+            path = _rule_path(it)
+            target = None
+            if it.kind == "text" and (numbered_col := re.fullmatch(r"([A-Za-z]+[0-9]+) col\. ([0-9]+) — (.+)", path)):
+                target = _stacked_column(out, numbered_col[1].casefold(), numbered_col[2], numbered_col[3])
+            elif it.kind in ("text", "box") and (grouped := re.fullmatch(r"([0-9]+) — ([^—]+ [0-9]+) — (.+)", path)):
+                target = _banded_slot(out, grouped[1], grouped[2], grouped[3].split(" — "), it.kind == "box")
+            elif it.kind == "sig" and (sign := re.fullmatch(r"(.+?\([0-9]+\)) (.+) \(([0-9]+)\)", path)):
+                target = _signature_slot(out, sign[1], sign[2], sign[3])
+            if target is not None:
+                slots[x] = target
+                id_tokens[x] = int(it.kind == "sig")
+                continue
         if it.kind not in ("text", "box") or it.table >= 0:
             continue
         if out.grids and it.kind == "text" and not it.indexed_cell and not it.location:
@@ -5789,6 +6075,7 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
         occ[x] = None
         ev(x, "field row id mismatch", "major", "conflicting printed row identifier")
 
+    scoped_readings = _scoped_line_readings(ref, out)
     line_ids = Counter(it.label.split(" ", 1)[0] for it in items if it.kind == "text")
     item_readings: dict[int, list[Reading]] = {}
     for x, it in enumerate(items):
@@ -5800,13 +6087,21 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
         amount = _amount_reading(it, out)
         if amount is None and ref.source == "rules" and it.kind == "text":
             amount = _range_total(it, out)
-        if amount is not None:
+        if x in scoped_readings:
+            o = None
+            scoped_reading = scoped_readings[x]
+            if scoped_reading is not None:
+                located.add(x)
+                readings = [scoped_reading]
+        elif amount is not None:
             located.add(x)
             readings = [amount]
         elif subfield is not None:
             located.add(x)
             readings = [subfield]
         elif x in column_cells:
+            if x in id_tokens and it.kind == "sig":
+                o = None
             located.add(x)
             toks = _cell_tokens(out, column_cells[x])
             if id_tokens.get(x):
