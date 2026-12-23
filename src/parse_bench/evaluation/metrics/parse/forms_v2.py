@@ -4267,6 +4267,65 @@ def _range_total(it: Item, out: Out) -> Reading | None:
     return readings[0] if len(readings) == 1 else None
 
 
+def _inline_numbered_amounts(ref: Reference, out: Out, ids: Counter[str]) -> dict[int, Reading | None]:
+    """Bind a flattened amount row by its exact caption, field code and line number.
+
+    A label like "12345 (6) Tax due" prints its code by the answer and
+    its line number at either margin. A line with no code must still end
+    in its own number. Only consume one explicit answer or blank.
+    """
+    if ref.source != "rules":
+        return {}
+    slots: dict[str, list[tuple[int, list[str], str]]] = {}
+    direct: dict[str, tuple[int, list[str]]] = {}
+    for x, it in enumerate(ref.items):
+        if it.kind != "text" or it.location or it.indexed_cell or it.ctx:
+            continue
+        m = re.fullmatch(r"([0-9]{1,5}) +(?:\(([0-9]{1,3})\) +)?(.+)", it.label)
+        if not m or ids[m[1]] != 1 or (m[2] and len(m[1]) < 4):
+            continue
+        keys = word_keys(m[3])
+        if not any(k.isalpha() for k in keys):
+            continue
+        code, line = (m[1], m[2] or "") if len(m[1]) >= 4 else ("", m[1])
+        direct[m[1]] = (x, word_keys(it.label))
+        if code:
+            keys.append(code)
+        slots.setdefault(keys[0], []).append((x, keys, line))
+        if code and line:
+            slots.setdefault(line, []).append((x, [line, *keys], ""))
+    if not slots:
+        return {}
+    results: dict[int, Reading | None] = {}
+    seen: Counter[int] = Counter()
+    for c in out.cells:
+        if c.table >= 0 or c.last < c.first:
+            continue
+        keys = [out.toks[j].key for j in range(c.first, c.last + 1)]
+        # A conflicting copy may print the full label in its original order.
+        if keys[0] in direct:
+            x, label = direct[keys[0]]
+            if keys[: len(label)] == label:
+                seen[x] += 1
+        found: list[tuple[int, Reading]] = []
+        for x, prefix, line in slots.get(keys[0], []):
+            if keys[: len(prefix)] != prefix or (line and keys[-1] != line):
+                continue
+            seen[x] += 1
+            start = c.first + len(prefix)
+            tail = c.text[out.toks[start - 1].end :]
+            suffix = rf"\s+\**•?{line}\**" if line else r"(?:\s*•)?"
+            answer = re.fullmatch(
+                r"[.*)]*\s+(?:[+=]\s+|–\s+(?=\[))?(\[_{2,}\]|[-+−]?\d[\d,.]*[.,]\d{2})" + suffix + r"\s*", tail
+            )
+            if answer:
+                found.append((x, Reading(list(range(start, c.last + 1 - bool(line))), answer[1])))
+        if len(found) == 1:
+            x, reading = found[0]
+            results[x] = reading
+    return {x: rd if seen[x] == 1 else None for x, rd in results.items()}
+
+
 def _numbered_amount(
     it: Item, out: Out, o: Occ, stop: list[bool], owned: set[int], ids: Counter[str]
 ) -> Reading | None:
@@ -4959,6 +5018,100 @@ def _numbered_option_marks(out: Out, prompt: list[str], choices: dict[int, tuple
     return matches[0] if len(matches) == 1 else {}
 
 
+def _column_option_marks(ref: Reference, out: Out) -> dict[int, int]:
+    """Bind boxes by person and row caption, including separately numbered boxes."""
+    if not out.grids:
+        return {}
+    rules: dict[tuple[str, ...], list[tuple[int, str, list[str]]]] = {}
+    for x, it in enumerate(ref.items):
+        if it.kind != "box" or it.location or it.indexed_cell or it.group >= 0:
+            continue
+        section, number, label = _caption_identity(_rule_path(it))
+        if section:
+            continue
+        owner, sep, caption = label.partition(" — ")
+        if number:
+            if sep:
+                owner, caption = caption, owner
+            else:
+                owner, sep, caption = label.partition(":")
+        if sep and (header := tuple(word_keys(owner))) and (keys := word_keys(caption)):
+            rules.setdefault(header, []).append((x, number, keys))
+    if len(rules) < 2:
+        return {}
+
+    # The same printed ID beside two boxes is ambiguous even if only one
+    # occurrence happens to sit under the expected header.
+    numbered = Counter(
+        out.toks[c.first].key
+        for c in out.cells
+        if c.table >= 0 and c.last == c.first + 1 and out.toks[c.first].key.isdigit() and out.toks[c.last].box
+    )
+    hits: dict[int, list[int]] = {}
+    for grid in out.grids:
+        if not grid or -1 in grid[0]:
+            continue
+        # The header must name each owner once, leaving only the row caption.
+        # A two-cell band may cover a printed number followed by its box.
+        heads = [col for col, ci in enumerate(grid[0]) if not out.cells[ci].colspanned]
+        owners = [tuple(word_keys(out.cells[grid[0][j]].text.partition("(")[0])) for j in heads]
+        stubs = [col for col, key in zip(heads, owners, strict=True) if key not in rules]
+        if len(stubs) != 1 or len(heads) < 3 or len(set(owners)) != len(heads):
+            continue
+        if not any(
+            out.toks[t].box
+            for row in grid[1:]
+            for ci in row
+            if ci >= 0
+            for t in range(out.cells[ci].first, out.cells[ci].last + 1)
+        ):
+            continue
+        grid_hits: list[tuple[int, int]] = []
+        for row in grid[1:]:
+            if len(row) != len(grid[0]) or -1 in row:
+                continue
+            if any(tuple(_cell_keys(out, ci)) in rules for ci in row):
+                if [_cell_keys(out, ci) for ci in row] != [_cell_keys(out, ci) for ci in grid[0]]:
+                    break
+                continue
+            stub = out.cells[row[stubs[0]]]
+            words = _cell_keys(out, row[stubs[0]])
+            shortened = word_keys(stub.text.partition("(")[0])
+            for i, col in enumerate(heads):
+                if col == stubs[0]:
+                    continue
+                end = heads[i + 1] if i + 1 < len(heads) else len(row)
+                cell = out.cells[row[end - 1]]
+                if _merged_cell(out, row[end - 1]):
+                    continue
+                if end - col == 2:
+                    code = out.cells[row[col]]
+                    if code.first != code.last or not out.toks[code.first].key.isdigit():
+                        continue
+                elif end - col != 1:
+                    continue
+                for x, number, expected in rules[owners[i]]:
+                    pos = cell.first
+                    if number:
+                        # Legal captions can be condensed. Require the exact printed
+                        # number, all cited numbers and substantial caption agreement.
+                        if end - col != 1 or numbered[number] != 1 or _cell_keys(out, row[col]) != [number]:
+                            continue
+                        missing = [key for key in expected if key not in words]
+                        if len(missing) > len(expected) * (1 - CLEAN_Q) or any(_digits(key) for key in missing):
+                            continue
+                        pos += 1
+                    elif expected != words and expected != shortened:
+                        continue
+                    marks = [t for t in range(cell.first, cell.last + 1) if out.toks[t].box]
+                    grid_hits.append((x, pos if marks == [pos] else -1))
+        else:
+            # A different header can reassign earlier marks to a different owner.
+            for x, mark in grid_hits:
+                hits.setdefault(x, []).append(mark)
+    return {x: marks[0] if len(marks) == 1 else -1 for x, marks in hits.items()}
+
+
 def _rule_box_marks(ref: Reference, out: Out) -> dict[int, int]:
     """Resolve rule-owned box tokens before the generic reading-order matcher can claim them."""
     if ref.source != "rules":
@@ -4977,7 +5130,7 @@ def _rule_box_marks(ref: Reference, out: Out) -> dict[int, int]:
             prompt = (number + " " + question).strip()
             numbered.setdefault((it.page, prompt), {})[x] = tuple(word_keys(option))
     scales: dict[tuple[int, tuple[str, ...]], dict[str, list[int]]] = {}
-    proposals = []
+    proposals = [_column_option_marks(ref, out)]
     for (_, prompt), choices in numbered.items():
         # Flat rules repeat the shared number on each consecutive option.
         if len(choices) >= 2 and max(choices) - min(choices) + 1 == len(choices):
@@ -5206,6 +5359,105 @@ def _header_path(out: Out, grid: list[list[int]], row: int, col: int) -> list[li
     return path
 
 
+_ROW_COLUMN = re.compile(r"([A-Za-z]+[0-9]+)(?: col\. ([0-9]+))? — ([^—]+) — ([^—]+)")
+
+
+def _captioned_row_slot(out: Out, code: str, column: str, caption: str, header: str) -> tuple[int, int] | None:
+    """Resolve 'AB2 col. 1 — Inventory — Opening' from a stub and a named column."""
+    label = word_keys(caption)
+    title = word_keys(header)
+    matches = []
+    for grid in out.grids:
+        if not grid or not grid[0] or -1 in grid[0] or _cell_keys(out, grid[0][0]):
+            continue
+        heads = [_cell_keys(out, ci) for ci in grid[0]]
+        columns = [i for i, keys in enumerate(heads) if keys in (title, [column, *title], [*title, column])]
+        # A conflicting printed number on a matching header must not
+        # fall back to a caption match on a different row.
+        named = any(
+            keys and (keys[1:] == title and _isdigits(keys[0]) or keys[:-1] == title and _isdigits(keys[-1]))
+            for keys in heads
+        )
+        if not title or not (columns or named):
+            continue
+        for r, row in enumerate(grid[1:], 1):
+            if not row or row[0] < 0 or _cell_keys(out, row[0])[:1] != [code]:
+                continue
+            if len(columns) != 1 or len(row) != len(heads) or -1 in row:
+                return -1, 0
+            col = columns[0]
+            # A two-cell header can place its ID above the amount and
+            # its caption above a separate, fixed cents suffix.
+            if _merged_cell(out, grid[0][col]):
+                continue
+            if col and len(heads[col - 1]) == 1 and _isdigits(heads[col - 1][0]):
+                if (
+                    heads[col - 1] != [column]
+                    or _merged_cell(out, grid[0][col - 1])
+                    or _merged_cell(out, row[col])
+                    or not re.fullmatch(r"\s*[,.]00\s*", out.cells[row[col]].text)
+                ):
+                    continue
+                col -= 1
+            # A code can span several rows under the same headers.
+            # The printed subfield number distinguishes their blank slots.
+            end = r + 1
+            while end < len(grid) and grid[end] and grid[end][0] >= 0 and out.cells[grid[end][0]].rowspanned:
+                end += 1
+            if end > r + 1:
+                if not column or not any(not heads[j] and _cell_keys(out, row[j]) == label for j in range(1, col)):
+                    return -1, 0
+                numbered = []
+                for sub in grid[r:end]:
+                    if len(sub) != len(heads) or -1 in sub or _merged_cell(out, sub[col]):
+                        return -1, 0
+                    if re.match(r"\s*" + column + r"\s+\[_{2,}\]", out.cells[sub[col]].text):
+                        numbered.append((sub[col], 1))
+                if len(numbered) != 1:
+                    return -1, 0
+                matches.extend(numbered)
+                continue
+            # A row caption may include its category, printed once down a
+            # vertical band. Only blank header cells belong to the stub.
+            stub = _cell_keys(out, row[0])[1:]
+            band: list[str] = []
+            for c in range(1, col):
+                if heads[c]:
+                    break
+                above = r
+                while above and c < len(grid[above]) and grid[above][c] >= 0 and out.cells[grid[above][c]].rowspanned:
+                    above -= 1
+                if c >= len(grid[above]) or grid[above][c] < 0:
+                    return -1, 0
+                part = _cell_keys(out, grid[above][c])
+                below = _grid_cell(out, out.cells[row[0]].table, r + 1, c)
+                if above < r or (below >= 0 and out.cells[below].rowspanned):
+                    band.extend(part)
+                else:
+                    stub.extend(part)
+            # Some rules transcribe just part of a shared vertical heading.
+            if not stub or label[-len(stub) :] != stub:
+                continue
+            category = label[: -len(stub)]
+            if category and not any(band[i : i + len(category)] == category for i in range(len(band))):
+                continue
+            cell = row[col]
+            if _merged_cell(out, cell) or _merged_cell(out, row[0]):
+                return -1, 0
+            # A flattened row may repeat its printed cents suffix in one
+            # cell. Leave one format hint for the ordinary blank check.
+            if re.fullmatch(r"\s*[.,]00(?:\s+[.,]00)+\s*", out.cells[cell].text):
+                matches.append((cell, len(_cell_tokens(out, cell)) - 1))
+                continue
+            # Only an explicit placeholder separates a printed column
+            # number from a value. A bare integer is still an answer.
+            prefix = re.match(r"\s*(\d+)\s+\[_{2,}\]", out.cells[cell].text)
+            if prefix and prefix[1] != column:
+                return -1, 0
+            matches.append((cell, int(bool(prefix))))
+    return matches[0] if len(matches) == 1 else (-1, 0) if matches else None
+
+
 def _stacked_column(out: Out, row_id: str, column: str, caption: str) -> int | None:
     """Map 'AA2 col. 3 — Net' through a numbered header to a stacked data row."""
     matches = []
@@ -5299,6 +5551,51 @@ def _banded_slot(out: Out, section: str, row_label: str, columns: list[str], che
     return targets[0] if cell.first == cell.last and out.toks[cell.first].box else -1
 
 
+def _lettered_slot(out: Out, path: str, checkbox: bool) -> int | None:
+    """Resolve either axis of a rectangular grid with lettered rows or columns."""
+    if m := re.fullmatch(r"(\d+\.\d+) (.+) \(([A-Z])\)", path):
+        # The first two columns carry the row number and caption.
+        corner: list[list[str]] = [[], []]
+        stub = [word_keys(m[1]), word_keys(m[2])]
+        header = word_keys(m[3])
+    elif m := re.fullmatch(r"(\d+) (\([a-z]\) .+) — ([A-Z])", path):
+        # The table number sits above the row letters.
+        corner = [[m[1]]]
+        stub = [word_keys(m[3])]
+        header = word_keys(m[2])
+    else:
+        return None
+
+    width = len(stub)
+    targets = []
+    for grid in out.grids:
+        if len(grid) < 2 or len(grid[0]) <= width or -1 in grid[0]:
+            continue
+        top = [_cell_keys(out, ci) for ci in grid[0]]
+        if top[:width] != corner or not any(top[width:]):
+            continue
+        columns = [j for j in range(width, len(top)) if top[j][:1] == header[:1]]
+        for row in grid[1:]:
+            if len(row) < width or -1 in row[:width] or [_cell_keys(out, ci) for ci in row[:width]] != stub:
+                continue
+            if (
+                (width == 2 and out.cells[row[0]].text.strip(" *\n\t") != m[1])
+                or len(columns) != 1
+                or top[columns[0]] != header
+                or len(row) != len(top)
+                or -1 in row
+                or any(_merged_cell(out, ci) for ci in grid[0][width:] + row)
+            ):
+                return -1
+            targets.append(row[columns[0]])
+    if len(targets) != 1:
+        return -1 if targets else None
+    cell = out.cells[targets[0]]
+    if checkbox and not (cell.first == cell.last and out.toks[cell.first].box):
+        return -1
+    return targets[0]
+
+
 def _signature_slot(out: Out, owner: str, header: str, ordinal: str) -> int | None:
     """Resolve a repeated signature ordinal inside a single applicant's row span."""
     targets = []
@@ -5340,19 +5637,295 @@ def _line_reading(out: Out, c: Cell, offset: int) -> Reading:
     return Reading(toks, _strip(c.text[offset:]))
 
 
+def _caption_code_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
+    """Resolve 'Caption **2AB** 3 400' when the rule puts the field code first."""
+    codes: dict[str, list[tuple[int, list[str]]]] = {}
+    for x, it in enumerate(ref.items):
+        if it.kind != "text" or it.table >= 0 or it.location or it.indexed_cell:
+            continue
+        path = _rule_path(it) if re.fullmatch(r"[A-Z0-9][A-Z]{2}", it.ctx) else it.label
+        if match := re.match(r"([A-Z0-9][A-Z]{2}) (.+)", path):
+            codes.setdefault(match[1], []).append((x, word_keys(match[2])))
+    if len(codes) < 2:
+        return {}
+
+    results: dict[int, Reading | None] = {}
+    seen: set[int] = set()
+    heading: list[str] = []
+    for ci, c in enumerate(out.cells):
+        if c.table >= 0:
+            heading = []
+            continue
+        if c.first > c.last:
+            continue
+        # A series of years may share a heading. Keep it only across
+        # adjacent year rows and require the printed year when specified.
+        ids = [t for t in out.toks[c.first : c.last + 1] if c.text[t.start : t.end] in codes]
+        first = out.toks[c.first].key
+        year = c.first < c.last and re.fullmatch(r"(?:19|20)\d\d", first) and out.toks[c.first + 1] in ids
+        if not year:
+            heading = _cell_keys(out, ci) if c.text.rstrip().endswith(":") else []
+        if len(ids) != 1:
+            continue
+        tok = ids[0]
+        fields = codes[c.text[tok.start : tok.end]]
+        if len(fields) != 1:
+            continue
+        x, caption = fields[0]
+        if not caption:
+            continue
+        if year:
+            # Parenthesized years identify rows. An unqualified year in a
+            # shared caption can be the reporting year for several source years.
+            if re.search(r"\((?:19|20)\d\d\)$", ref.items[x].label) and caption[-1] != first:
+                results[x] = None
+                seen.add(x)
+                continue
+            title = caption[:-1] if caption[-1] == first else caption
+            if title and title != heading[: len(title)] and title != heading[-len(title) :]:
+                continue
+        else:
+            prefix = c.text[: tok.start].removesuffix("**").rstrip(". ")
+            # A separately italicized instruction may precede the field code.
+            if word_keys(prefix) != caption:
+                before, _, note = prefix.removesuffix("*").rpartition(" *")
+                if not prefix.endswith("*") or not any(ch.isalpha() for ch in note) or word_keys(before) != caption:
+                    continue
+        slot = re.fullmatch(r"(?:\*\*)?(?:\s*:)?\s+(\[_{2,}\]|[-+−]?\d[\d .,]*)", c.text[tok.end :].rstrip())
+        if x in seen:
+            results[x] = None
+        elif slot:
+            results[x] = _line_reading(out, c, tok.end + slot.start(1))
+        seen.add(x)
+    return results
+
+
+def _coded_column_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
+    """Resolve flattened rows like 'Income 123 [___] 500' under 'Local USD | Federal USD'."""
+    headers: list[tuple[int, list[str]]] = []
+    for ci, c in enumerate(out.cells):
+        if c.table < 0 and "|" in c.text:
+            parts = [word_keys(part) for part in c.text.split("|")]
+            if all(parts) and all(part[1:] == parts[0][1:] for part in parts):
+                headers.append((ci, [part[0] for part in parts]))
+    if not headers:
+        return {}
+
+    rows: dict[str, dict[str, list[int]]] = {}
+    for x, it in enumerate(ref.items):
+        if it.kind != "text" or it.location or it.indexed_cell:
+            continue
+        row, sep, owner = _rule_path(it).rpartition(" — ")
+        keys = word_keys(owner) if sep else []
+        if len(keys) == 1:
+            rows.setdefault(row, {}).setdefault(keys[0], []).append(x)
+
+    results: dict[int, Reading | None] = {}
+    claimed: dict[int, list[int]] = {}
+    for row, fields in rows.items():
+        if len(fields) < 2 or any(len(xs) != 1 for xs in fields.values()):
+            continue
+        matches = [(ci, cols) for ci, cols in headers if len(cols) == len(fields) and set(cols) == fields.keys()]
+        if len(matches) != 1:
+            continue
+        header, cols = matches[0]
+        if m := re.fullmatch(r"(\d{3,5}) (.+)", row):
+            code, caption = m[1], m[2]
+        elif m := re.fullmatch(r"(.+) (\d{3,5})", row):
+            code, caption = m[2], m[1]
+        else:
+            continue
+        keys = word_keys(caption)
+        if not any(k.isalpha() for k in keys):
+            continue
+        # The identifier may be reused on a later numbered line. Match
+        # leading line numbers in place, even when cross-references repeat them.
+        starts = re.match(r"\d+(?:\.\d+)?\.? ", caption)
+        nums = word_keys(starts[0]) if starts else []
+        candidates = []
+        end_header = next((ci for ci, _ in headers if ci > header), len(out.cells))
+        for ci in range(header + 1, end_header):
+            c = out.cells[ci]
+            if c.table >= 0:
+                continue
+            # A value can itself equal the row code. Split only once.
+            words = [out.toks[j].key for j in range(c.first, c.last + 1)]
+            if code not in words:
+                continue
+            prefix = words[: words.index(code)]
+            tok = out.toks[c.first + len(prefix)]
+            before = c.text[: tok.start].rstrip("*")
+            if before and not before[-1].isspace():
+                continue
+            # A bare code may introduce a vertical layout. Only bind rows
+            # that actually contain an inline slot after the code.
+            if not re.match(r"\**\s+(?:–\s+)?(?:\[_{2,}\]|[-+−]?\d)", c.text[tok.end :]):
+                continue
+            if nums and prefix and _isdigits(prefix[0]) and prefix[: len(nums)] != nums:
+                continue
+            title = keys[len(nums) :]
+            if not title:
+                continue
+            # Ignore a printed line number. An italic caption may trail a
+            # person number. Otherwise require the caption to begin the row.
+            if line := re.match(r"^[* ]*(\d+(?:\.\d+)?\.?)\s+", before):
+                prefix = prefix[len(word_keys(line[1])) :]
+            if prefix and before.rstrip().endswith("*") and prefix[-1] == title[0]:
+                prefix = [prefix[-1], *prefix[:-1]]
+            if not prefix or prefix[0] != title[0]:
+                continue
+            if re.search(r"\s\d{3,5}\s+$", before) and prefix[-1] != title[-1]:
+                continue
+            remaining = iter(prefix)
+            if all(key in remaining for key in title):
+                candidates.append((ci, tok.end))
+        if not candidates:
+            continue
+        # A partial or repeated row cannot determine which column owns a slot.
+        results.update({xs[0]: None for xs in fields.values()})
+        if len(candidates) != 1:
+            continue
+        ci, end = candidates[0]
+        if ci in claimed:
+            results.update(dict.fromkeys(claimed[ci]))
+            continue
+        claimed[ci] = [xs[0] for xs in fields.values()]
+        c = out.cells[ci]
+        tail = c.text[end:].lstrip("*")
+        if not tail or not tail[0].isspace():
+            continue
+        offset = len(c.text) - len(tail)
+        slots = list(re.finditer(r"\S+", tail))
+        if len(slots) == 2 * len(cols) and all(slot[0] == "–" for slot in slots[::2]):
+            slots = slots[1::2]
+        if len(slots) != len(cols) or not all(re.fullmatch(r"\[_{2,}\]|[-+−]?\d+(?:[.,]\d+)*", s[0]) for s in slots):
+            continue
+        for owner, slot in zip(cols, slots, strict=True):
+            tokens = [j for j in range(c.first, c.last + 1) if slot.start() <= out.toks[j].start - offset < slot.end()]
+            results[fields[owner][0]] = Reading(tokens, slot[0])
+    return results
+
+
+def _paired_column_readings(
+    out: Out, groups: dict[tuple[str, str, str], dict[str, list[int]]]
+) -> dict[int, Reading | None]:
+    """Two printed owners can head a run of rows of the form 'Caption: 123 | [___]'.
+
+    Bind columns in header order. Before the first numbered section (a
+    continuation page) only a unique, complete caption can identify a row.
+    """
+    pairs = [
+        (section, word_keys(label), siblings)
+        for (kind, section, label), siblings in groups.items()
+        if kind == "column" and len(siblings) == 2 and all(len(xs) == 1 for xs in siblings.values())
+    ]
+    if not pairs:
+        return {}
+    headers: dict[tuple[str, ...], set[tuple[str, str]]] = {}
+    for a, b in {tuple(siblings) for _, _, siblings in pairs}:
+        for left, right in ((a, b), (b, a)):
+            headers.setdefault(tuple(word_keys(left) + word_keys(right)), set()).add((left, right))
+    duplicates = {tuple(word_keys(owner) * 2) for _, _, siblings in pairs for owner in siblings}
+    section = ""
+    owners: tuple[str, str] | None = None
+    results: dict[int, Reading | None] = {}
+    slot = r"(\[_{2,}\]|[-+−]?\d+|[A-Z]+\d+)(?:\s+[.,]00)?"
+    for ci, c in enumerate(out.cells):
+        if c.table < 0:
+            if heading := re.match(r"^[#* ]*(\d+)\s+-\s+", c.text):
+                section = heading[1]
+            head = tuple(_cell_keys(out, ci))
+            if head in duplicates:
+                owners = None
+            if choices := headers.get(head):
+                owners = (
+                    next(iter(choices))
+                    if len(choices) == 1 and not any(out.toks[t].box for t in range(c.first, c.last + 1))
+                    else None
+                )
+        elif c.col == 0 and c.row == 0 and ":" not in c.text:
+            # A local table header replaces any earlier prose column order.
+            row = out.grids[c.table][0]
+            owners = None
+            if len(row) == 2 and -1 not in row:
+                first_keys, second_keys = (_cell_keys(out, j) for j in row)
+                choices = headers.get(tuple(first_keys + second_keys), set())
+                if len(choices) == 1:
+                    candidate = next(iter(choices))
+                    if word_keys(candidate[0]) == first_keys and word_keys(candidate[1]) == second_keys:
+                        owners = candidate
+        if not owners or c.col or ":" not in c.text:
+            continue
+        label, _, tail = c.text.rpartition(":")
+        words = word_keys(label)
+        if any(words[-len(word_keys(owner)) :] == word_keys(owner) for owner in owners):
+            continue  # An explicit owner on each line takes precedence over the shared header.
+        matches = [
+            (siblings, keys)
+            for number, keys, siblings in pairs
+            if (not section or number == section)
+            and siblings.keys() == set(owners)
+            and (words == keys or (section and len(keys) >= 3 and keys in (words[: len(keys)], words[-len(keys) :])))
+        ]
+        if len(matches) != 1:
+            continue
+        siblings, keys = matches[0]
+        if words != keys and len(keys) < 5:
+            continue
+        # A pipe may have been split into grid cells already. In prose,
+        # a whitespace separator needs at least one explicit placeholder.
+        second = c
+        offset = len(label) + 1
+        if c.table >= 0:
+            row = out.grids[c.table][c.row]
+            if len(row) != 2 or row[1] < 0 or out.cells[row[1]].rowspanned:
+                continue
+            second = out.cells[row[1]]
+            offset = -len(tail) - 1
+            tail += "|" + second.text
+        pair = re.fullmatch(rf"\s*{slot}(\s*\|\s*|\s+){slot}\s*", tail)
+        if not pair or ("|" not in pair[2] and not any(pair[i].startswith("[") for i in (1, 3))):
+            # A lone placeholder cannot supply both owners.
+            if "|" in tail or re.fullmatch(rf"\s*{slot}\s*", tail):
+                results.update({xs[0]: None for xs in siblings.values()})
+            continue
+        for owner, index, target, base in ((owners[0], 1, c, len(label) + 1), (owners[1], 3, second, offset)):
+            [x] = siblings[owner]
+            start = base + pair.start(index)
+            toks = [
+                t for t in range(target.first, target.last + 1) if start <= out.toks[t].start < base + pair.end(index)
+            ]
+            results[x] = Reading(toks, pair[index]) if x not in results else None
+    return results
+
+
 def _scoped_line_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
     """Bind repeated labels to printed owners before comparing any answers.
 
     Each keyed group has sibling rules with different owners. A recognized
     group with a missing or duplicate owner leaves that field unresolved.
     """
+    results = _caption_code_readings(ref, out)
     if ref.source != "rules":
-        return {}
+        return results
     groups: dict[tuple[str, str, str], dict[str, list[int]]] = {}
+    results.update(_coded_column_readings(ref, out))
+    row_counts = Counter(_rule_path(it).partition(" ")[0].casefold() for it in ref.items)
     for x, it in enumerate(ref.items):
         if it.kind != "text" or it.location or it.indexed_cell:
             continue
         path = _rule_path(it)
+        # A flattened row with only one field needs no column heading
+        # when the exact ID and caption precede a printed cents box.
+        if (pair := _ROW_COLUMN.fullmatch(path)) and row_counts[pair[1].casefold()] == 1:
+            code = pair[1].casefold()
+            rows = [c for c in out.cells if c.first <= c.last and out.toks[c.first].key == code]
+            if len(rows) == 1 and rows[0].table < 0:
+                c = rows[0]
+                line = re.fullmatch(r"(.+?)\s+[.,]00\s+(\[_{2,}\]|[-+−]?\d[\d .,]*)", c.text.strip())
+                if line and word_keys(line[1]) == [code, *word_keys(pair[3])]:
+                    results[x] = _line_reading(out, c, c.text.rindex(line[2]))
+            continue
         if m := re.fullmatch(r"(Part \w+) — (\d+)\. (.+)", path):
             group = ("block", m[1], m[3])
             owner = m[2]
@@ -5368,7 +5941,6 @@ def _scoped_line_readings(ref: Reference, out: Out) -> dict[int, Reading | None]
         else:
             continue
         groups.setdefault(group, {}).setdefault(owner, []).append(x)
-    results: dict[int, Reading | None] = {}
     for (kind, section, caption), siblings in groups.items():
         if len(siblings) < 2 or any(len(xs) != 1 for xs in siblings.values()):
             continue
@@ -5458,6 +6030,8 @@ def _scoped_line_readings(ref: Reference, out: Out) -> dict[int, Reading | None]
             for owner, [x] in siblings.items():
                 readings = candidates.get(owner, [])
                 results[x] = readings[0] if len(readings) == 1 else None
+    for x, reading in _paired_column_readings(out, groups).items():
+        results[x] = reading if x not in results else None
     return results
 
 
@@ -5499,6 +6073,12 @@ def _rule_table_slots(ref: Reference, out: Out) -> tuple[dict[int, int], set[int
     for x, it in enumerate(ref.items):
         if out.grids and not it.location and not it.indexed_cell:
             path = _rule_path(it)
+            if it.kind == "text" and (pair := _ROW_COLUMN.fullmatch(path)):
+                slot = _captioned_row_slot(out, pair[1].casefold(), pair[2] or "", pair[3], pair[4])
+                if slot is not None:
+                    slots[x], id_tokens[x] = slot
+                    continue
+
             target = None
             if it.kind == "text" and (numbered_col := re.fullmatch(r"([A-Za-z]+[0-9]+) col\. ([0-9]+) — (.+)", path)):
                 target = _stacked_column(out, numbered_col[1].casefold(), numbered_col[2], numbered_col[3])
@@ -5506,6 +6086,8 @@ def _rule_table_slots(ref: Reference, out: Out) -> tuple[dict[int, int], set[int
                 target = _banded_slot(out, grouped[1], grouped[2], grouped[3].split(" — "), it.kind == "box")
             elif it.kind == "sig" and (sign := re.fullmatch(r"(.+?\([0-9]+\)) (.+) \(([0-9]+)\)", path)):
                 target = _signature_slot(out, sign[1], sign[2], sign[3])
+            elif it.kind in ("text", "box"):
+                target = _lettered_slot(out, path, it.kind == "box")
             if target is not None:
                 slots[x] = target
                 id_tokens[x] = int(it.kind == "sig")
@@ -6077,6 +6659,8 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
 
     scoped_readings = _scoped_line_readings(ref, out)
     line_ids = Counter(it.label.split(" ", 1)[0] for it in items if it.kind == "text")
+    scoped_readings.update(_inline_numbered_amounts(ref, out, line_ids))
+
     item_readings: dict[int, list[Reading]] = {}
     for x, it in enumerate(items):
         if it.kind not in ("text", "sig"):

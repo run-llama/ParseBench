@@ -132,3 +132,34 @@ def test_x_after_two_ordered_siblings_survives_spacers_and_a_missing_last_option
     assert "box state flipped" in errors(row, options)
     assert "box state flipped" not in errors(row.replace("Civil union", "Code 16"), options)
     assert "box state flipped" not in errors(row.replace("Married | Civil union", "Civil union | Married"), options)
+
+
+def test_lettered_rows_keep_each_name_and_mark_in_the_numbered_table() -> None:
+    labels = [(["12 (a) Name", "A"], "West"), (["12 (b) Open", "B"], True)]
+    grid = "| 12 | (a) Name | (b) Open |\n| A | West | ☐ |\n| B | East | ☒ |"
+    assert not errors(grid, labels)
+    assert errors(grid.replace("West", "East"), labels)
+    assert errors(grid.replace("☒", "☐").replace("West | ☐", "West | ☒"), labels)
+    assert errors(grid.replace("| B |", "| A |"), labels)
+    assert errors(grid.replace("| 12 |", "| 13 |"), labels)
+    assert errors(grid.replace("☒", "☒ ☐"), labels)
+
+
+def test_lettered_columns_follow_the_header_even_when_reordered() -> None:
+    labels = [("3.2 Expense paid (A)", "123"), ("3.2 Expense paid (B)", "456")]
+    grid = "| | | B | A |\n| 3.2 | Expense paid | 456 | 123 |"
+    assert not errors(grid, labels)
+    assert errors(grid.replace("B | A", "A | B"), labels)
+    assert errors(grid.replace("B | A", "A | A"), labels)
+    assert errors(grid.replace("3.2", "3.1"), labels)
+    assert errors(grid.replace("456 | ", ""), labels)
+
+
+def test_corner_span_does_not_merge_lettered_answers_or_change_the_row_id() -> None:
+    labels = [("3.2 Expense paid (A)", "123"), ("3.2 Expense paid (B)", "456")]
+    grid = (
+        '<table><tr><th colspan="2"></th><th>A</th><th>B</th></tr>'
+        "<tr><td>3.2</td><td>Expense paid</td><td>123</td><td>456</td></tr></table>"
+    )
+    assert not errors(grid, labels)
+    assert errors(grid.replace("3.2", "3/2"), labels)
