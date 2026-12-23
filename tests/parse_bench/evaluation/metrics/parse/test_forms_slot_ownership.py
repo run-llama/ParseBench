@@ -185,3 +185,38 @@ def test_detached_numbered_mark_yields_to_an_explicit_trailing_mark() -> None:
     assert score_forms(ref, "| ☒ | 4 Suite |").score == 1
     assert score_forms(ref, "| ☐ | 4 Suite ☒ |").score == 1
     assert score_forms(ref, "| ☒ | 4 Suite ☐ |").score < 1
+
+
+def test_sparse_table_coordinates_keep_an_empty_row_and_distinguish_sibling_tables() -> None:
+    meta = {
+        "field_locations": {
+            "cost": {"anchor": "Service", "header": "Amount", "column": 2, "width": 2, "body_row": 2, "body_rows": 3}
+        }
+    }
+    ref = forms_reference(
+        meta,
+        [{"type": "form_field", "id": "cost", "label": "Service row 2 — Amount", "value_type": "text", "value": "42"}],
+    )
+    assert ref
+    table = "| Service | Amount |\n|---|---|\n| | |\n| Hire | 42 |\n| Care | 31 |"
+    sibling = table.replace("Service", "Material")
+    assert score_forms(ref, sibling + "\n\n" + table).score == 1
+    for wrong in (
+        table.replace("42", "31"),
+        table.replace("| | |\n", ""),
+        table.replace("Amount", "Tax"),
+        table + "\n\n" + table,
+    ):
+        assert score_forms(ref, sibling + "\n\n" + wrong).score < 1
+
+
+def test_named_row_and_header_own_empty_cell_even_after_row_reordering() -> None:
+    meta = {"field_locations": {"cost": {"row": "2.5", "header": "Amount"}}}
+    ref = forms_reference(
+        meta, [{"type": "form_field", "id": "cost", "label": "64 2.5 Amount", "value_type": "text", "value": ""}]
+    )
+    assert ref
+    table = "| No. | Amount |\n|---|---|\n| 2.5 | |\n| 2.4 | 42 |"
+    assert score_forms(ref, table).score == 1
+    assert score_forms(ref, table.replace("2.5 | |", "2.5 | 7 |")).score < 1
+    assert score_forms(ref, table.replace("2.4", "2.5")).score < 1

@@ -632,6 +632,8 @@ class FieldLocation:
     column: int = 0
     width: int = 0
     unit: str = ""
+    body_row: int = 0
+    body_rows: int = 0
 
     @classmethod
     def parse(cls, raw: Any) -> FieldLocation | None:
@@ -3477,6 +3479,25 @@ def compare_value(
     v = _compare_value(expected, keys, others, got, order)
     if v.cls == "ok" or expected is None:
         return v
+    # A mask can be split over digit boxes ("D D M M Y Y Y Y"). Keep
+    # every digit in printed order, including leading zeroes, and require
+    # exactly one complete answer with the stated component widths.
+    if keys and keys[0] in DATE_UNITS and not re.search(r"(?:^|\s)[+−-]\d", got):
+        start = next((i for i, k in enumerate(keys) if _isdigits(k)), len(keys))
+        mask = "".join(keys[:start])
+        widths = {
+            "yyyymm": (4, 2),
+            "yyyymmdd": (4, 2, 2),
+            "yearmonthday": (4, 2, 2),
+            "ddmmyyyy": (2, 2, 4),
+            "mmddyyyy": (2, 2, 4),
+            "daymonthyear": (2, 2, 4),
+            "monthdayyear": (2, 2, 4),
+        }.get(mask)
+        answer = keys[start:]
+        if widths and tuple(map(len, answer)) in (widths, (sum(widths),)) and all(_isdigits(k) for k in answer):
+            if "".join(word_keys(expected)) == "".join(answer):
+                return Verdict("ok", "")
     # A leading mask fixes the order for an otherwise ambiguous date. Dropping
     # the mask before comparison would give a day/month swap full credit.
     if list(keys[:3]) in (["day", "month", "year"], ["month", "day", "year"]):
@@ -5718,6 +5739,23 @@ def _stacked_column(out: Out, row_id: str, column: str, caption: str) -> int | N
     return matches[0] if len(matches) == 1 else -1 if matches else None
 
 
+def _band_title(headers: list[list[str]], columns: list[str]) -> bool:
+    """A rule may abbreviate a wrapped header or qualify its leaf with a band name."""
+    if headers[-len(columns) :] == [word_keys(c) for c in columns]:
+        return True
+    if not headers:
+        return False
+    if len(columns) == 1 and len(headers) > 1 and (m := re.fullmatch(r"(.+) \(([^()]+)\)", columns[0])):
+        return headers[-1] == word_keys(m[1]) and headers[-2][-1:] == word_keys(m[2])
+    title = word_keys(" ".join(columns))
+    leaf = headers[-1]
+    if len(title) < 6 or title[:2] != leaf[:2] or title[-2:] != leaf[-2:]:
+        return False
+    # Extra digits can identify another rate or plan.
+    terms = iter(leaf)
+    return [t for t in leaf if _isdigits(t)] == [t for t in title if _isdigits(t)] and all(t in terms for t in title)
+
+
 def _banded_slot(out: Out, section: str, row_label: str, columns: list[str], checkbox: bool) -> int | None:
     """Find a specific row and leaf under the printed question and optional parent column."""
     targets = []
@@ -5745,7 +5783,7 @@ def _banded_slot(out: Out, section: str, row_label: str, columns: list[str], che
                 if ci < 0 or _merged_cell(out, ci):
                     continue
                 headers = _header_path(out, grid, start, col)
-                if headers[-len(columns) :] == [word_keys(c) for c in columns]:
+                if _band_title(headers, columns):
                     targets.append(ci)
     if len(targets) != 1:
         return -1 if targets else None
@@ -6306,9 +6344,12 @@ def _rule_table_slots(ref: Reference, out: Out) -> tuple[dict[int, int], set[int
     if ref.source != "rules":
         return slots, conflicting, id_tokens
     from .forms_v2_grids import (
+        _coded_axis_slots,
         _lettered_row_slots,
         _ordinal_row_slots,
         _paired_id_slot,
+        _positioned_cell,
+        _rate_id_slots,
         _rate_row_slots,
         _section_records,
         _section_row_slots,
@@ -6320,6 +6361,8 @@ def _rule_table_slots(ref: Reference, out: Out) -> tuple[dict[int, int], set[int
         slots.update(_ordinal_row_slots(ref, out))
         slots.update(_section_records(ref, out))
         slots.update(_rate_row_slots(ref, out))
+        slots.update(_rate_id_slots(ref, out))
+        slots.update(_coded_axis_slots(ref, out))
         slots.update(_lettered_row_slots(ref, out))
         id_tokens.update(dict.fromkeys(slots, 0))
         for x, (ci, skip) in legend_slots(ref, out).items():
@@ -6348,6 +6391,11 @@ def _rule_table_slots(ref: Reference, out: Out) -> tuple[dict[int, int], set[int
             peer_section, peer_id, peer_caption = _caption_identity(peer.label)
             caption_scopes.setdefault(tuple(word_keys(peer_caption)), []).append((peer_id, peer.ctx or peer_section))
     for x, it in enumerate(ref.items):
+        if it.kind == "text" and it.location and it.location.header:
+            positioned_index = _positioned_cell(out, it.location)
+            if positioned_index is not None:
+                slots[x], id_tokens[x] = positioned_index, 0
+                continue
         if x in slots:
             continue
         if out.grids and not it.location and not it.indexed_cell:
@@ -6566,6 +6614,55 @@ def _rule_table_slots(ref: Reference, out: Out) -> tuple[dict[int, int], set[int
     return {x: c for x, c in slots.items() if c >= 0 and counts[c] == 1}, conflicting, id_tokens
 
 
+def _printed_continuation(out: Out, o: Occ, rd: Reading, form: str) -> Reading | None:
+    """Isolate a typed answer inserted into a line of printed instructions.
+
+    Anchor on the caption and require the remaining prose to follow it
+    verbatim on the source form. The boundary comes from printed tokens,
+    independent of the value supplied by the annotation.
+    """
+    if (
+        len(rd.toks) > 100
+        or not rd.toks
+        or rd.toks[0] != o.end + 1
+        or rd.toks[-1] - o.end != len(rd.toks)
+        or o.q < CLEAN_Q
+    ):
+        return None
+    if out.tcell[o.end] != out.tcell[rd.toks[-1]]:
+        return None
+    cell = out.cells[out.tcell[o.end]]
+    keys = [out.toks[j].key for j in rd.toks]
+    if len(keys) < 2 or keys[0] in DATE_UNITS or any(out.toks[j].box for j in rd.toks):
+        return None
+    context = " " + " ".join(t.key for t in out.toks[max(o.start, o.end - 5) : o.end + 1]) + " "
+    if len(context) < 6 or form.count(context) != 1:
+        return None
+    printed = form.partition(context)[2].split(maxsplit=len(keys))[: len(keys)]
+    if not printed:
+        return None
+    # Allow a leading instruction or a trailing qualifier. Keep a
+    # numeric code intact unless it is part of a printed phrase.
+    n = 0
+    while n < len(printed) and keys[n] == printed[n]:
+        n += 1
+    if n == len(keys):
+        raw = cell.text[out.toks[o.end].end :]
+        if not _BLANK_MARK.search(raw) or rd.toks[-1] != cell.last:
+            return None
+        keep = []
+    elif n >= 2 and any(k.isalpha() for k in keys[:n]):
+        keep = rd.toks[n:]
+    else:
+        pos = next(
+            (i for i in range(1, len(keys) - 1) if keys[i] == printed[0] and keys[i:] == printed[: len(keys) - i]), None
+        )
+        if pos is None:
+            return None
+        keep = rd.toks[:pos]
+    return Reading(keep, _span_text(out, keep), exact=True)
+
+
 def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mirrored in JavaScript
     items = ref.items
     occ, used = locate(ref, out)
@@ -6596,7 +6693,9 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
     values = frozenset(others)
     captions = {c for c in ("".join(word_keys(it.label)) for it in items if it.label) if len(c) >= 2}
     printed = _printed_words(ref)
-    page_words = _page_words(ref.page_text)
+    printed_keys = word_keys(ref.page_text)
+    form = " " + " ".join(printed_keys) + " "
+    page_words = _page_words(printed_keys)
     value_words = frozenset(k for it in items if it.kind == "text" and it.value for k in word_keys(it.value))
     events: list[Event] = []
     loss: dict[int, float] = {}
@@ -6700,6 +6799,13 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
             words = [t for t in rd.toks if not out.toks[t].box]
             keys = [out.toks[t].key for t in words]
             variants.append((rd, keys, rd.text))
+            if (
+                it.kind == "text"
+                and ref.page_text
+                and o is not None
+                and (part := _printed_continuation(out, o, rd, form))
+            ):
+                variants.append((part, [out.toks[j].key for j in part.toks], part.text))
             # A sparse record can omit the next caption from its rules.
             # Bound a zero-padded code by a known caption from another
             # record, preserving every digit in the printed boxes.
@@ -6972,8 +7078,11 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
         ev(x, "field row id mismatch", "major", "conflicting printed row identifier")
 
     from .forms_v2_grids import owner_grid_answers
+    from .forms_v2_slots import abbreviated_option_lines
 
     grid_answers, grid_marks = owner_grid_answers(ref, out)
+    line_answers, line_marks = abbreviated_option_lines(ref, out)
+    grid_marks.update(line_marks)
     # A row already resolved under its own column headings is not
     # a duplicate of a similarly named field outside the table.
     grid_stubs = set()
@@ -6984,6 +7093,7 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
                 grid_stubs.add(out.grids[answer.table][answer.row][0])
     scoped_readings = _scoped_line_readings(ref, out)
     scoped_readings.update(grid_answers)
+    scoped_readings.update(line_answers)
     line_ids = Counter(it.label.split(" ", 1)[0] for it in items if it.kind == "text")
     scoped_readings.update(_inline_numbered_amounts(ref, out, line_ids))
 
@@ -7679,6 +7789,8 @@ def _part_lines(out: Out) -> list[list[tuple[int, str, str]]]:
         if c.table >= 0 or c.last < c.first:
             continue
         m = _FIELD_LINE.match(c.text) if ":" in c.text else None
+        if m is None:
+            m = re.fullmatch(r"\*{0,2}(?P<key>Day|Month|Year|D D|M M|Y Y Y Y)\*{0,2}\s+(?P<val>\d{1,4})", c.text)
         key = word_keys(m.group("key")) if m else []
         if m is None or not key or any(k not in DATE_UNITS for k in key):
             continue
@@ -7746,10 +7858,10 @@ def _split_dates(
         ho = occ[head] if head >= 0 and items[head].kind == "anchor" else None
         cands = [rd for x in group for rd in readings.get(x, [])]
         cands += read_slot(out, ho, stop) if ho is not None else []
-        keys = [[out.toks[t].key for t in rd.toks if not out.toks[t].box] for rd in cands]
+        candidate_keys = [[out.toks[t].key for t in rd.toks if not out.toks[t].box] for rd in cands]
         if not parts:
             # a blank date: its caption is written and nothing near it or in a part's slot holds a digit
-            if ho is not None and not any(_isdigits(k) for ks in keys for k in ks):
+            if ho is not None and not any(_isdigits(k) for ks in candidate_keys for k in ks):
                 ok.update(group)
             continue
         printed = _printed_order([units[x] for x in group], _label_order(items[head].label) if ho else "")
@@ -7758,7 +7870,7 @@ def _split_dates(
         # counts only when it holds two or more numbers (one number there is the parts' own shape)
         part_cells = [out.tcell[o.start] for x in group if (o := occ[x]) is not None]
         one_caption = len(part_cells) == len(group) and len(set(part_cells)) == 1
-        for i, ks in enumerate(keys):
+        for i, ks in enumerate(candidate_keys):
             g = _digit_groups(ks)
             if g is not None and (i >= n_own or len(g) >= 2 or one_caption) and _date_match(parts, g, printed):
                 ok.update(group)
@@ -7779,6 +7891,22 @@ def _split_dates(
             continue
         line_units = [u for _, u, _ in found]
         parts = _unit_values(line_units, got)
+        caption = occ[x]
+        if (
+            parts is not None
+            and "".join(line_units) in DATE_ORDERS
+            and len(keys) == 1
+            and caption is not None
+            and caption.end == out.cells[out.tcell[caption.end]].last
+        ):
+            # Compact dates preserve the printed order. A rule covering
+            # just the leading DD boxes requires that explicit unit label.
+            if [len(v) for v in got] == [4 if u == "y" else 2 for u in line_units]:
+                if keys[0] == "".join(got):
+                    keys = got
+                elif line_units[0] == "d" and keys[0] == got[0] and _cell_keys(out, found[0][0])[:2] == ["d", "d"]:
+                    parts = {"d": got[0]}
+                    found = found[:1]
         if parts is not None and _date_match(parts, keys, _printed_order(line_units, orders[x])):
             lines.update(c for c, _, _ in found)
             if x in charged:
@@ -7830,12 +7958,9 @@ def _printed_reading(keys: Sequence[str], printed: set[str]) -> bool:
 _DIGIT_LETTER = _rx(r"(?<=\d)(?=[^\W\d_])|(?<=[^\W\d_])(?=\d)")
 
 
-def _page_words(page_text: str) -> frozenset[str]:
+def _page_words(keys: Sequence[str]) -> frozenset[str]:
     """The words of the page's printed text, with box numbers printed against their caption (``415Calif.``)
     also read apart."""
-    if not page_text:
-        return frozenset()
-    keys = word_keys(page_text)
     return frozenset(keys).union(p for k in keys for p in _DIGIT_LETTER.split(k) if p)
 
 

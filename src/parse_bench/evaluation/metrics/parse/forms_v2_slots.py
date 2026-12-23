@@ -13,6 +13,8 @@ from collections import Counter
 
 from .forms_v2 import (
     _ROW_COLUMN,
+    CHECKED_CHARS,
+    UNCHECKED_CHARS,
     Cell,
     Out,
     Reading,
@@ -158,6 +160,106 @@ def _printed_tail_readings(ref: Reference, out: Out) -> dict[int, Reading]:
             continue
         result[x] = _line_reading(out, c, offset)
     return {x: rd for x, rd in result.items() if seen[x] == 1}
+
+
+def _flat_lettered_rows(ref: Reference, out: Out) -> dict[int, Reading | None]:
+    """Recover a complete A/B/... header followed by numbered rows of dates or addends."""
+    rows: dict[tuple[str, str, str], dict[str, int]] = {}
+    for x, it in enumerate(ref.items):
+        if it.kind != "text" or it.location or it.indexed_cell or it.table >= 0:
+            continue
+        if m := re.fullmatch(r"(\d{2,3}) ([^—]+) — ([^—]+) ([A-Z])", _rule_path(it)):
+            group = rows.setdefault((m[1], m[2], m[3]), {})
+            group[m[4]] = x if m[4] not in group else -1
+    headers: dict[tuple[str, ...], dict[str, tuple[list[str], list[int]]]] = {}
+    for (number, caption, owner), fields in rows.items():
+        letters = sorted(fields)
+        if len(letters) < 2 or -1 in fields.values() or "".join(letters) != "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[: len(fields)]:
+            continue
+        title = tuple(word_keys(" ".join(owner + " " + letter for letter in letters)))
+        headers.setdefault(title, {})[number] = (word_keys(caption), [fields[letter] for letter in letters])
+    if not headers:
+        return {}
+    paper = " " + " ".join(word_keys(ref.page_text)) + " "
+    active: dict[str, tuple[list[str], list[int]]] = {}
+    slots: dict[int, Reading | None] = {}
+    for ci, c in enumerate(out.cells):
+        if c.table >= 0 or c.text.startswith("#"):
+            active = {}
+            continue
+        if not c.text.strip():
+            continue
+        keys = _cell_keys(out, ci)
+        if tuple(keys) in headers:
+            active = headers[tuple(keys)]
+            continue
+        if not keys or keys[0] not in active:
+            active = {}
+            continue
+        label, indices = active[keys[0]]
+        boundary = re.search(r"(?<=\s)(?:\[_{2,}\]|[-−]?\d)", c.text)
+        if not boundary:
+            continue
+        head = word_keys(c.text[: boundary.start()])
+        if head[1 : 1 + len(label)] != label or (head[1:] != label and " " + " ".join(head) + " " not in paper):
+            continue
+        tail = c.text[boundary.start() :]
+        # Spaces can group thousands only if explicit addition signs delimit the slots.
+        if "+" not in tail and "[__" not in tail and re.fullmatch(r"\d{1,3}(?: \d{3})+", tail.strip()):
+            continue
+        amount = r"[-−]?\d+(?: \d{3})*" if "+" in tail else r"[-−]?\d+"
+        sep = r"\s+\+\s+" if "+" in tail else r"\s+"
+        parts = list(re.finditer(r"\[_{2,}\]|" + amount, tail))
+        valid = (
+            len(parts) == len(indices)
+            and not parts[0].start()
+            and not tail[parts[-1].end() :].strip()
+            and all(re.fullmatch(sep, tail[parts[i - 1].end() : parts[i].start()]) for i in range(1, len(parts)))
+        )
+        for j, x in enumerate(indices):
+            if not valid or x in slots:
+                slots[x] = None
+                continue
+            start = boundary.start() + parts[j].start()
+            toks = [t for t in range(c.first, c.last + 1) if start <= out.toks[t].start < start + len(parts[j][0])]
+            slots[x] = Reading(toks, parts[j][0])
+    return slots
+
+
+def _scoped_numbered_lines(ref: Reference, out: Out) -> dict[int, Reading | None]:
+    """Bind 'Agent 2 ...' to a numbered prompt under the correct person's heading."""
+    fields: dict[str, list[tuple[int, list[str], list[str], list[str]]]] = {}
+    for x, it in enumerate(ref.items):
+        if it.kind != "text" or it.location or it.indexed_cell or it.table >= 0:
+            continue
+        if m := re.fullmatch(r"(\d{3}) ([^—]+ \d+) — ([^—]+ \d+) \(([^()]+)\)", _rule_path(it)):
+            fields.setdefault(m[1], []).append((x, word_keys(m[2]), word_keys(m[3]), word_keys(m[4])))
+    if not fields:
+        return {}
+    heading: list[str] = []
+    prompt: list[str] = []
+    found: dict[int, Reading | None] = {}
+    for ci, c in enumerate(out.cells):
+        if c.table >= 0 or c.text.startswith("#"):
+            heading = _cell_keys(out, ci)[1:] if c.table < 0 else []
+            prompt = []
+            continue
+        if c.last < c.first or not heading:
+            continue
+        words = _cell_keys(out, ci)
+        if words and _isdigits(words[0]):
+            prompt = words
+            continue
+        for x, owner, title, note in fields.get(prompt[0] if prompt else "", []):
+            if (
+                heading != owner
+                or words[: len(title)] != title
+                or not any(prompt[j : j + len(note)] == note for j in range(len(prompt)))
+            ):
+                continue
+            value = _line_reading(out, c, out.toks[c.first + len(title) - 1].end)
+            found[x] = value if value.text and x not in found else None
+    return found
 
 
 def _caption_number_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
@@ -1033,6 +1135,99 @@ def _id_column_marks(out: Out, ids: dict[str, int]) -> dict[int, int]:
     return {ids[code]: marks[0] for code, marks in hits.items() if ids[code] >= 0 and len(marks) == 1 and marks[0] >= 0}
 
 
+def abbreviated_option_lines(ref: Reference, out: Out) -> tuple[dict[int, Reading | None], dict[int, int]]:
+    """Read a numbered list like '4.b. [ ] Apt. [x] Ste. [ ] Flr. 5A'.
+
+    A slash-joined caption identifies the extra field beside the choices. Its
+    value can also appear on the next line under the printed field caption.
+    """
+    groups: dict[tuple[str, str, str], dict[int, str]] = {}
+    tails: dict[tuple[str, str, str], tuple[int, str, str]] = {}
+    if ref.source != "rules":
+        return {}, {}
+    for x, it in enumerate(ref.items):
+        if it.kind not in ("text", "box") or it.table >= 0 or it.ctx or it.indexed_cell or it.location:
+            continue
+        if not (m := re.fullmatch(r"(?:Part (\d+)\. )?(\d+\.(?:[a-z]\.)?) (.+)", it.label)):
+            continue
+        part, number, path = m.groups("")
+        if it.kind == "box":
+            title, _, label = path.rpartition(" ")
+            if re.fullmatch(r"[a-zA-Z]{2,}\.", label):
+                groups.setdefault((part, number, title), {})[x] = label
+        elif tail := re.fullmatch(r"((?:[a-zA-Z]{2,}\./){2,}[a-zA-Z]{2,}\.) (\w+)", path):
+            tails[part, number, ""] = x, tail[1], tail[2]
+            groups.setdefault((part, number, ""), {})
+    values: dict[int, Reading | None] = {}
+    marks: dict[int, int] = {}
+    for owner, fields in groups.items():
+        part, number, title = owner
+        field, names, caption = tails.get(owner, (-1, "/".join(fields.values()), ""))
+        labels = names.split("/")
+        if len(set(labels)) < 3 or len(set(labels)) != len(labels) or (fields and list(fields.values()) != labels):
+            continue
+        # The heading can repeat the whole list before the individually marked captions.
+        terms = [re.escape(label) for label in labels]
+        heading = r"\s*".join(terms)
+        mark = rf"[{CHECKED_CHARS}{UNCHECKED_CHARS}]\ufe0f?"
+        prefix = r"\s+".join(mark + r"\s*" + term for term in terms)
+        suffix = r"\s+".join(term + r"\s*" + mark for term in terms)
+        line = re.compile(rf"\s*(?:{heading}:?\s*)?(?:{prefix}|{suffix})(?:\s+(\[__+\]|[\w-]+))?\s*", re.I)
+        found: list[tuple[list[int], Reading | None]] = []
+        copies = 0
+        active = heading_text = ""
+        in_block = False
+        for ci, c in enumerate(out.cells):
+            if c.table >= 0:
+                heading_text = ""
+                in_block = False
+                continue
+            start = 0
+            if h := re.match(r"^[#* ]*Part (\d+)\.", c.text, re.I):
+                active = h[1]
+                in_block = False
+                heading_text = ""
+                continue
+            if q := re.match(r"^[#* ]*(\d+\.(?:[a-z]\.)?)\**(?:\s+|$)", c.text):
+                start = q.end()
+                printed = c.text[start:].strip() or heading_text
+                heading_text = ""
+                in_block = (
+                    q[1] == number
+                    and (not part or part == active)
+                    and (not title or word_keys(title) == word_keys(printed))
+                )
+            elif c.text.startswith("#"):
+                heading_text = c.text
+                in_block = False
+            if not in_block:
+                continue
+            # A second, incomplete checklist can contradict a complete one.
+            # Count both before binding any mark to the numbered question.
+            tokens = [j for j in range(c.first, c.last + 1) if out.toks[j].box]
+            if tokens and any(label.casefold() in c.text.casefold() for label in labels):
+                copies += 1
+            if not (row := line.fullmatch(c.text, start)):
+                continue
+            if len(tokens) != len(labels):
+                continue
+            rd = None
+            if row[1] and row[1].casefold() != caption.casefold():
+                rd = _line_reading(out, c, row.start(1))
+            elif caption and (next_ci := _next_cell(out, ci)) >= 0:
+                following = out.cells[next_ci]
+                if value := re.fullmatch(re.escape(caption) + r":?\s+(\[__+\]|[\w-]+)\s*", following.text):
+                    rd = _line_reading(out, following, value.start(1))
+            found.append((tokens, rd))
+        if found:
+            tokens, rd = found[0] if copies == 1 else ([-1] * len(labels), None)
+            if fields:
+                marks.update(zip(fields, tokens, strict=True))
+            if field >= 0:
+                values[field] = rd
+    return values, marks
+
+
 def section_option_marks(ref: Reference, out: Out) -> dict[int, int]:
     """Bind 'caption [x] ID' runs to their printed section, independently of order."""
     groups: dict[str, dict[int, list[str]]] = {}
@@ -1060,6 +1255,7 @@ def section_option_marks(ref: Reference, out: Out) -> dict[int, int]:
             codes.setdefault(m[1], {})[x] = tuple(word_keys(m[2]))
 
     result = _repeated_pair_marks(out, pairs)
+    result.update(_trailing_option_ids(out, groups))
     result.update(followups)
     result.update(_id_column_marks(out, ids))
     for prompt, choices in codes.items():
@@ -1783,6 +1979,64 @@ def _adjacent_subfields(ref: Reference, out: Out) -> dict[int, Reading | None]:
     return results
 
 
+def _translated_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
+    """Resolve Japanese captions with an English translation under a numbered heading."""
+    fields: dict[str, list[tuple[int, str, str, str]]] = {}
+    for x, it in enumerate(ref.items):
+        if it.kind != "text" or it.table >= 0 or it.location or it.indexed_cell:
+            continue
+        path = _rule_path(it)
+        if m := re.fullmatch(
+            r"(\d+|※[一-鿿ぁ-ヿ]+) (?:\S+… )?((?:\(\d+\))?[一-鿿ぁ-ヿ]+)"
+            r"(?: ([年月日])(?: \((から|まで)\))?)?",
+            path,
+        ):
+            fields.setdefault(m[1], []).append((x, m[2], m[3] or "", m[4] or ""))
+    results: dict[int, Reading | None] = {}
+    if not fields:
+        return results
+
+    printed = set(re.split(r"\n| {2,}", ref.page_text))
+    section = ""
+    for i, c in enumerate(out.cells):
+        text = c.text.lstrip("# ")
+        if c.table >= 0:
+            section = ""
+            continue
+        if heading := re.match(r"(\d+|※\s*[一-鿿ぁ-ヿ]+)\s+(?=[一-鿿ぁ-ヿA-Za-z])", text):
+            section = heading[1].replace(" ", "")
+            text = text[heading.end() :]
+        elif c.text.startswith("#"):
+            section = ""
+        for x, caption, unit, end in fields.get(section, []):
+            prefix = r"\s*".join(map(re.escape, caption))
+            if not (label := re.match(prefix + r"\s+(?=[A-Z])", text)):
+                continue
+            if x in results:
+                results[x] = None
+                continue
+            if not unit:
+                # Split only at a translation printed on the form. Preserve
+                # every following word, including names in the Latin alphabet.
+                tail = text[label.end() :]
+                translation = re.match(r"[A-Z][A-Za-z.]*(?: [A-Za-z.]+)*(?=\s{2,}\S| [一-鿿ぁ-ヿ\[])", tail)
+                if translation and translation[0] in printed:
+                    results[x] = _line_reading(out, c, len(c.text) - len(tail) + translation.end())
+                continue
+            # A range repeats the three unit labels after a printed separator.
+            keys = ["年 Year", "月 Month", "日 Day"]
+            expected = keys + ["から to"] + keys if end else keys
+            lines = out.cells[i + 1 : i + 1 + len(expected)]
+            if len(lines) != len(expected) or any(
+                line.table >= 0 or not re.fullmatch(key + (r":\s*(?:\d+|\[_{2,}\])\s*" if j != 3 else ""), line.text)
+                for j, (key, line) in enumerate(zip(expected, lines, strict=True))
+            ):
+                continue
+            line = lines["年月日".index(unit) + (4 if end == "まで" else 0)]
+            results[x] = _line_reading(out, line, line.text.index(":") + 1)
+    return results
+
+
 def _numbered_cjk_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
     """Resolve 第N行 by both printed coordinates, and Japanese numbered sections by their own headings."""
     results: dict[int, Reading | None] = {}
@@ -1797,6 +2051,45 @@ def _numbered_cjk_readings(ref: Reference, out: Out) -> dict[int, Reading | None
         if it.kind not in ("text", "sig") or it.table >= 0 or it.location or it.indexed_cell:
             continue
         path = _rule_path(it)
+        if title := re.fullmatch(r"([가-힣 ]+) \( \) [가-힣]+", path):
+            # A text blank follows a checkbox with the same caption.
+            if x and ref.items[x - 1].kind == "box" and ref.items[x - 1].label == title[1]:
+                for cell in out.cells:
+                    if cell.table < 0 and cell.first <= cell.last and out.toks[cell.first].box:
+                        slot = re.fullmatch(r"\s*.\s*" + re.escape(title[1]) + r"\s*\(([^()]*)\)\s*", cell.text)
+                        if slot and slot[1].strip():
+                            record(x, cell, slot)
+        if re.fullmatch(r"[一-鿿ぁ-ヿ]{2,}", path):
+            for cell in out.cells:
+                note = re.fullmatch(re.escape(path) + r"\s+(（[^）]+）)[:：]\s*(.+)", cell.text)
+                if note and cell.table < 0 and note[1] in ref.page_text:
+                    record(x, cell, note, 2)
+        if block_match := re.fullmatch(r"(\d+) ([一-鿿ぁ-ヿ]+) ([一-鿿ぁ-ヿ]+) \(([1-9]\d?)\)", path):
+            # Two identical record blocks sit side by side. The ordinal is
+            # unambiguous in the first block when the second one is unused.
+            ri = 1 + int(block_match[4])
+            for grid in out.grids:
+                if len(grid) <= ri or not grid[0] or len(grid[0]) % 2:
+                    continue
+                half = len(grid[0]) // 2
+                if any(len(line) != half * 2 or -1 in line for line in grid):
+                    continue
+                block_heading = next((c for c in reversed(out.cells[: grid[0][0]]) if c.text.strip()), None)
+                if not block_heading or not block_heading.text.lstrip("# ").replace(" ", "").startswith(
+                    block_match[1] + block_match[2]
+                ):
+                    continue
+                labels = [out.cells[j].text.strip() for j in grid[0]]
+                columns = [j for j, s in enumerate(labels[:half]) if s.startswith(block_match[3] + " ")]
+                if len(columns) != 1 or labels[:half] != labels[half:]:
+                    continue
+                col = columns[0]
+                if not out.cells[grid[1][col]].rowspanned or any(
+                    out.cells[ci].text.strip() for line in grid[2:] for ci in line[half:]
+                ):
+                    continue
+                if not _merged_cell(out, grid[ri][col]):
+                    record(x, out.cells[grid[ri][col]])
         if line := re.fullmatch(r"第(\d+)行 (.+)", path):
             for cell in _cjk_row_values(out, line[1], line[2]):
                 record(x, cell)
@@ -2602,6 +2895,468 @@ def _gutter_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
     return {x: rd if seen[x] == 1 else None for x, rd in results.items()}
 
 
+def _repeated_row_ids(ref: Reference, out: Out) -> dict[int, Reading | None]:
+    """A numbered register may repeat each row ID inside two or more entry cells."""
+    if not out.grids:
+        return {}
+    fields: dict[tuple[int, tuple[str, ...]], list[int]] = {}
+    for x, it in enumerate(ref.items):
+        if it.kind != "text" or it.ctx or it.table >= 0 or it.location or it.indexed_cell:
+            continue
+        if m := re.fullmatch(r"([1-9]\d?) — ([^—]+)", it.label):
+            fields.setdefault((int(m[1]), tuple(word_keys(m[2]))), []).append(x)
+    results: dict[int, Reading | None] = {}
+    for grid in out.grids:
+        if len(grid) < 3 or len(grid[0]) < 2 or -1 in grid[0]:
+            continue
+        titles = [tuple(_cell_keys(out, ci)) for ci in grid[0]]
+        if not all(titles) or len(set(titles)) != len(titles):
+            continue
+        records = [[fields.get((i, title), []) for title in titles] for i in range(1, len(grid))]
+        if any(len(xs) != 1 for row in records for xs in row):
+            continue
+        if any(len(row) != len(titles) or any(ci < 0 or _merged_cell(out, ci) for ci in row) for row in grid):
+            continue
+        blank: set[int] = set()
+        for i, row in enumerate(grid[1:], 1):
+            for ci in row:
+                if m := re.fullmatch(rf"\s*{i}\s+\[_{{2,}}\]\s*(.*?)\s*", out.cells[ci].text):
+                    if not m[1] or sorted(_date_unit(w) for w in m[1].split()) == ["d", "m", "y"]:
+                        blank.add(ci)
+        # Repeated IDs establish a row. A conflicting or partially
+        # omitted copy cannot lend its unnumbered cells to another row.
+        complete = [sum(ci in blank for ci in row) >= 2 for row in grid[1:]]
+        if not any(complete):
+            continue
+        for row, record, valid in zip(grid[1:], records, complete, strict=True):
+            for ci, (x,) in zip(row, record, strict=True):
+                rd = Reading([], "") if ci in blank else _line_reading(out, out.cells[ci], 0)
+                results[x] = rd if valid and x not in results else None
+    return results
+
+
+def _trailing_option_ids(out: Out, groups: dict[str, dict[int, list[str]]]) -> dict[int, int]:
+    """Bind 'Label 1 [x]' and 'Prompt: Red [ ] 2 Blue [x] 3' by both label and ID."""
+    labels: dict[tuple[str, ...], list[int]] = {}
+    for number, options in groups.items():
+        if number.isdigit():
+            for x, label in options.items():
+                labels.setdefault((number, *label), []).append(x)
+    if not labels:
+        return {}
+    results: dict[int, int] = {}
+    for c in out.cells:
+        if c.table >= 0 or c.last - c.first < 2:
+            continue
+        marks = [i for i in range(c.first, c.last + 1) if out.toks[i].box]
+        line: list[tuple[int, int]] = []
+        if marks == [c.last] and c.last - c.first >= 4:
+            line.append((c.last, c.last - 1))
+        elif len(marks) >= 2 and marks[-1] == c.last - 1 and ":" in c.text[: out.toks[marks[0]].start]:
+            line = [(m, m + 1) for m in marks]
+        hits = []
+        start = c.first
+        for mark, code in line:
+            caption = [t.key for t in out.toks[start : min(mark, code)]]
+            if start == c.first and len(line) > 1:
+                caption = word_keys(c.text[: out.toks[mark].start].rpartition(":")[2])
+            matches = labels.get((out.toks[code].key, *caption), [])
+            if len(matches) != 1:
+                break
+            hits.append((matches[0], mark))
+            start = code + 1
+        if len(hits) == len(line):
+            for x, mark in hits:
+                results[x] = mark if x not in results else -1
+    return results
+
+
+def _section_form_slots(ref: Reference, out: Out) -> dict[int, Reading | None]:
+    """Resolve short captions under numbered headings with a second, local field ID.
+
+    A row needs its own explicit answer boundary: a date mask, a printed
+    cents suffix, an arrow or a blank. Match all caption words in order
+    within that section, and refuse collisions between candidate rules.
+    """
+    fields: dict[str, dict[int, list[str]]] = {}
+    for x, it in enumerate(ref.items):
+        if it.kind != "text" or it.ctx or it.table >= 0 or it.location or it.indexed_cell:
+            continue
+        if m := re.fullmatch(r"(\d{1,2}) ([^—]+)", it.label):
+            fields.setdefault(m[1], {})[x] = word_keys(m[2])
+    if not fields:
+        return {}
+    section = ""
+    title: list[str] = []
+    subheading: list[str] = []
+    paper = ""
+    seen: Counter[str] = Counter()
+    hits: dict[int, list[Reading]] = {}
+    codes: Counter[tuple[str, str]] = Counter()
+    owners: dict[int, tuple[str, str]] = {}
+    for c in out.cells:
+        if c.table >= 0 or c.text.startswith("#"):
+            header = re.match(r"#+\s+(\d{2})\s+(.+)", c.text) if c.table < 0 else None
+            section = header[1] if header else ""
+            acronym = re.match(r"([A-Z]{2,6})\s+\(.+\)", header[2]) if header else None
+            title = word_keys(acronym[1]) if acronym else []
+            subheading = []
+            seen[section] += 1
+            continue
+        if c.text.startswith("**") and c.text.endswith("**"):
+            subheading = word_keys(c.text)
+            continue
+        if any(out.toks[j].box for j in range(c.first, c.last + 1)):
+            continue
+        slot = re.search(
+            r"\s(\d{1,2})\s+(?:\((\w+ \w+ \w+)\):?\s+)?"
+            r"(\[_{2,}\]|[-+−]?\d+(?: +\d+){0,4})(\s+[,\.]00\s*€)?\s*$",
+            c.text,
+        )
+        if not slot:
+            continue
+        code, mask, answer, cents = slot.groups()
+        if mask and sorted(_date_unit(w) for w in mask.split()) != ["d", "m", "y"]:
+            continue
+        owner = section, code
+        codes[owner] += 1
+        prefix = c.text[: slot.start()]
+        keys = word_keys(prefix)
+        choices: set[int] = set()
+        if mask:
+            choices.update(x for x, label in fields.get(code, {}).items() if label == keys)
+        if len(fields.get(section, {})) >= 2:
+            if not paper:
+                paper = " " + " \n ".join(" ".join(word_keys(line)) for line in ref.page_text.splitlines()) + " "
+            for x, label in fields[section].items():
+                if not label:
+                    continue
+                if mask or cents:
+                    words = iter(keys)
+                    if len(label) < 2 or not all(word in words for word in label):
+                        continue
+                    # A short title can also prefix a longer row. When the
+                    # printed form identifies a unique caption and code,
+                    # that other row cannot substitute for a missing answer.
+                    if cents and len(label) == 2:
+                        pattern = rf" ({label[0]}(?: [^\W\d_]+){{0,3}} {label[1]}) ([1-9]\d?) "
+                        printed = re.findall(pattern, paper)
+                        if len(printed) == 1:
+                            caption, number = printed[0]
+                            printed_title = re.sub(r"\s*\([^()]+\)[.\s]*$", "", prefix)
+                            if number != code or word_keys(printed_title) != caption.split():
+                                hits.setdefault(x, [])
+                                continue
+                    choices.add(x)
+                elif answer.startswith("[") and (keys == label or (len(label) >= 3 and keys[-len(label) :] == label)):
+                    choices.add(x)
+                elif answer.startswith("[") and subheading and label == [*keys, subheading[-1]]:
+                    choices.add(x)
+                elif prefix.rstrip().endswith("→") and label == title:
+                    choices.add(x)
+                elif len(label) == 1 and _date_unit(label[0]) == "y" and len(answer) == 4 and answer.isdigit():
+                    if label[0] in keys[-2:] and " " + " ".join([*keys[-4:], code]) + " " in paper:
+                        choices.add(x)
+        if len(choices) == 1:
+            x = choices.pop()
+            tokens = [j for j in range(c.first, c.last + 1) if slot.start(3) <= out.toks[j].start < slot.end(3)]
+            hits.setdefault(x, []).append(Reading(tokens, answer))
+            owners[x] = owner
+    return {
+        x: rows[0]
+        if len(rows) == 1 and codes[owners[x]] == 1 and (not owners[x][0] or seen[owners[x][0]] == 1)
+        else None
+        for x, rows in hits.items()
+    }
+
+
+def _record_header_matches(caption: str, upper: list[str], lower: list[str]) -> bool:
+    """Check a full column path, allowing an abbreviated parent above a subcolumn."""
+    if lower:
+        title, _, sub = caption.partition(" — ")
+        keys = word_keys(title)
+        return len(keys) >= 2 and upper[: len(keys)] == keys and lower == word_keys(sub)
+    if word_keys(caption) == upper:
+        return True
+    # A conditional question can end in the field title followed by the date mask.
+    date = word_keys(re.sub(r" \(if [^()]+\)$", "", caption, flags=re.I))
+    return len(date) >= 4 and upper[-3:] == ["yyyy", "mm", "dd"] and upper[:-3][-len(date) :] == date
+
+
+def _record_grid_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
+    """Bind 'A) Guest 1 — Name' to a labelled row or a number printed in its first field."""
+    groups: dict[tuple[str, str], dict[int, list[tuple[int, str]]]] = {}
+    if not out.grids:
+        return {}
+    for x, it in enumerate(ref.items):
+        if it.kind != "text" or it.table >= 0 or it.location or it.indexed_cell:
+            continue
+        if m := re.fullmatch(
+            r"(?:[A-Z]\d+ )?([A-Z]\)|\d+\.|[A-Z]\d+) (\w+|table row) ([1-9]\d?) — (.+)", _rule_path(it)
+        ):
+            groups.setdefault((m[1], m[2]), {}).setdefault(int(m[3]), []).append((x, m[4]))
+    result: dict[int, Reading | None] = {}
+    marker = re.compile(r"^[* ]*([A-Z]\)|\d+\.|[A-Z]\d+)(?=[* ]|$)")
+    for (section, owner), fields in groups.items():
+        if len(fields) < 2 or set(fields) != set(range(1, len(fields) + 1)):
+            continue
+        for grid in out.grids:
+            depth = len(grid) - len(fields)
+            if depth not in (1, 2) or not grid[0] or any(len(row) != len(grid[0]) or -1 in row for row in grid):
+                continue
+            head = grid[0]
+            # Require the local printed question. A page may start midway
+            # through a longer section named in the reference.
+            label = ""
+            for c in reversed(out.cells[: head[0]]):
+                if c.table >= 0 or c.text.startswith("#"):
+                    break
+                if found := marker.match(c.text):
+                    label = found[1]
+                    break
+            if label != section:
+                continue
+            # The first column can be a dedicated stub or start with "1. Name".
+            # A two-tier heading shares its upper title across subcolumns.
+            separate = int(not _cell_keys(out, head[0]))
+            headers = []
+            upper: list[str] = []
+            for j, ci in enumerate(head):
+                if not out.cells[ci].colspanned:
+                    upper = _cell_keys(out, ci)
+                lower = _cell_keys(out, grid[1][j]) if depth == 2 else []
+                headers.append((upper, lower))
+            slots: dict[int, Reading] = {}
+            for n, row in enumerate(grid[depth:], 1):
+                if any(_merged_cell(out, i) for i in row):
+                    break
+                first = out.cells[row[0]]
+                offset = 0
+                if separate:
+                    if word_keys(first.text) != word_keys(f"{owner} {n}"):
+                        break
+                else:
+                    stub = re.match(rf"\s*{n}[.)]\s+", first.text)
+                    if not stub or not first.text[stub.end() :].strip():
+                        break
+                    offset = stub.end()
+                if len(fields[n]) < 2 or len(fields[n]) + separate > len(row):
+                    break
+                if any(
+                    not _record_header_matches(caption, *headers[j])
+                    for j, (_, caption) in enumerate(fields[n], separate)
+                ):
+                    break
+                for j, (x, _) in enumerate(fields[n], separate):
+                    slots[x] = _line_reading(out, out.cells[row[j]], offset if j == 0 else 0)
+            else:
+                for x, rd in slots.items():
+                    result[x] = rd if x not in result else None
+    return result
+
+
+def _record_line_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
+    """Read '4. Name' under a standalone 4. heading, or numbered slots sharing a caption."""
+    groups: dict[str, dict[tuple[str, ...], list[tuple[int, int]]]] = {}
+    for x, it in enumerate(ref.items):
+        if it.kind != "text" or it.table >= 0 or it.location or it.indexed_cell:
+            continue
+        if m := re.fullmatch(r"(\d+)\. ([^—]+?)(?: \((\d+)\))?", _rule_path(it)):
+            groups.setdefault(m[1], {}).setdefault(tuple(word_keys(m[2])), []).append((int(m[3] or 0), x))
+    if not groups:
+        return {}
+    section = ""
+    sections: Counter[str] = Counter()
+    result: dict[int, Reading | None] = {}
+    for c in out.cells:
+        if c.table >= 0 or c.text.startswith("#"):
+            section = ""
+            continue
+        if m := re.match(r"^\*\*(\d+)\.\*\*(?:\s|$)", c.text):
+            section = m[1]
+            sections[section] += 1
+            continue
+        if section not in groups or ":" not in c.text:
+            continue
+        label, _, tail = c.text.partition(":")
+        fields = groups[section].get(tuple(word_keys(label)))
+        if not fields or not tail.strip():
+            continue
+        n = len(fields)
+        if n == 1:
+            if fields[0][0] or len(groups[section]) < 2:
+                continue
+            first = _line_reading(out, c, len(label) + 1)
+        else:
+            if [i for i, _ in fields] != list(range(1, n + 1)):
+                continue
+            # Permit one free-text answer before the remaining explicit
+            # blank slots. Two adjacent unmarked answers are ambiguous.
+            parts = re.fullmatch(rf"\s*(\[_{{2,}}\]|[^\[\]]+?)(?:\s+\[_{{2,}}\]){{{n - 1}}}\s*", tail)
+            if not parts:
+                continue
+            first = Reading(list(range(c.first + len(word_keys(label)), c.last + 1)), parts[1])
+        for i, (_, x) in enumerate(fields):
+            result[x] = (first if i == 0 else Reading([], "")) if x not in result else None
+    for num, count in sections.items():
+        if count > 1:
+            for entries in groups.get(num, {}).values():
+                result.update((x, None) for _, x in entries if x in result)
+    return result
+
+
+def _dated_signatures(ref: Reference, out: Out) -> dict[int, Reading | None]:
+    """Date after a signature belongs to that signer, including numbered members of a group."""
+    fields: dict[tuple[str, str], list[tuple[int, str]]] = {}
+    for x, it in enumerate(ref.items):
+        if (
+            it.kind == "text"
+            and it.table < 0
+            and not it.location
+            and not it.indexed_cell
+            and (m := re.fullmatch(r"([A-Z]) Date \(([^()]+)\)(?: \((DD|MM|YYYY)\))?", _rule_path(it)))
+        ):
+            fields.setdefault((m[1], m[2].lower()), []).append((x, m[3] or ""))
+    results: dict[int, Reading | None] = {}
+    if not fields:
+        return results
+    section = group = owner = ""
+    numbers = "one two three four five six seven eight nine ten".split()
+    piece = r"(\d+|\[_{2,}\])"
+    for c in out.cells:
+        text = c.text.strip()
+        if not text:
+            continue
+        if c.table >= 0 or text.startswith("#"):
+            heading = re.match(r"#+ Section ([A-Z])\b", text)
+            section = heading[1] if heading else ""
+            owner = group = ""
+        elif m := re.fullmatch(
+            r"Signature of (.+?)(?: years of age)?(?: \(if applicable\))?(?: (?:\[signature: [^\]]+\]|\[_{2,}\]))?",
+            text,
+        ):
+            owner = m[1].lower()
+            group = owner if " children " in owner else ""
+        elif group and (m := re.fullmatch(r"Child (\w+) \[_{2,}\]", text)):
+            ordinal = str(numbers.index(m[1]) + 1) if m[1] in numbers else m[1]
+            owner = group.replace(" children ", f" child {ordinal} ")
+        else:
+            if owner and (m := re.fullmatch(rf"\s*Date DD {piece} / MM {piece} / YYYY {piece}\s*", c.text)):
+                for x, unit in fields.get((section, owner), []):
+                    ids = [("", "DD", "MM", "YYYY").index(unit)] if unit else [1, 2, 3]
+                    tokens = [
+                        j
+                        for j in range(c.first, c.last + 1)
+                        if any(m.start(i) <= out.toks[j].start < m.end(i) for i in ids)
+                    ]
+                    results[x] = None if x in results else Reading(tokens, "/".join(m[i] for i in ids))
+            if not text.startswith("Date "):
+                group = ""
+            owner = ""
+    return results
+
+
+def _numbered_details(ref: Reference, out: Out) -> dict[int, Reading | None]:
+    """Match printed question numbers and nested row ordinals before reading any answers."""
+    if not any(
+        re.match(r"\d+ (?:How many |\d+\. |.*(?: — Country code| \(Area code\)|address.* \(line 2\))$)", _rule_path(it))
+        for it in ref.items
+    ):
+        return {}
+    labels: dict[tuple[str, ...], list[int]] = {}
+    for x, it in enumerate(ref.items):
+        if it.kind == "text" and it.table < 0 and not it.location and not it.indexed_cell:
+            labels.setdefault(tuple(word_keys(_rule_path(it))), []).append(x)
+    results: dict[int, Reading | None] = {}
+
+    def record(label: str, rd: Reading) -> None:
+        xs = labels.get(tuple(word_keys(label)), [])
+        if len(xs) == 1:
+            x = xs[0]
+            results[x] = None if x in results else rd
+
+    number = ordinal = question = owner = ""
+    # A standalone ordinal restarts a record within the current question.
+    # A Markdown heading ends the record but may itself identify a phone owner.
+    for i, c in enumerate(out.cells):
+        text = c.text.strip()
+        if c.table < 0 and (m := re.match(r"\*\*(\d+)\*\* (.+)", text)):
+            number, question = m.groups()
+            ordinal = owner = ""
+            # A count may be followed by a printed arrow and the next instruction.
+            if count := re.fullmatch(r"\*\*(\d+)\*\* (How many .+?\?) (\d+) ▶ [A-Za-z ]+", c.text):
+                start, end = count.span(3)
+                toks = [j for j in range(c.first, c.last + 1) if start <= out.toks[j].start < end]
+                record(f"{number} {count[2]}", Reading(toks, count[3]))
+        elif c.table < 0 and text.startswith("#"):
+            owner = text.lstrip("# ").partition(" (")[0]
+            ordinal = ""
+        elif not number:
+            continue
+        elif c.table >= 0:
+            ordinal = ""
+            grid = out.grids[c.table]
+            row = grid[c.row]
+            if c.row > 0 and c.col > 0 and len(row) == len(grid[0]) == 4 and -1 not in row + grid[0]:
+                if [_cell_keys(out, j) for j in grid[0]] == [
+                    [],
+                    ["country", "code"],
+                    ["area", "code"],
+                    ["number"],
+                ] and not any(_merged_cell(out, j) for j in row):
+                    record(
+                        f"{number} {out.cells[row[0]].text} {out.cells[grid[0][c.col]].text}", _line_reading(out, c, 0)
+                    )
+        elif m := re.fullmatch(r"(\d+)\.", text):
+            ordinal = m[1]
+        elif ordinal and ":" in text:
+            label, _, tail = text.partition(":")
+            if tail.strip():
+                field = label.removeprefix("Day Month Year ").removesuffix(" (Day Month Year)")
+                record(f"{number} {ordinal} {field}", _line_reading(out, c, c.text.index(":") + 1))
+        elif text.startswith("Postcode:") and "address" in question.lower() and i >= 3:
+            # A complete three-line address block ends immediately before
+            # the postal code. Never shift a partial line into a vacant slot.
+            if i >= 4 and out.cells[i - 4].text.strip() and not out.cells[i - 4].text.startswith("*"):
+                continue
+            lines = out.cells[i - 3 : i]
+            if all(a.table < 0 and a.text.strip() and not re.search(r"[:*#]", a.text) for a in lines):
+                for no, a in enumerate(lines, 1):
+                    record(f"{number} {question} line {no}", _line_reading(out, a, 0))
+                record(f"{question} Postcode", _line_reading(out, c, c.text.index(":") + 1))
+        elif m := re.fullmatch(r"(.+) \(Area code\s*\):? (\d{1,5}|\[_{2,}\]) (\d[ \d]*|\[_{2,}\])", c.text):
+            # The first block can have no owner heading, but the declaration
+            # following the numbers must then explicitly identify its subject.
+            subject = ""
+            for after in out.cells[i + 1 :]:
+                if after.table >= 0 or after.text.startswith("#") or re.match(r"\*\*\d+\*\*", after.text):
+                    break
+                if found := re.search(r"\(full name of (?:the )?([^()]+)\)", after.text):
+                    subject = found[1]
+                    break
+            for it in ref.items:
+                phone_field = re.fullmatch(
+                    r"(\d+) ([^()]+?)(?: \(([^()]+)\))? — (.+) \((Area code|number)\)", _rule_path(it)
+                )
+                if not phone_field or phone_field[1] != number or m[1] != phone_field[4]:
+                    continue
+                if phone_field[3]:
+                    if phone_field[3] != subject or (re.search(r"\d+$", subject) and owner != subject):
+                        continue
+                elif not question.startswith(phone_field[2]):
+                    continue
+                part = 2 if phone_field[5] == "Area code" else 3
+                start_offset, end_offset = m.span(part)
+                record(
+                    _rule_path(it),
+                    Reading(
+                        [j for j in range(c.first, c.last + 1) if start_offset <= out.toks[j].start < end_offset],
+                        m[part],
+                    ),
+                )
+    return results
+
+
 def structured_readings(
     ref: Reference, out: Out, groups: dict[tuple[str, str, str], dict[str, list[int]]]
 ) -> dict[int, Reading | None]:
@@ -2611,6 +3366,8 @@ def structured_readings(
         _numbered_amount_readings(ref, out),
         _coded_grid_rows(ref, out),
         _coded_amount_lines(ref, out),
+        _section_form_slots(ref, out),
+        _repeated_row_ids(ref, out),
         _inline_box_readings(ref, out),
         _gutter_readings(ref, out),
         _adjacent_subcaptions(ref, out),
@@ -2619,11 +3376,14 @@ def structured_readings(
         _repeated_line_blocks(ref, out),
         _adjacent_subfields(ref, out),
         _numbered_cjk_readings(ref, out),
+        _translated_readings(ref, out),
         _lettered_total_readings(ref, out),
         _lettered_amounts(ref, out),
         _trailing_code_amounts(ref, out),
         _printed_id_columns(ref, out),
         _caption_number_readings(ref, out),
+        _flat_lettered_rows(ref, out),
+        _scoped_numbered_lines(ref, out),
         _section_code_readings(ref, out),
         _numbered_section_lines(ref, out),
         _line_code_readings(ref, out),
@@ -2638,6 +3398,11 @@ def structured_readings(
         _signature_date_readings(ref, out),
         _emphasized_number_readings(ref, out),
         _inline_date_slots(ref, out),
+        _record_grid_readings(ref, out),
+        _record_line_readings(ref, out),
+        _dated_signatures(ref, out),
+        _numbered_details(ref, out),
+        _unit_date_readings(ref, out),
         _lettered_rows(ref, out),
         _numbered_date_readings(ref, out),
         _ordinal_table_readings(ref, out),
@@ -2648,3 +3413,73 @@ def structured_readings(
             else:
                 results[x] = None
     return results
+
+
+def _unit_date_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
+    """Read three labelled parts under one caption, on one line or three consecutive lines."""
+    groups: dict[tuple[str, ...], dict[str, list[int]]] = {}
+    whole: dict[tuple[str, ...], list[int]] = {}
+    for x, it in enumerate(ref.items):
+        if it.kind != "text" or it.table >= 0 or it.location or it.indexed_cell:
+            continue
+        if m := re.fullmatch(r"([^—]+) — (?:(?:Date|Month|Year) \()?(DD|MM|YYYY|AAAA)\)?", _rule_path(it)):
+            groups.setdefault(tuple(word_keys(m[1])), {}).setdefault(_date_unit(m[2]), []).append(x)
+        elif not it.ctx and "date" in it.label.casefold():
+            whole.setdefault(tuple(word_keys(it.label)), []).append(x)
+    if not groups and not whole:
+        return {}
+    piece = r"(DD|MM|YYYY|AAAA|Date|Month|Year):?\s+(\[_{2,}\]|\d{1,4})"
+    inline = re.compile(rf"(.+?)\s+{piece}\s+/?\s*{piece}\s+/?\s*{piece}")
+    result: dict[int, Reading | None] = {}
+    hits: dict[tuple[str, ...], list[dict[str, Reading]]] = {}
+    previous: tuple[str, ...] = ()
+    cells = [c for c in out.cells if c.text.strip()]
+    for i, c in enumerate(cells):
+        if c.table >= 0 or (not groups and "DD" not in c.text):
+            previous = ()
+            continue
+        parts: dict[str, Reading] = {}
+        if m := inline.fullmatch(c.text):
+            if "[__" in m[1]:
+                previous = ()
+                continue
+            key = tuple(word_keys(m[1]))
+            # A second owner may omit the shared suffix just printed
+            # on the preceding line ("Registered", "Partner registered").
+            if key not in groups and previous and key + previous in groups:
+                key += previous
+            if (
+                "/" not in c.text
+                and key not in groups
+                and len(xs := whole.get(key, [])) == 1
+                and (m[2], m[4], m[6]) == ("DD", "MM", "YYYY")
+            ):
+                x = xs[0]
+                starts = {m.start(j) for j in (3, 5, 7)}
+                ts = [t for t in range(c.first, c.last + 1) if out.toks[t].start in starts]
+                result[x] = Reading(ts, "/".join((m[3], m[5], m[7])), date_order="dmy") if x not in result else None
+            for j in (2, 4, 6):
+                ts = [t for t in range(c.first, c.last + 1) if out.toks[t].start == m.start(j + 1)]
+                parts[_date_unit(m[j])] = Reading(ts, m[j + 1])
+        else:
+            if not groups:
+                continue
+            key = tuple(word_keys(c.text))
+            if key in groups:
+                for part in cells[i + 1 : i + 4]:
+                    if part.table >= 0 or not (m := re.fullmatch(piece, part.text)):
+                        break
+                    ts = [part.last] if m[2].isdigit() else []
+                    parts["d" if m[1] == "Date" else _date_unit(m[1])] = Reading(ts, m[2])
+        previous = ()
+        if key in groups and set(parts) == {"d", "m", "y"}:
+            previous = key
+            hits.setdefault(key, []).append(parts)
+    for key, dates in hits.items():
+        fields = groups[key]
+        if set(fields) != {"d", "m", "y"} or any(len(xs) != len(dates) for xs in fields.values()):
+            continue
+        for unit, xs in fields.items():
+            for x, values in zip(xs, dates, strict=True):
+                result[x] = values[unit]
+    return result

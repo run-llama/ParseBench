@@ -1025,3 +1025,37 @@ def test_table_footnotes_require_a_printed_row_marker_and_definition() -> None:
     assert score_forms(ref, md.replace("a 309", "b 309")).score < 1
     ref.page_text = "Wages  a\nHousing  b"
     assert score_forms(ref, md).score < 1
+
+
+def test_printed_instruction_keeps_the_amount_and_its_sign() -> None:
+    ref = reference_from_rules(
+        [{"type": "form_field", "label": "Total assets", "value": "1,450", "value_type": "text"}]
+    )
+    assert ref
+    ref.page_text = "Total assets include the amounts from sections 1 and 2"
+    md = ref.page_text + " £ 1,450"
+    assert score_forms(ref, md).score == 1
+    assert score_forms(ref, md.replace("1,450", "-1,450")).score < 1
+    assert score_forms(ref, md + " 75").score < 1
+    assert score_forms(ref, md.replace("sections", "sources")).score < 1
+
+
+def test_printed_qualifier_after_an_answer_does_not_hide_an_extra_answer() -> None:
+    ref = reference_from_rules([{"type": "form_field", "label": "I speak", "value": "French", "value_type": "text"}])
+    assert ref
+    ref.page_text = "I speak and can read this language"
+    md = "I speak French and can read this language"
+    assert score_forms(ref, md).score == 1
+    assert score_forms(ref, md.replace("French", "Spanish")).score < 1
+    assert score_forms(ref, md.replace("French", "French Spanish")).score < 1
+
+
+def test_printed_rate_before_blank_does_not_hide_an_entered_amount() -> None:
+    ref = reference_from_rules(
+        [{"type": "form_field", "label": "Trading allowance", "value": None, "value_type": "text"}]
+    )
+    assert ref
+    ref.page_text = "Trading allowance (40% + 50% + 65% + 70% + 90%) ,00"
+    md = ref.page_text.replace(",00", "[___] ,00")
+    assert score_forms(ref, md).score == 1
+    assert score_forms(ref, md.replace("[___]", "180")).score < 1

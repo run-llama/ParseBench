@@ -1,0 +1,121 @@
+"""Printed coordinates keep income fields attached to their own rows and columns."""
+
+from parse_bench.evaluation.metrics.parse.forms_v2 import reference_from_rules, score_forms
+
+
+def test_abbreviated_column_identifies_only_its_own_box() -> None:
+    ref = reference_from_rules(
+        [
+            {
+                "type": "form_field",
+                "label": "302 — Property 1 — Homes owned under scheme X 25 %",
+                "value_type": "checkbox",
+                "value": True,
+            }
+        ]
+    )
+    assert ref
+    md = (
+        "302 Rental schemes\n"
+        "<table><tr><th></th><th>Plan Y</th><th>Homes owned under the current scheme X 25 %</th></tr>"
+        "<tr><td>Property 1</td><td>[ ]</td><td>[x]</td></tr></table>"
+    )
+    assert score_forms(ref, md).score == 1
+    assert score_forms(ref, md.replace("[ ]", "[x]").replace("[x]</td></tr>", "[ ]</td></tr>")).score < 1
+    assert score_forms(ref, md.replace("25 %", "30 %")).score < 1
+
+
+def test_flat_lettered_headers_keep_dates_and_addends_in_their_own_slots() -> None:
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": f"{title} — Asset {col}", "value_type": "text", "value": v}
+            for title, values in [
+                ("201 Purchase date", ("25122024", None, None)),
+                ("202 Net income", ("2 345", "125", None)),
+            ]
+            for col, v in zip("ABC", values, strict=True)
+        ]
+    )
+    assert ref
+    md = "Asset A Asset B Asset C\n201 Purchase date 25122024 [___] [___]\n202 Net income 2 345 + 125 + [___]"
+    assert score_forms(ref, md).score == 1
+    for wrong in [
+        md.replace("25122024", "25122025"),
+        md.replace("2 345 + 125", "125 + 2 345"),
+        md.replace(" + [___]", ""),
+        md.replace("Asset A", "Asset B"),
+        md + "\n202 Net income 150 + 125 + [___]",
+    ]:
+        assert score_forms(ref, wrong).score < 1
+
+
+def test_rate_and_code_must_match_the_same_owner_before_reading_middle_cell() -> None:
+    ref = reference_from_rules(
+        [
+            {
+                "type": "form_field",
+                "label": f"5 Income — Owner {owner} — {rate} % ({code})",
+                "value_type": "text",
+                "value": v,
+            }
+            for owner, rate, code, v in [
+                (1, "5,3", "8AB", "589"),
+                (1, "4,7", "8AC", None),
+                (2, "5,3", "8AD", "265"),
+                (2, "4,7", "8AE", None),
+            ]
+        ]
+    )
+    assert ref
+    md = (
+        "## 5 Annual totals\n"
+        "\n"
+        "| Income | | | | | | |\n"
+        "| Owner 1 | 5,3% | 589 | 8AB | 4,7 % | | 8AC |\n"
+        "| Owner 2 | 5,3% | 265 | 8AD | 4,7 % | | 8AE |"
+    )
+    assert score_forms(ref, md).score == 1
+    assert score_forms(ref, md.replace("589", "265")).score < 1
+    assert score_forms(ref, md.replace("8AB", "8AD")).score < 1
+    assert score_forms(ref, md.replace(" | | 8AE", " | 123 | 8AE")).score < 1
+
+
+def test_embedded_identifier_distinguishes_the_base_row_from_its_suffix() -> None:
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": f"{row} — Asset 2", "value_type": "text", "value": v}
+            for row, v in [("301 Repair costs", "150"), ("301bis Upgrade costs", "420"), ("302 Common charges", "176")]
+        ]
+    )
+    assert ref
+    md = (
+        "| | Asset 1 | Asset 2 |\n"
+        "| 301 Repair costs | | 150 |\n"
+        "| 301 Bis Optional upgrade costs | | 420 |\n"
+        "| Shared expenses 302 Common charges | | 176 |"
+    )
+    assert score_forms(ref, md).score == 1
+    assert score_forms(ref, md.replace("420", "150")).score < 1
+    assert score_forms(ref, md.replace("302", "303")).score < 1
+
+
+def test_repeated_record_requires_both_the_numbered_prompt_and_its_owner() -> None:
+    ref = reference_from_rules(
+        [
+            {
+                "type": "form_field",
+                "label": f"{n} Owner {owner} — Agent 1 (name and address)",
+                "value_type": "text",
+                "value": value,
+            }
+            for n, owner, value in [(411, 1, "Alex, Main St"), (421, 2, "Casey, Hill Rd")]
+        ]
+    )
+    assert ref
+    md = (
+        "### 41 Owner 1\n411 Contact (name and address of agent)\nAgent 1 Alex, Main St\n"
+        "### 42 Owner 2\n421 Contact (name and address of agent)\nAgent 1 Casey, Hill Rd"
+    )
+    assert score_forms(ref, md).score == 1
+    assert score_forms(ref, md.replace("421", "411")).score < 1
+    assert score_forms(ref, md.replace("Casey", "Alex")).score < 1
