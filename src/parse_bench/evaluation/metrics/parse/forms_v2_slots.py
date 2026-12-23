@@ -258,6 +258,21 @@ def _scoped_numbered_lines(ref: Reference, out: Out) -> dict[int, Reading | None
             ):
                 continue
             value = _line_reading(out, c, out.toks[c.first + len(title) - 1].end)
+            if not value.text and ci + 1 < len(out.cells):
+                # An address may start on the next line. A second numbered
+                # caption, a heading or an explicit blank ends this slot.
+                nxt = out.cells[ci + 1]
+                following = _cell_keys(out, ci + 1)
+                if (
+                    nxt.table < 0
+                    and nxt.line == c.line + 1
+                    and following
+                    and not nxt.text.startswith("#")
+                    and not _isdigits(following[0])
+                    and following[: len(title) - 1] != title[:-1]
+                    and not re.search(r"_{2,}|\.{4,}", c.text)
+                ):
+                    value = _line_reading(out, nxt, 0)
             found[x] = value if value.text and x not in found else None
     return found
 

@@ -119,3 +119,33 @@ def test_repeated_record_requires_both_the_numbered_prompt_and_its_owner() -> No
     assert score_forms(ref, md).score == 1
     assert score_forms(ref, md.replace("421", "411")).score < 1
     assert score_forms(ref, md.replace("Casey", "Alex")).score < 1
+
+
+def test_numbered_agent_owns_address_on_next_line_without_borrowing_another_caption() -> None:
+    ref = reference_from_rules(
+        [
+            {
+                "type": "form_field",
+                "label": f"411 Owner 1 — Agent {n} (name and address)",
+                "value_type": "text",
+                "value": v,
+            }
+            for n, v in [(1, "Alex, Main St"), (2, "Casey, Hill Rd")]
+        ]
+    )
+    assert ref
+    md = "### 41 Owner 1\n411 Contact (name and address of agent)\nAgent 1\nAlex, Main St\nAgent 2\nCasey, Hill Rd"
+    assert score_forms(ref, md).score == 1
+    assert score_forms(ref, md.replace("Alex, Main St\n", "")).score < 1
+    assert score_forms(ref, md.replace("Agent 2", "Agent 1")).score < 1
+
+
+def test_numbered_header_missing_corner_cannot_shift_amount_to_next_owner() -> None:
+    ref = reference_from_rules(
+        [{"type": "form_field", "label": "302 Portfolio — Asset 2", "value_type": "text", "value": "176"}]
+    )
+    assert ref
+    md = "| Asset 1 | Asset 2 | Asset 3 |\n| Expenses 302 Portfolio | 176 | 267 |"
+    assert score_forms(ref, md).score < 1
+    fixed = md.replace("| Asset 1", "| | Asset 1").replace("176 | 267 |", "267 | 176 | |")
+    assert score_forms(ref, fixed).score == 1

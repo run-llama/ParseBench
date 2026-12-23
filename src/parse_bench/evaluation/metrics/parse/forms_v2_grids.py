@@ -839,11 +839,17 @@ def _coded_axis_slots(ref: Reference, out: Out) -> dict[int, int]:
             cols = [j for j, ci in enumerate(grid[0]) if j and _cell_keys(out, ci) == column]
             if len(cols) != 1:
                 continue
+            # A numbered header starting at column zero leaves no space
+            # for the row label. Reading by index would shift every owner.
+            first_title = _cell_keys(out, grid[0][0])
+            missing_corner = len(column) > 1 and _isdigits(column[-1]) and first_title == [*column[:-1], "1"]
             col = cols[0]
             if m[4] and _section_keys(out, grid[0][0])[1 : 1 + len(word_keys(m[3]))] != word_keys(m[3]):
                 continue
             for row in grid[1:]:
                 if not row or -1 in row:
+                    continue
+                if missing_corner and len(row) == len(grid[0]):
                     continue
                 stub = _cell_keys(out, row[0])
                 first = next((i for i, w in enumerate(stub) if any(c.isdigit() for c in w)), len(stub))
