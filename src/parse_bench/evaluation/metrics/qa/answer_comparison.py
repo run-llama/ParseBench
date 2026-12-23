@@ -366,8 +366,7 @@ class AnswerComparisonMetric:
         text = text.strip()
 
         # Try to find number (including decimals, negatives, scientific notation)
-        # Match numbers with optional commas, decimals, negatives
-        pattern = r"-?\d+(?:,\d{3})*(?:\.\d+)?(?:[eE][+-]?\d+)?"
+        pattern = r"-?(?:\d+(?:,\d{3})*(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?"
         match = re.search(pattern, text)
         if match:
             # Remove commas before parsing
