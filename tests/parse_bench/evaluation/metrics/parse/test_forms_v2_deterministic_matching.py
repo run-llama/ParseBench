@@ -208,3 +208,26 @@ def test_synthetic_prefix_fallback_locates_caption_without_truncating_parentheti
     assert score_forms(ref, output).score == 1
     wrong = output.replace("123-45-6789", "999-99-9999")
     assert any(e.charged and e.kind == "wrong value" for e in score_forms(ref, wrong).events)
+
+
+def test_inline_scan_does_not_skip_leading_checkbox_to_flip_option_direction() -> None:
+    rules = [
+        field("Quebec Pension Plan? — Yes", False, "checkbox"),
+        field("Quebec Pension Plan? — No", True, "checkbox"),
+    ]
+    ref = reference_from_rules(rules)
+    assert ref is not None
+    # Extra stray trailing box must not trick the scanner into pairing Yes with the middle [x].
+    output = "Quebec Pension Plan? [ ] Yes [x] No [ ]"
+    assert not any(e.charged and e.kind == "box state flipped" for e in score_forms(ref, output).events)
+
+
+def test_numbered_prefix_fallback_does_not_borrow_another_items_caption() -> None:
+    rules = [
+        field("Part 6. 7. Current Spouse's Country of Birth", "Nigeria"),
+        field("Part 6. 8. Country", ""),
+    ]
+    ref = reference_from_rules(rules)
+    assert ref is not None
+    output = "7. Current Spouse's Country of Birth: Nigeria"
+    assert not any(e.charged and e.kind == "invented value" for e in score_forms(ref, output).events)

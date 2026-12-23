@@ -1622,7 +1622,7 @@ def locate(ref: Reference, out: Out) -> tuple[list[Occ | None], list[bool]]:
             if m_sp:
                 rest = raw[m_sp.end() :].strip()
                 rk = word_keys(rest)
-                if rk:
+                if len(rk) >= 2:
                     fallbacks.append((rk, m_sp[0].strip(), [], ""))
                 m_rp = _TRAIL_PAREN.search(rest)
                 if m_rp:
@@ -1656,14 +1656,22 @@ def locate(ref: Reference, out: Out) -> tuple[list[Occ | None], list[bool]]:
                 if not cands_f:
                     continue
                 # Reject stripped-paren or stripped-number candidates when the stripped text
-                # actually sits right after the span in the same cell (would truncate a real caption).
+                # sits right after the span in the same cell, or a different leading number precedes it.
                 filtered_cands: list[Occ] = []
                 for o in cands_f:
                     cell_o = out.cells[out.tcell[o.end]]
                     tail_keys = [out.toks[t].key for t in range(o.end + 1, cell_o.last + 1)]
                     if stripped_tail and tail_keys[: len(stripped_tail)] == stripped_tail:
                         continue
-                    if stripped_num and cell_o.table >= 0 and stripped_num in tail_keys:
+                    if stripped_num and (
+                        stripped_num in tail_keys[:2]
+                        or (cell_o.table >= 0 and stripped_num in tail_keys)
+                        or (
+                            o.start > cell_o.first
+                            and out.toks[cell_o.first].key.isdigit()
+                            and out.toks[cell_o.first].key != stripped_num
+                        )
+                    ):
                         continue
                     if any(
                         p.start <= o.start and p.end > o.end and out.tcell[p.start] == out.tcell[o.start]
@@ -4932,6 +4940,9 @@ def _inline_option_marks(out: Out, prompt: list[str], options: list[list[str]]) 
         marks_found = _scan_inline(pos)
         if marks_found is None and pos - start == len(prompt):
             for scan in range(pos, c.last):
+                # Never start a trailing-box scan right after an unmatched checkbox token (e.g. "☐ Yes ☒ No ☐").
+                if scan > pos and not out.toks[scan].box and out.toks[scan - 1].box:
+                    continue
                 cand = _scan_inline(scan)
                 if cand is not None and len(cand) == len(options) and all(m >= 0 for m in cand):
                     marks_found = cand
@@ -5584,6 +5595,18 @@ def _rule_table_slots(ref: Reference, out: Out) -> tuple[dict[int, int], set[int
                             if any(w.isdigit() and len(w) >= 2 and w not in k01 and w in right_keys for w in rk_full):
                                 continue
                             tc = grow[hc]
+                            # Skip column-index subheader rows like (1) | (2) | (3) immediately below headers.
+                            if (
+                                r_i == hr_max + 1
+                                and re.fullmatch(r"\(\d\)", clean_text(out.cells[tc].text).strip())
+                                and sum(
+                                    1
+                                    for ci in grow
+                                    if ci >= 0 and re.fullmatch(r"\(\d\)", clean_text(out.cells[ci].text).strip())
+                                )
+                                >= 2
+                            ):
+                                continue
                             if it.kind != "box" or sum(bool(out.toks[t].box) for t in _cell_tokens(out, tc)) == 1:
                                 found_targets.add(tc)
                 if found_targets:
@@ -5599,17 +5622,17 @@ def _rule_table_slots(ref: Reference, out: Out) -> tuple[dict[int, int], set[int
             if ecounts[tc] == 1:
                 resolved[x] = tc
 
-        # Case C: Repeated identical text rule labels mapped left-to-right across multi-column data rows
+        # Case C: Repeated identical numbered row labels mapped left-to-right across multi-column data rows
         # (e.g. N copies of "220 Prix total d'acquisition" across N value columns of the same row).
-        dup_groups: dict[tuple[int, str], list[int]] = {}
+        dup_groups: dict[tuple[int, str, str], list[int]] = {}
         for x, it in enumerate(ref.items):
             if x not in resolved and it.kind == "text" and it.table < 0 and it.label:
-                dup_groups.setdefault((it.page, it.label.strip()), []).append(x)
-        for (_pg, lbl), xs in dup_groups.items():
+                dup_groups.setdefault((it.page, it.ctx, it.label.strip()), []).append(x)
+        for (_pg, _ctx, lbl), xs in dup_groups.items():
             if len(xs) < 2:
                 continue
             lk = word_keys(lbl)
-            if len(lk) < 2:
+            if len(lk) < 2 or not any(ch.isdigit() for ch in lk[0]):
                 continue
             row_hits = []
             other_labels = {
@@ -5764,6 +5787,7 @@ def _rule_nontable_readings(
             continue
 
         # Match each row_part to a unique non-table cell after hdr_ci
+        col_key_sets = [word_keys(cn) for cn in col_order]
         for row_part, cmap in row_entries:
             rk = word_keys(row_part)
             if len(rk) < 2:
@@ -5776,6 +5800,9 @@ def _rule_nontable_readings(
                 if c.table >= 0 or c.last < c.first:
                     continue
                 ck = _cell_keys(out, ci)
+                # Skip inline labeled lines that print all K column names right inside the data row (e.g. DD/MM/AAAA).
+                if all(all(w in ck for w in cks) for cks in col_key_sets):
+                    continue
                 if lead_code:
                     if lead_code not in ck:
                         continue
