@@ -116,3 +116,89 @@ def test_adjacent_headings_keep_complete_pairs_in_printed_order() -> None:
     assert score_forms(ref, md.replace("920 350", "350 920")).score < 1
     assert score_forms(ref, md.replace("920 350", "920")).score < 1
     assert score_forms(ref, md.replace("[___] 140", "140 [___]")).score < 1
+
+
+def test_row_code_and_caption_share_the_same_owner_columns() -> None:
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": f"{code} Mileage — {name}", "value_type": "text", "value": value}
+            for code, amounts in (("4.1", ("18", None)), ("4.2", (None, "95")))
+            for name, value in zip(("Home", "Work"), amounts, strict=True)
+        ]
+    )
+    assert ref
+    md = "| | | Home | Work |\n| 4.1 | Mileage | 18 | |\n| 4.2 | Mileage | | 95 |"
+    assert score_forms(ref, md).score == 1
+    for wrong in (
+        md.replace("Home | Work", "Work | Home"),
+        md.replace("18 | |", "18 | 55 |"),
+        md.replace("4.2", "4.1"),
+        md + "\n\n" + md,
+    ):
+        assert score_forms(ref, wrong).score < 1
+
+
+def test_section_heading_owns_consecutive_tables_and_marks_with_two_owners() -> None:
+    ref = reference_from_rules(
+        [
+            {
+                "type": "form_field",
+                "label": f"2.3 {label} — {owner}",
+                "value_type": "checkbox" if isinstance(value, bool) else "text",
+                "value": value,
+            }
+            for label, entries in (
+                ("Name", ("Ana", "Tom")),
+                ("Age", ("8", "11")),
+                ("Lives here Yes", (True, False)),
+                ("Lives here No", (False, True)),
+                ("Travel", ("15", None)),
+                ("Food", (None, "20")),
+            )
+            for owner, value in zip(("Child one", "Child two"), entries, strict=True)
+        ]
+    )
+    assert ref
+    head = "| | Child one | Child two |\n"
+    md = (
+        "## 2.3 Children\n"
+        + head
+        + "| Name | Ana | Tom |\n| Age | 8 | 11 |\n| Lives here | Yes [x] [ ] No | [ ] Yes [x] No |\n\n"
+        + head
+        + "| Travel | 15 | |\n| Food | | 20 |"
+    )
+    assert score_forms(ref, md).score == 1
+    for wrong in (
+        md.replace("Yes [x] [ ] No", "Yes [ ] [x] No"),
+        md.replace("15 | |", " | 15 |"),
+        md.replace("2.3", "2.4"),
+        md.replace("8 | 11", "11 | 8"),
+    ):
+        assert score_forms(ref, wrong).score < 1
+
+
+def test_family_name_parts_and_personal_number_do_not_leak_into_child_rows() -> None:
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": label, "value_type": "text", "value": value}
+            for label, value in [
+                ("Name and surnames — name", "Ana"),
+                ("Name and surnames — 1st surname", "Brown"),
+                ("Name and surnames — 2nd surname", "Reed"),
+                ("ID number", "172"),
+                ("2.1 ID number — First", "204"),
+                ("2.1 ID number — Second", None),
+                ("2.1 Name — First", "Eric"),
+                ("2.1 Name — Second", None),
+            ]
+        ]
+    )
+    assert ref
+    md = (
+        "Name and surnames: Ana Brown Reed\nID number: 172\n## 2.1 Children\n"
+        "| | First | Second |\n| ID number | 204 | |\n| Name | Eric | |"
+    )
+    assert score_forms(ref, md).score == 1
+    assert score_forms(ref, md.replace("Brown Reed", "Reed Brown")).score < 1
+    assert score_forms(ref, md.replace("172", "204")).score < 1
+    assert score_forms(ref, md + "\n\nID number: 999").score < 1

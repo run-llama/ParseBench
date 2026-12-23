@@ -986,3 +986,42 @@ def test_column_caption_value_that_starts_with_the_caption_keeps_it():
     ref = _lines_of_business([("Auto", True, "Premium 100"), ("Cargo", False, "Premium 200")])
     md = _premium_grid([("[x]", "Auto", "Premium 100"), ("[ ]", "Cargo", "Premium 200")])
     assert [e.kind for e in score_forms(ref, md).events if e.charged] == []
+
+
+def test_mapped_amount_keeps_the_sign_and_skips_only_its_printed_box_code() -> None:
+    table = {
+        "type": "table",
+        "columns": ["", "Income", "Cost"],
+        "rows": [
+            [
+                "Travel",
+                {"items": [{"type": "field", "field": "text", "id": "4.15A", "value": "355"}]},
+                {"items": [{"type": "field", "field": "text", "id": "4.16", "value": ""}]},
+            ]
+        ],
+    }
+    ref = reference_from_tree([{"page_number": 1, "items": [table]}])
+    md = "| | Income | Cost |\n| Travel | 4.15A £ 355 | 4.16 £ [___] |"
+    assert score_forms(ref, md).score == 1
+    for wrong in ("4.17 £ 355", "4.15A £ -355", "4.15A £ [___]", "4.15A £ 355 901"):
+        assert score_forms(ref, md.replace("4.15A £ 355", wrong)).score < 1
+    assert score_forms(ref, md.replace("[___]", "875")).score < 1
+
+
+def test_table_footnotes_require_a_printed_row_marker_and_definition() -> None:
+    table = {
+        "type": "table",
+        "columns": ["", "Income"],
+        "rows": [
+            [label, {"items": [{"type": "field", "field": "text", "value": value}]}]
+            for label, value in [("Wages", "309"), ("Housing", "")]
+        ],
+    }
+    ref = reference_from_tree([{"page_number": 1, "items": [table]}])
+    ref.page_text = "Wages  a\nHousing  b\na. First note  b. Second note"
+    md = "| | Income |\n| Wages | a 309 |\n| Housing | b [___] |"
+    assert score_forms(ref, md).score == 1
+    assert score_forms(ref, md.replace("b [___]", "b 90")).score < 1
+    assert score_forms(ref, md.replace("a 309", "b 309")).score < 1
+    ref.page_text = "Wages  a\nHousing  b"
+    assert score_forms(ref, md).score < 1

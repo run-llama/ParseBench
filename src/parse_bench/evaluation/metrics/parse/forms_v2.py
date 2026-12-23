@@ -5321,9 +5321,11 @@ def _rule_box_marks(ref: Reference, out: Out) -> dict[int, int]:
             prompt = (number + " " + question).strip()
             numbered.setdefault((it.page, prompt), {})[x] = tuple(word_keys(option))
     scales: dict[tuple[int, tuple[str, ...]], dict[str, list[int]]] = {}
+    from .forms_v2_grids import numbered_cjk_marks
     from .forms_v2_slots import printed_option_marks, section_option_marks, section_pair_marks
 
     proposals = [
+        numbered_cjk_marks(ref, out),
         printed_option_marks(ref, out),
         _column_option_marks(ref, out),
         section_option_marks(ref, out),
@@ -6101,6 +6103,54 @@ def _paired_column_readings(
     return results
 
 
+def _printed_table_prefix(ref: Reference, it: Item, out: Out, c: Cell) -> Reading | None:
+    """Strip a printed currency box ID or a footnote tied to the mapped row."""
+    if it.pid:
+        m = re.match(r"\s*(.*?)\b" + re.escape(it.pid) + r"\s*[$£€¥]\s*", c.text, re.I)
+        if m:
+            # A total can repeat a short printed instruction above its
+            # identifier. Numeric material could be a conflicting amount.
+            prefix = " ".join(m[1].split())
+            if not prefix or (prefix in ref.page_text and all(x.isalpha() for x in prefix.split())):
+                return _line_reading(out, c, m.end())
+    elif ref.page_text and (mark := re.match(r"\s*([a-z])\s+(?=[\d−+-]|\[__)", c.text)):
+        # A note letter is also printed at the end of the source row.
+        # The caption can continue on a second line after the letter.
+        tag = mark[1]
+        name = word_keys(it.label.partition(" / ")[0])
+        if name and re.search(r"(?:^|  )" + tag + r"\.\s+\w", ref.page_text, re.M):
+            for row in re.findall(r"^(.+?)  +" + tag + r"\s*$", ref.page_text, re.M):
+                keys = word_keys(row)
+                if keys and keys == name[: len(keys)] and (len(keys) >= 3 or keys == name):
+                    return _line_reading(out, c, mark.end())
+    return None
+
+
+def _currency_lines(ref: Reference, out: Out) -> dict[int, Reading | None]:
+    """A dotted box number can follow its caption and a printed calculation."""
+    results: dict[int, Reading | None] = {}
+    labels = {
+        it.label.partition(" ")[0]: (x, it.label.partition(" ")[2])
+        for x, it in enumerate(ref.items)
+        if it.kind == "text" and it.table < 0 and re.match(r"^\d+\.\d+[A-Z]? ", it.label)
+    }
+    if not labels:
+        return results
+    for c in out.cells:
+        if c.table >= 0 or not (m := re.search(r"\s(\d+\.\d+[A-Z]?)\s*[$£€¥]\s*", c.text)) or m[1] not in labels:
+            continue
+        x, title = labels[m[1]]
+        keys = word_keys(title)
+        caption = c.text[: m.start()]
+        if not keys or word_keys(caption)[: len(keys)] != keys:
+            continue
+        tail = caption[out.toks[c.first + len(keys) - 1].end :].strip(" *)")
+        if tail and tail not in ref.page_text.splitlines():
+            continue
+        results[x] = _line_reading(out, c, m.end()) if x not in results else None
+    return results
+
+
 def _scoped_line_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
     """Bind repeated labels to printed owners before comparing any answers.
 
@@ -6109,6 +6159,7 @@ def _scoped_line_readings(ref: Reference, out: Out) -> dict[int, Reading | None]
     """
     results = _caption_code_readings(ref, out)
     if ref.source != "rules":
+        results.update(_currency_lines(ref, out))
         return results
     groups: dict[tuple[str, str, str], dict[str, list[int]]] = {}
     results.update(_coded_column_readings(ref, out))
@@ -6254,11 +6305,22 @@ def _rule_table_slots(ref: Reference, out: Out) -> tuple[dict[int, int], set[int
     id_tokens: dict[int, int] = {}
     if ref.source != "rules":
         return slots, conflicting, id_tokens
-    from .forms_v2_grids import _ordinal_row_slots, _paired_id_slot, _section_row_slots, legend_slots
+    from .forms_v2_grids import (
+        _lettered_row_slots,
+        _ordinal_row_slots,
+        _paired_id_slot,
+        _rate_row_slots,
+        _section_records,
+        _section_row_slots,
+        legend_slots,
+    )
 
     if out.grids:
         slots.update(_section_row_slots(ref, out))
         slots.update(_ordinal_row_slots(ref, out))
+        slots.update(_section_records(ref, out))
+        slots.update(_rate_row_slots(ref, out))
+        slots.update(_lettered_row_slots(ref, out))
         id_tokens.update(dict.fromkeys(slots, 0))
         for x, (ci, skip) in legend_slots(ref, out).items():
             slots[x], id_tokens[x] = ci, skip
@@ -6912,6 +6974,14 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
     from .forms_v2_grids import owner_grid_answers
 
     grid_answers, grid_marks = owner_grid_answers(ref, out)
+    # A row already resolved under its own column headings is not
+    # a duplicate of a similarly named field outside the table.
+    grid_stubs = set()
+    for rd in grid_answers.values():
+        if rd and rd.toks:
+            answer = out.cells[out.tcell[rd.toks[0]]]
+            if answer.table >= 0 and answer.col > 0:
+                grid_stubs.add(out.grids[answer.table][answer.row][0])
     scoped_readings = _scoped_line_readings(ref, out)
     scoped_readings.update(grid_answers)
     line_ids = Counter(it.label.split(" ", 1)[0] for it in items if it.kind == "text")
@@ -7010,6 +7080,12 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
                     parts = _split_subfields(out, cell, toks, len(sibs))
                     toks = parts[sibs.index(x)] if parts else toks
                 readings = [Reading(toks, _span_text(out, toks))]
+                if (
+                    cell >= 0
+                    and len(sibs) <= 1
+                    and (entry := _printed_table_prefix(ref, it, out, out.cells[cell])) is not None
+                ):
+                    readings = [entry]
                 if ref.tables[it.table].nrows == 1 and head >= 0 and (ho := occ[head]) is not None:
                     # a one-row table may write its value after the caption, in the caption cell (``% OWNED<br>25``),
                     # when its mapped data cell is empty, is that caption cell, or spans past its column
@@ -7075,6 +7151,7 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
             versions = [best] + [
                 judge(x, it, c, read_slot(out, c, stop, owned, (False, False), ids_at, values=values))
                 for c in _copies(ref, out, x, o, used)
+                if out.tcell[c.start] not in grid_stubs
             ]
             best = min(versions, key=lambda b: b[0])
             if best[1].kind == "value lost":

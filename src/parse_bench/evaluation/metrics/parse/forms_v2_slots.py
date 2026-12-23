@@ -1692,7 +1692,33 @@ def _adjacent_subfields(ref: Reference, out: Out) -> dict[int, Reading | None]:
         date = re.fullmatch(r"(.+) \((\w+)\)", b.label)
         amount = re.fullmatch(r"(.+) \((?:euros?|dollars?|pounds?)\)", a.label, re.I)
         continuation = re.fullmatch(r"(.*)\((?:suite|continued)\)", b.label.split(" — ")[-1], re.I)
-        if date and date[1] == a.label and _date_unit(date[2]) == "m" and pos + 2 < len(fields):
+        # A combined caption can name one component followed by two
+        # numbered parts ("Name and surnames" above three text boxes).
+        if (
+            sep
+            and owner == other
+            and word_keys(owner)[:1] == word_keys(first)
+            and (ordinal := re.fullmatch(r"1\D{0,3} (\w+)", second))
+            and pos + 2 < len(fields)
+        ):
+            z, third = fields[pos + 2]
+            if (
+                third.kind != "text"
+                or third.location
+                or third.indexed_cell
+                or not re.fullmatch(re.escape(owner) + r" — 2\D{0,3} " + re.escape(ordinal[1]), _rule_path(third))
+            ):
+                continue
+            caption = word_keys(owner)
+            for c in out.cells:
+                if c.table >= 0 or [t.key for t in out.toks[c.first : c.first + len(caption)]] != caption:
+                    continue
+                start = c.first + len(caption)
+                if start + 2 != c.last or any(not t.key.isalpha() for t in out.toks[start : c.last + 1]):
+                    continue
+                for index, t in zip((x, y, z), range(start, c.last + 1), strict=True):
+                    results[index] = Reading([t], out.toks[t].key) if index not in results else None
+        elif date and date[1] == a.label and _date_unit(date[2]) == "m" and pos + 2 < len(fields):
             z, year = fields[pos + 2]
             if (
                 year.kind != "text"
@@ -2194,12 +2220,399 @@ def _trailing_code_amounts(ref: Reference, out: Out) -> dict[int, Reading | None
     return results
 
 
+def _numbered_amount_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
+    """Read numbered zł amounts following printed instructions or inside an owner grid."""
+    if not any("zł" in c.text for c in out.cells):
+        return {}
+    fields: dict[str, list[tuple[int, str]]] = {}
+    for x, it in enumerate(ref.items):
+        if it.kind != "text" or it.table >= 0 or it.location or it.indexed_cell:
+            continue
+        if m := re.fullmatch(r"(\d{2,3})\. (.+)", _rule_path(it)):
+            fields.setdefault(m[1], []).append((x, m[2]))
+    if len(fields) < 3:
+        return {}
+
+    results: dict[int, Reading | None] = {}
+    slot = re.compile(
+        r"(?:^|\s)(?:\*\*)?(\d{2,3})\.(?:\*\*)?\s+(?:zł(?:,\s*gr)?\s*:?\s*)?(\[_{2,}\]|[-+−]?\d+(?:[.,]\d+)*)\s*$"
+    )
+    heading = caption = ""
+    seen: set[str] = set()
+    for i, c in enumerate(out.cells):
+        m = slot.search(c.text)
+        if c.table >= 0 or c.text.startswith("#"):
+            caption = ""
+            heading = c.text if c.table < 0 else ""
+        elif c.text.startswith("**") and not m:
+            caption = c.text
+        if not m or len(fields.get(m[1], [])) != 1:
+            continue
+        x, label = fields[m[1]][0]
+        if m[1] in seen:
+            results[x] = None
+            continue
+        seen.add(m[1])
+        # A rule may abbreviate a long caption, parenthesize its notes, or
+        # include a section number followed by an owner after a dash.
+        section = re.match(r"([A-Z]\.\d+) — ", label)
+        if section:
+            if not heading.lstrip("# *").startswith(section[1] + "."):
+                continue
+            label = label[section.end() :]
+        title, _, owner = label.partition(" — ")
+        prefix, _, note = title.partition(" (")
+        words = word_keys(prefix)
+        printed = c.text[: m.start()].strip() or caption
+        if c.table >= 0:
+            grid = out.grids[c.table]
+            row = grid[c.row]
+            if m.start() and c.text[: m.start()].strip():
+                continue
+            if c.row == 0 or -1 in row or c.col >= len(grid[0]) or grid[0][c.col] < 0 or _merged_cell(out, i):
+                continue
+            header = out.cells[grid[0][c.col]].text
+            if owner and word_keys(header)[:1] != word_keys(owner):
+                continue
+            printed = out.cells[row[0]].text if owner else header
+        elif m.start() and slot.fullmatch(printed):
+            printed = caption
+        if not words or not printed:
+            continue
+        # E.g. a caption and several lines of instructions precede two
+        # amounts with distinct printed identifiers. An ID alone is insufficient.
+        keys = iter(word_keys(printed))
+        if not all(word in keys for word in words):
+            # Some rules use the section title and a parenthesized legal
+            # reference instead of the full row caption. Require both.
+            clause = word_keys(note)
+            if len(clause) < 3 or not heading:
+                continue
+            section_keys = iter(word_keys(heading))
+            row_keys = iter(word_keys(printed))
+            if not all(w in section_keys for w in words) or not all(w in row_keys for w in clause):
+                continue
+        results[x] = _line_reading(out, c, m.start(2))
+    return results
+
+
+def _coded_grid_rows(ref: Reference, out: Out) -> dict[int, Reading | None]:
+    """Read 'Line 1234 — Caption — Column' from a caption | ID | values grid."""
+    if not out.grids:
+        return {}
+    fields: dict[str, list[tuple[int, list[str], list[str]]]] = {}
+    for x, it in enumerate(ref.items):
+        if it.kind != "text" or it.table >= 0 or it.location or it.indexed_cell:
+            continue
+        if rule := re.fullmatch(r"Line (\d+) — ([^—]+) — ([^—]+)", _rule_path(it)):
+            fields.setdefault(rule[1], []).append((x, word_keys(rule[2]), word_keys(rule[3])))
+    if not fields:
+        return {}
+    results: dict[int, Reading | None] = {}
+    seen: Counter[str] = Counter()
+    for grid in out.grids:
+        if len(grid) < 2:
+            continue
+        header = grid[0]
+        if len(header) < 3 or -1 in header or any(_merged_cell(out, i) for i in header):
+            continue
+        columns = [_cell_keys(out, i) for i in header[2:]]
+        for row in grid[1:]:
+            if len(row) < 2 or row[1] < 0:
+                continue
+            code = out.cells[row[1]].text.strip()
+            if code not in fields:
+                continue
+            seen[code] += 1
+            if len(row) != len(header) or -1 in row or any(_merged_cell(out, i) for i in row):
+                continue
+            # A missing ID header shifts every amount under its neighbour.
+            # Require both stubs and a complete set of named answer columns.
+            owners = fields[code]
+            if len(owners) != len(columns) or any(
+                not column or caption != _cell_keys(out, row[0]) or columns.count(column) != 1
+                for _, caption, column in owners
+            ):
+                continue
+            for x, _, column in owners:
+                target = row[2 + columns.index(column)]
+                results[x] = _line_reading(out, out.cells[target], 0)
+    for code, count in seen.items():
+        if count > 1:
+            results.update((x, None) for x, _, _ in fields[code] if x in results)
+    return results
+
+
+_ROW_ID = r"(?:\d{1,5}[A-Z]?|[A-Z])"
+
+
+def _coded_amount_lines(ref: Reference, out: Out) -> dict[int, Reading | None]:
+    """Resolve 'Caption 7A: amount' and paired lines under a shared heading."""
+    fields: dict[str, list[tuple[int, str, str]]] = {}
+    for x, it in enumerate(ref.items):
+        if it.kind != "text" or it.table >= 0 or it.location or it.indexed_cell:
+            continue
+        if m := re.fullmatch(rf"(?:Line )?({_ROW_ID}) (?:\((\d+)\) )?(.+)", it.label):
+            if any(len(k) >= 2 and k.isalpha() for k in word_keys(m[3])):
+                fields.setdefault(m[1], []).append((x, m[2] or "", m[3]))
+    unique = {code: rows[0] for code, rows in fields.items() if len(rows) == 1}
+    if not unique:
+        return {}
+
+    seen: Counter[str] = Counter()
+    echoes: dict[str, set[str]] = {}
+    results: dict[int, Reading | None] = {}
+    previous: list[str] = []
+    heading: list[str] = []
+    for c in out.cells:
+        if c.table >= 0:
+            previous = heading = []
+            continue
+        if c.last < c.first:
+            continue
+        # A conflicting copy may put the code first or omit the cents.
+        direct = re.match(rf"\**({_ROW_ID})\**\s+", c.text)
+        if direct and direct[1] in unique:
+            x, _, _ = unique[direct[1]]
+            label_keys = word_keys(ref.items[x].label)
+            if word_keys(c.text)[: len(label_keys)] == label_keys:
+                seen[direct[1]] += 1
+        m = re.fullmatch(
+            rf"(.+?)\s+\**({_ROW_ID})\**(?:\s*:\s*|\s+(?:[+=]\s+|[–=]\s+•\s+(\d+)\s+)?)"
+            r"(\[_{2,}\]|[-+−]?\d[\d,.]*)(?:\s+(\d{1,3}|►))?\s*",
+            c.text,
+        )
+        if not m or m[2] not in unique:
+            previous = word_keys(c.text)
+            heading = []
+            continue
+        code = m[2]
+        x, line, label = unique[code]
+        prefix = word_keys(m[1])
+        keys = word_keys(label)
+        # One heading may govern a pair of rows, each with a separate
+        # printed code. A second row can put its ordinal at either end.
+        if " — " in label:
+            *parents, leaf = label.split(" — ")
+            keys = word_keys(leaf)
+            parent = word_keys(parents[-1])
+            if parent == previous:
+                heading = previous
+            if heading != parent:
+                heading = []
+                continue
+            if line and prefix[:1] == [line]:
+                prefix = prefix[1:]
+                line = ""
+        else:
+            heading = []
+            # Printed calculations can precede a bold total at the end of the line.
+            if (line or m[5] == "►") and (
+                total := re.fullmatch(
+                    r"(?:Line \d+ (?:plus|minus) line \d+|Add lines \d+ to \d+)"
+                    r"(?: \([^()]*\))?\.? \*\*([^*]+)(?:\*\*)?",
+                    m[1],
+                    re.I,
+                )
+            ):
+                prefix = word_keys(total[1])
+        previous = []
+        if prefix != keys:
+            continue
+        # A summary can repeat the total without the line number.
+        # Check its value against the complete row in either order.
+        if line and not m[3] and not m[5]:
+            echoes.setdefault(code, set()).add(m[4])
+            continue
+        seen[code] += 1
+        if m[3] and m[3] != line:
+            results[x] = None
+        if (m[3] and m[5]) or (m[3] or m[5] or "").rstrip("►") != line:
+            continue
+        if not re.fullmatch(r"\[_{2,}\]|[-+−]?\d[\d,.]*[.,]\d{2}", m[4]):
+            continue
+        tokens = [j for j in range(c.first, c.last + 1) if m.start(4) <= out.toks[j].start < m.end(4)]
+        results[x] = Reading(tokens, m[4])
+    for code, count in seen.items():
+        x = unique[code][0]
+        if x in results and (
+            count > 1 or (code in echoes and (rd := results[x]) is not None and echoes[code] != {rd.text})
+        ):
+            results[x] = None
+    return results
+
+
+def _inline_box_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
+    """Bind whole-pound rows and captions with a trailing dotted box number.
+
+    Some amount columns are flattened into a heading followed by bare
+    numbered fields. Their rule paths repeat the heading before a dash
+    and name the corresponding row of the first column in parentheses.
+    """
+    fields: dict[str, tuple[int, list[str]]] = {}
+    headings: dict[str, list[str]] = {}
+    codes = Counter(it.label.partition(" ")[0] for it in ref.items)
+    for x, it in enumerate(ref.items):
+        if it.kind != "text" or it.ctx or it.table >= 0 or it.location or it.indexed_cell:
+            continue
+        code, _, caption = it.label.partition(" ")
+        if codes[code] != 1 or not re.fullmatch(r"\d{1,3}(?:\.\d{1,3}[A-Z]?)?", code):
+            continue
+        if not any(ch.isalpha() for ch in caption):
+            continue
+        fields[code] = (x, word_keys(caption))
+        if m := re.fullmatch(r"(.+) — .+ \(box \d+\)", caption):
+            headings[code] = word_keys(m[1])
+    if not fields:
+        return {}
+
+    seen: Counter[str] = Counter()
+    found: dict[str, Reading] = {}
+    heading: list[str] = []
+    # In calculated totals a printed formula can sit between the pound
+    # sign and the amount. Require dotted box numbers on both sides.
+    operand = r"(?:box(?:es)?\s+)?\d{1,3}\.\d{1,3}"
+    formula = rf"(?=box){operand}(?:\s+(?:to|minus|\+)\s+\(?{operand}\)?)+"
+    money = re.compile(rf"£\s*(?:{formula}\s+)?" r"([-+−]?\d[\d,]*|\[_{2,}\])\s*$")
+    for ci, c in enumerate(out.cells):
+        if c.table >= 0 or c.text.startswith("#"):
+            heading = [] if c.table >= 0 else _cell_keys(out, ci)
+            continue
+        # A conflicting copy may put the code first, as in the rule.
+        prefix = re.match(r"\**(\d{1,3}(?:\.\d{1,3}[A-Z]?)?)\**(?:\s|:)", c.text)
+        if prefix and prefix[1] in fields:
+            code = prefix[1]
+            seen[code] += 1
+            if "£" not in c.text:
+                continue
+            label, _, tail = c.text.partition("£")
+            keys = word_keys(label[prefix.end() :])
+            if keys != fields[code][1] and (keys or heading != headings.get(code)):
+                continue
+            # The printed zero pence may follow the amount or come before
+            # a placeholder. Consume an explicit blank or one signed number.
+            match = re.fullmatch(r"\s*([-+−]?\d[\d,]*|\[_{2,}\])\s*[•·]\s*00\s*", tail)
+            if match:
+                start = len(label) + 1 + match.start(1)
+                toks = [j for j in _cell_tokens(out, ci) if start <= out.toks[j].start < start + len(match[1])]
+                found[code] = Reading(toks, match[1])
+            elif re.fullmatch(r"\s*[•·]\s*00\s*\[_{2,}\]\s*", tail):
+                found[code] = Reading([], "")
+            continue
+        for match in re.finditer(r"\s(\d{1,3}\.\d{1,3}[A-Z]?)\s+", c.text):
+            code = match[1]
+            if code not in fields:
+                continue
+            caption_keys = fields[code][1]
+            pos = c.first + len(caption_keys)
+            if (
+                pos > c.last
+                or out.toks[pos].start != match.start(1)
+                or _cell_keys(out, ci)[: len(caption_keys)] != caption_keys
+            ):
+                continue
+            seen[code] += 1
+            tail = c.text[match.end() :]
+            if re.fullmatch(r"(?:\[_{2,}\]\s*)+", tail):
+                found[code] = Reading([], "")
+            elif slot := money.fullmatch(tail):
+                found[code] = _line_reading(out, c, match.end() + slot.start(1))
+            elif "£" not in tail and ";" not in tail and word_keys(tail):
+                found[code] = _line_reading(out, c, match.end())
+            break
+    return {fields[code][0]: reading if seen[code] == 1 else None for code, reading in found.items()}
+
+
+def _gutter_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
+    """Read 'Caption | 42 | answer' and lines preserving the same printed order."""
+    labels: dict[tuple[str, ...], list[tuple[int, str]]] = {}
+    for x, it in enumerate(ref.items):
+        if it.kind != "text" or it.ctx or it.table >= 0 or it.location or it.indexed_cell:
+            continue
+        if m := re.fullmatch(r"([0-9]{2,3}) ([^\d—]+)", it.label):
+            title = tuple(word_keys(m[2]))
+            if len(title) >= 2:
+                labels.setdefault(title, []).append((x, m[1]))
+    if len(labels) < 2 or not ref.page_text:
+        return {}
+
+    # Require several independent caption/ID pairs on paper. A single
+    # trailing number might instead be the first part of a grouped amount.
+    paper = " " + " ".join(word_keys(ref.page_text)) + " "
+    printed = {
+        code for title, items in labels.items() for _, code in items if " " + " ".join((*title, code)) + " " in paper
+    }
+    if len(printed) < 2:
+        return {}
+    results: dict[int, Reading | None] = {}
+    matched: set[str] = set()
+    seen: Counter[int] = Counter()
+    for ci, c in enumerate(out.cells):
+        if c.col or c.last < c.first:
+            continue
+        words = _cell_keys(out, ci)
+        heading = c.text.startswith("#")
+        start = int(bool(words) and _isdigits(words[0]))
+        i = next((j for j in range(start, len(words)) if _isdigits(words[j])), len(words))
+        fields = labels.get(tuple(words[start:i]), [])
+        if len(fields) != 1:
+            continue
+        [(x, expected)] = fields
+        # A conflicting copy may put the same ID before the caption.
+        seen[x] += 1
+        if (start and not heading) or "[__" in c.text[: out.toks[c.first + i - 1].end]:
+            continue
+        reading = None
+        if c.table >= 0:
+            row = out.grids[c.table][c.row]
+            if len(row) not in (2, 3) or min(row) < 0 or i != len(words) or any(_merged_cell(out, j) for j in row):
+                continue
+            code = out.cells[row[1]].text.strip()
+            if len(row) == 3:
+                reading = _line_reading(out, out.cells[row[2]], 0)
+        elif i < len(words) and len(words) == c.last - c.first + 1:
+            token = out.toks[c.first + i]
+            if not c.text[token.start - 1].isspace():
+                continue
+            code = c.text[token.start : token.end]
+            tail = c.text[token.end :]
+            if re.fullmatch(r"\s+(?:\[_{2,}\]|[-+−]?\d+(?: \d{3})*(?:[.,]\d{2})?)\s*", tail):
+                reading = _line_reading(out, c, token.end)
+            elif heading and not tail.strip() and code in printed:
+                # A numbered notes heading can own its whole paragraph.
+                end = ci + 1
+                while end < len(out.cells) and out.cells[end].table < 0 and not out.cells[end].text.startswith("#"):
+                    end += 1
+                block = out.cells[ci + 1 : end]
+                if block and any(b.text.strip() for b in block):
+                    reading = Reading(
+                        list(range(c.last + 1, block[-1].last + 1)), " ".join(b.text for b in block).strip()
+                    )
+            elif tail.strip():
+                continue
+        else:
+            continue
+        if code != expected and code not in printed:
+            continue
+        if code == expected and reading is not None:
+            matched.add(code)
+        results[x] = reading if code == expected else None
+    if len(matched) < 2:
+        return {}
+    return {x: rd if seen[x] == 1 else None for x, rd in results.items()}
+
+
 def structured_readings(
     ref: Reference, out: Out, groups: dict[tuple[str, str, str], dict[str, list[int]]]
 ) -> dict[int, Reading | None]:
     """Collect independently located slots. Conflicting positions stay unresolved."""
     results: dict[int, Reading | None] = {}
     for proposal in (
+        _numbered_amount_readings(ref, out),
+        _coded_grid_rows(ref, out),
+        _coded_amount_lines(ref, out),
+        _inline_box_readings(ref, out),
+        _gutter_readings(ref, out),
         _adjacent_subcaptions(ref, out),
         _indexed_caption_readings(ref, out),
         _leader_readings(ref, out),
