@@ -166,3 +166,25 @@ def test_matching_column_spans_keep_blanks_separate_from_neighboring_amounts() -
     assert score_forms(ref, md).score == 1
     assert score_forms(ref, md.replace(">176<", "><").replace("></td></tr>", ">176</td></tr>")).score < 1
     assert score_forms(ref, md.replace('<td colspan="2">176</td>', "<td>176</td><td>50</td>")).score < 1
+
+
+def test_repeated_record_headers_do_not_erase_answers_but_conflicting_copies_do() -> None:
+    ref = reference_from_rules(
+        [
+            {
+                "type": "form_field",
+                "label": f"411 Owner 1 — Agent {n} (name and address)",
+                "value_type": "text",
+                "value": v,
+            }
+            for n, v in [(1, "Alex, Main St"), (2, "Casey, Hill Rd")]
+        ]
+    )
+    assert ref
+    response = (
+        "### 41 Owner 1\n411 Contact (name and address of agent)\nAgent 1: Alex, Main St\nAgent 2: Casey, Hill Rd\n\n"
+    )
+    headers = "Agent 1\nAgent 2\n\n412 Amounts"
+    assert score_forms(ref, response + "Agent 1  Agent 2\n412 Amounts").score == 1
+    assert score_forms(ref, response + headers).score == 1
+    assert score_forms(ref, response + headers.replace("Agent 1", "Agent 1: Robin, Lane")).score < 1

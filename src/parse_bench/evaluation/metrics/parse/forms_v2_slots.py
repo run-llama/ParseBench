@@ -257,6 +257,12 @@ def _scoped_numbered_lines(ref: Reference, out: Out) -> dict[int, Reading | None
                 or not any(prompt[j : j + len(note)] == note for j in range(len(prompt)))
             ):
                 continue
+            # Some tables repeat record titles as headings. Only skip
+            # complete sequences so that conflicting answers remain visible.
+            peers = [t for _, person, t, _ in fields[prompt[0]] if person == owner and t != title]
+            size = len(title)
+            if len(words) > size and all(words[i : i + size] in peers for i in range(size, len(words), size)):
+                continue
             value = _line_reading(out, c, out.toks[c.first + len(title) - 1].end)
             if not value.text and ci + 1 < len(out.cells):
                 # An address may start on the next line. A second numbered
@@ -273,6 +279,12 @@ def _scoped_numbered_lines(ref: Reference, out: Out) -> dict[int, Reading | None
                     and not re.search(r"_{2,}|\.{4,}", c.text)
                 ):
                     value = _line_reading(out, nxt, 0)
+            if x in found and not value.text and words == title:
+                if any(
+                    0 <= j < len(out.cells) and out.cells[j].table < 0 and _cell_keys(out, j) in peers
+                    for j in (ci - 1, ci + 1)
+                ):
+                    continue
             found[x] = value if value.text and x not in found else None
     return found
 
