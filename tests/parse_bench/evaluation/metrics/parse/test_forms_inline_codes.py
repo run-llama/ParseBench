@@ -228,3 +228,20 @@ def test_flattened_column_needs_the_printed_amount_code_and_its_neighbours() -> 
     assert score_forms(ref, md).score == 1
     for wrong in ("1FG 1235", "1HG 1234", "1FG 1234 90", "1FG 1234\n1FG 90"):
         assert score_forms(ref, md.replace("1FG 1234", wrong)).score < 1
+
+
+def test_boxed_codes_after_repeated_captions_keep_their_order_and_all_digits() -> None:
+    fields = [("Prefix", "002"), ("Prefix", ""), ("District", ""), ("Parcel", ""), ("Area", "")]
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "id": str(i), "value_type": "text", "label": ["Lots", name], "value": value}
+            for i, (name, value) in enumerate(fields)
+        ]
+    )
+    assert ref
+    headers = "Prefix: District: Parcel: Area:"
+    doc = f"Lots\n{headers} 0 0 2 L K 0 1 4 9 785\n{headers}"
+    assert score_forms(ref, doc).score == 1
+    for changed in ("0 0 9", "0 0", "0 0 2 7", "[___]", "", "0 0 8 0 0 2"):
+        bad = score_forms(ref, doc.replace("0 0 2", changed))
+        assert [e.item for e in bad.events] == [1]

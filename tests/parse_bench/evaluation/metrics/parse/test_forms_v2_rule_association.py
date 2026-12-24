@@ -1247,3 +1247,23 @@ def test_reordered_bracketed_codes_preserve_letters_even_with_distinct_captions(
     assert score_forms(ref, normal).score == 1
     assert score_forms(ref, normal.replace("4.a.", "4.c.")).score < 1
     assert score_forms(ref, output.replace("4a", "4b")).score < 1
+
+
+def test_multiplication_cross_is_a_mark_only_in_a_list_with_explicit_siblings() -> None:
+    from parse_bench.evaluation.metrics.parse.forms_v2 import clean_text, tokenize
+
+    ref = reference_from_rules(
+        [field(["Eligible?", name], name == "Yes", "checkbox") for name in ("Yes", "No", "Not sure")]
+    )
+    assert ref is not None
+    for line in (
+        "Eligible? ✕ Yes □ No □ Not sure",
+        "<table><tr><td>Eligible?</td><td>✕ Yes □ No □ Not sure</td></tr></table>",
+    ):
+        assert score_forms(ref, line).score == 1
+        swapped = line.replace("✕ Yes □ No", "□ Yes ✕ No")
+        assert {e.item for e in score_forms(ref, swapped).events if e.charged} == {1, 2}
+        assert score_forms(ref, line.replace("□ Not sure", "✕ Not sure")).score < 1
+
+    for math in ("3 ✕ 4", "width ✕ height", "Area: 3 ✕ Length □ No", "✕ Sign here"):
+        assert not any(t.box == 1 for t in tokenize(clean_text(math)))

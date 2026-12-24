@@ -420,6 +420,13 @@ def clean_text(text: str) -> str:
         if match[1].casefold() in DATE_UNITS:
             s = s[: match.start(2)] + "[___]"
     s = _TAG.sub(" ", s)
+    # The multiplication cross can represent a selection in an inline
+    # list. Require a marked list boundary, word labels and an empty sibling.
+    if "✕" in s:
+        option = rf"[✕{UNCHECKED_CHARS}](?:[ \t]+[^\W\d_]{{2,}}){{1,5}}"
+        choices = re.search(rf"(?:^|[?:])[ \t]*({option}(?:[ \t]+{option})+)[ \t]*$", s)
+        if choices and any(ch in UNCHECKED_CHARS for ch in choices[1]):
+            s = s[: choices.start(1)] + s[choices.start(1) :].replace("✕", CHECKED)
     # OCR sometimes emits a square-root glyph for a tick. Restrict that
     # interpretation to an explicit Yes/No option, leaving math unchanged.
     s = re.sub(r"(?i)(\b(?:yes|no)\b[ \t*_]*)√(?=[ \t*_]*(?:$|▶|(?:yes|no)\b[ \t*_]*[□☐]))", r"\1" + CHECKED, s)
@@ -1715,6 +1722,41 @@ def _leading_codes(ref: Reference, x: int, out: Out, index: dict[str, list[int]]
 _EMPTY_DIGIT_RUN = re.compile(r":\s*☐\s*☐[\s☐/]*(?:$|[^\W\d_])")
 
 
+def _date_range_slots(out: Out) -> tuple[dict[str, list[int]], dict[int, int]]:
+    """One or more labelled ranges beneath two detached date masks."""
+    slots: dict[str, list[int]] = {}
+    conflicts: dict[int, int] = {}
+    for i, c in enumerate(out.cells[:-2]):
+        if c.table >= 0 or c.last - c.first != 2 or out.toks[c.first].key not in DATE_UNITS:
+            continue
+        mask = _cell_keys(out, i)
+        if (
+            out.cells[i + 1].table >= 0
+            or {DATE_UNITS.get(k) for k in mask} != {"d", "m", "y"}
+            or _cell_keys(out, i + 1) != mask
+        ):
+            continue
+        names: set[str] = set()
+        last = ""
+        for j in range(i + 2, len(out.cells)):
+            entry = out.cells[j]
+            if not entry.text.strip() and entry.table < 0:
+                continue
+            if entry.table >= 0 or entry.first > entry.last or not (name := out.toks[entry.first].key).isalpha():
+                break
+            if entry.first == entry.last and not _BLANK_MARK.search(entry.text):
+                break
+            if name in DATE_UNITS or (len(names) == 2 and name not in names):
+                break
+            names.add(name)
+            if name == last and out.cells[out.tcell[slots[name][-1]]].text.strip() != entry.text.strip():
+                conflicts[entry.first] = slots[name][-1]
+                continue
+            slots.setdefault(name, []).append(entry.first)
+            last = name
+    return slots, conflicts
+
+
 def locate(ref: Reference, out: Out) -> tuple[list[Occ | None], list[bool]]:
     """One output occurrence per reference caption (or None), and the tokens they cover."""
     index: dict[str, list[int]] = {}
@@ -1762,6 +1804,8 @@ def locate(ref: Reference, out: Out) -> tuple[list[Occ | None], list[bool]]:
             or not any(y != x and s <= o.start and o.end <= e and e - s > o.end - o.start for y, s, e in shields)
         ]
 
+    date_slots, conflicts = _date_range_slots(out) if ref.source == "rules" else ({}, {})
+    endpoints: set[int] = set()
     indexed = _indexed_sections(ref)
     per_item: list[list[Occ]] = []
     for x, it in enumerate(ref.items):
@@ -1827,6 +1871,20 @@ def locate(ref: Reference, out: Out) -> tuple[list[Occ | None], list[bool]]:
                     same[0].q = o.q
         if alts:
             cands.sort(key=lambda o: (o.start, o.end))
+        # A detached mask is common to both endpoints. Keep even a
+        # short caption that would be too weak to stand by itself.
+        if date_slots and it.kind == "text" and ((it.ctx and _drop_date_hint(full) != full) or " — " in it.label):
+            bare = _drop_date_hint(word_keys(it.label.rsplit(" — ", 1)[-1]))
+            if len(bare) == 1 and bare[0] in date_slots:
+                endpoints.add(x)
+                cands = [
+                    o
+                    for o in cands
+                    if o.start not in conflicts and any(t.key not in DATE_UNITS for t in out.toks[o.start : o.end + 1])
+                ]
+                existing = {o.start for o in cands if o.start == o.end}
+                cands.extend(Occ(x, j, j, CORE_Q) for j in date_slots[bare[0]] if j not in existing)
+                cands.sort(key=lambda hit: (hit.start, hit.end))
         if header_tokens and it.kind == "box":
             cands = [o for o in cands if o.start not in header_tokens or o.start != o.end]
         if ref.source == "rules" and it.kind == "text" and _DOTTED_FIELD.match(it.label):
@@ -2290,6 +2348,15 @@ def locate(ref: Reference, out: Out) -> tuple[list[Occ | None], list[bool]]:
             if (occ[x - 1] is None) != (occ[x] is None):
                 missing = x if occ[x] is None else x - 1
                 occ[missing] = Occ(missing, placed.start, placed.end, placed.q)
+    # Consecutive copies of one endpoint do not define a second
+    # range. Leave their owner unresolved rather than selecting a copy.
+    if conflicts:
+        repeated = set(conflicts.values())
+        for x in endpoints:
+            placed = occ[x]
+            if placed and placed.start in repeated and placed.start == placed.end:
+                occ[x] = None
+                used[placed.start] = False
     return occ, used
 
 
@@ -2565,6 +2632,47 @@ def _conflicting_local_copy(out: Out, it: Item, o: Occ, used: list[bool]) -> str
             ):
                 break
     return ""
+
+
+def _copy_boundaries(ref: Reference, out: Out) -> dict[int, int]:
+    """A later section repeats a qualified field omitted from its sparse rules."""
+    bounds: dict[int, int] = {}
+    counts = Counter(item.label for item in ref.items)
+    for x, it in enumerate(ref.items):
+        if it.kind != "text" or not it.ctx.endswith(":") or not it.label.endswith(":") or counts[it.label] != 1:
+            continue
+        prompt = it.ctx + " " + it.label
+        if ref.page_text.count(prompt) != 1:
+            continue
+        # The same next heading must introduce the bare field on paper
+        # and in the output. Keep duplicates if either boundary is unclear.
+        paper = ref.page_text.partition(prompt)[2]
+        boundary = next(
+            (
+                t.label
+                for t in ref.items[x + 1 :]
+                if t.role == "context"
+                and len(word_keys(t.label)) >= 2
+                and paper.count(t.label) == 1
+                and paper.partition(t.label)[2].lstrip().startswith(it.label)
+            ),
+            "",
+        )
+        if not boundary:
+            continue
+        lines = [c.text.replace("**", "").strip(" *#") if c.table < 0 else "" for c in out.cells]
+        if lines.count(boundary) != 1:
+            continue
+        end = lines.index(boundary)
+        following = _next_cell(out, end)
+        if following < 0 or not lines[following].startswith(it.label):
+            continue
+        # An extra copy of the complete prompt or another bare field
+        # beyond the printed count cannot be assigned uniquely.
+        qualified = sum(line.count(prompt) + (line == it.ctx) for line in lines)
+        later = sum(line.count(it.label) for line in lines[end + 1 :])
+        bounds[x] = end if qualified <= 1 and later <= paper.partition(boundary)[2].count(it.label) else 0
+    return bounds
 
 
 def _copies(ref: Reference, out: Out, x: int, placed: Occ, used: list[bool], occ: list[Occ | None]) -> list[Occ]:
@@ -3361,11 +3469,90 @@ def _unsigned_instruction(ref: Reference, it: Item, out: Out, o: Occ, stop: list
     return False
 
 
+def _boxed_row_answer(out: Out, ci: int, o: Occ, stop: list[bool]) -> Reading | None:
+    """Recover a run of code boxes read after all the column captions."""
+    c = out.cells[ci]
+    if ci + 1 >= len(out.cells) or out.cells[ci + 1].table >= 0:
+        return None
+    *heads, values = c.text.split(":")
+    if len(heads) < 3 or not values.strip() or not all(word_keys(h) for h in heads):
+        return None
+    # Require the same captions on the next printed row. Superscripts
+    # may have inserted spaces in a unit such as m².
+    *other, trailing = out.cells[ci + 1].text.split(":")
+    if trailing.strip() or ["".join(word_keys(x)) for x in heads] != ["".join(word_keys(x)) for x in other]:
+        return None
+    # Runs of individually boxed letters and digits alternate. A separate
+    # whole number can follow the last run. Keep every observed character.
+    groups: list[list[str]] = []
+    for token in values.split():
+        if not token.isascii() or not token.isalnum():
+            return None
+        if groups and len(token) == len(groups[-1][-1]) == 1 and token.isdigit() == groups[-1][-1].isdigit():
+            groups[-1].append(token)
+        else:
+            groups.append([token])
+    if len(groups) != len(heads) or any(len(g) < 2 for g in groups[:-1]):
+        return None
+    if len(groups[-1]) == 1 and not groups[-1][0].isdigit():
+        return None
+    # Match the caption and its group by position without changing the
+    # cell structure for unscored columns or the next blank row.
+    start = c.last + 1 - sum(map(len, groups))
+    left = c.first
+    for head, group in zip(heads, groups, strict=True):
+        right = left + len(word_keys(head))
+        if o.start == left and o.end + 1 == right:
+            ids = list(range(start, start + len(group)))
+            if start < right or any(stop[t] for t in ids):
+                return None
+            return Reading(ids, "".join(group))
+        left = right
+        start += len(group)
+    return None
+
+
 def _segmented_answer(it: Item, out: Out, o: Occ, stop: list[bool], owned: set[int]) -> Reading | None:
-    """Read an email split at @ or a long boxed ID with a short trailing group."""
+    """Read text split into character boxes, a split email or a grouped identifier."""
     ci = out.tcell[o.end]
     c = out.cells[ci]
-    if it.table >= 0 or it.kind != "text" or not it.value or o.start != c.first:
+    if it.table >= 0 or it.kind != "text":
+        return None
+    if c.table < 0 and c.text.count(":") >= 3:
+        if rd := _boxed_row_answer(out, ci, o, stop):
+            return rd
+    if o.start != c.first:
+        return None
+    # In a record like "Prefix: | A | B | Number: | 0 | 1", the next
+    # caption or row end bounds a run of individual character boxes.
+    if c.table >= 0 and o.end == c.last and c.text.rstrip().endswith(":") and " — " in it.label:
+        record = out.grids[c.table][c.row]
+        heads = [
+            j
+            for j, idx in enumerate(record)
+            if idx >= 0
+            and out.cells[idx].text.rstrip().endswith(":")
+            and out.cells[idx].first <= out.cells[idx].last
+            and stop[out.cells[idx].first]
+        ]
+        if (
+            len(heads) >= 2
+            and c.col in heads
+            and not _merged_cell(out, ci)
+            and _cell_keys(out, ci) == word_keys(it.label.rsplit(" — ", 1)[1])
+        ):
+            end = next((j for j in heads if j > c.col), len(record))
+            run = record[c.col + 1 : end]
+            if len(run) >= 2 and all(j >= 0 and j not in owned and not _merged_cell(out, j) for j in run):
+                pieces = [out.cells[j].text.strip() for j in run]
+                tokens = [t for j in run for t in _cell_tokens(out, j)]
+                if (
+                    tokens
+                    and not any(stop[t] for t in tokens)
+                    and all(re.fullmatch(r"[a-zA-Z0-9]", piece) or (not piece and not it.value) for piece in pieces)
+                ):
+                    return Reading(tokens, "".join(pieces))
+    if not it.value:
         return None
     if o.end != c.last:
         # A boxed identifier may be a list whose continuation items
@@ -4714,11 +4901,13 @@ def find_glyph(
     """The box token that belongs to the option label at ``o`` (-1 = none; ``words``: the label's word count)."""
     cell = out.tcell[o.start]
     c = out.cells[cell]
-    if c.table >= 0:
-        # A cell with two conflicting marks before its only option
-        # has no unambiguous answer, whichever mark is nearer.
-        if o.start == c.first + 2 and o.end == c.last and {out.toks[c.first].box, out.toks[c.first + 1].box} == {1, 2}:
+    # Two conflicting marks beside a single option leave its state
+    # ambiguous, whichever mark is nearer the caption.
+    if o.end <= c.last and (o.start - c.first) + (c.last - o.end) == 2:
+        surrounding = [*range(c.first, o.start), *range(o.end + 1, c.last + 1)]
+        if {out.toks[j].box for j in surrounding} == {1, 2}:
             return -1
+    if c.table >= 0:
         row_cells = list(dict.fromkeys(out.grids[c.table][c.row]))
         row_elements = sorted(e for ci in row_cells if ci >= 0 for e in el.get(ci, []))
         kinds = [e[1] for e in row_elements]
@@ -4807,6 +4996,16 @@ def find_glyph(
 
     g = scan(1 if trailing else -1)  # one direction per cell: [x] Yes [ ] No, or Yes [x] No [ ]
     if g >= 0:
+        # In a line of leading (or trailing) marks, two conflicting
+        # adjacent glyphs cannot both supply the same option.
+        other = g + 1 if trailing else g - 1
+        if (
+            c.first <= other <= c.last
+            and out.toks[c.last if trailing else c.first].box
+            and not claimed[other]
+            and {out.toks[g].box, out.toks[other].box} == {1, 2}
+        ):
+            return -1
         return g
     # a box alone in the previous / next line or table cell
     c = out.cells[cell]
@@ -5171,7 +5370,7 @@ def map_table(
 
 
 def _spanned_amount_cells(
-    out: Out, head: Occ, table: int, row: int, col: int, colmap: dict[int, int], rowmap: dict[int, int]
+    out: Out, head: Occ, table: int, row: int, col: int, colmap: dict[int, int], rowmap: dict[int, int], pid: str
 ) -> list[int]:
     """A single logical column may use different physical cells beneath one merged header."""
     h = out.cells[out.tcell[head.start]]
@@ -5184,6 +5383,10 @@ def _spanned_amount_cells(
         return []
     slots = out.grids[table][rowmap[row]][h.col : end]
     if len(slots) != end - h.col or any(i < 0 or _merged_cell(out, i) or out.cells[i].fill for i in slots):
+        return []
+    # When a heading spans an exact printed ID and its entry column,
+    # keep the mapped entry even if the ID itself looks like a decimal.
+    if pid and len(slots) == 2 and colmap[col] == h.col + 1 and out.cells[slots[0]].text.strip() == pid:
         return []
     populated = [i for i in slots if out.cells[i].text.strip()]
     if any(not re.fullmatch(r"[-+−]?\d[\d,. ]*[.,]\d{2}", out.cells[i].text.strip()) for i in populated):
@@ -5617,6 +5820,7 @@ def _inline_numbered_amounts(ref: Reference, out: Out, ids: Counter[str]) -> dic
     slots: dict[str, list[tuple[int, list[str], str]]] = {}
     grid_slots: dict[str, list[tuple[int, list[str], str]]] = {}
     direct: dict[str, tuple[int, list[str]]] = {}
+    carry_rows: set[int] = set()
     headings: dict[tuple[str, ...], tuple[int, str, str]] = {}
     for x, it in enumerate(ref.items):
         if it.kind != "text" or it.location or it.indexed_cell or it.ctx:
@@ -5632,6 +5836,11 @@ def _inline_numbered_amounts(ref: Reference, out: Out, ids: Counter[str]) -> dic
         if code:
             keys.append(code)
         slots.setdefault(keys[0], []).append((x, keys, line))
+        # A carry-forward caption can end with the ID of its source.
+        # Its own margin number, not that source code, identifies the row.
+        if not code and len(keys) >= 3 and re.fullmatch(r"\d{4,5}", keys[-1]):
+            grid_slots.setdefault(keys[0], []).append((x, keys, line))
+            carry_rows.add(x)
         if code and line:
             # A calculation can appear separately from the bold total.
             # Accept the complete local title only with both the field
@@ -5651,7 +5860,8 @@ def _inline_numbered_amounts(ref: Reference, out: Out, ids: Counter[str]) -> dic
     results: dict[int, Reading | None] = {}
     seen: Counter[int] = Counter()
     heading: list[str] = []
-    for c in out.cells:
+    list_amounts: dict[int, tuple[str, str]] = {}
+    for ci, c in enumerate(out.cells):
         if c.table >= 0 or c.text.startswith("#"):
             heading = []
         if c.table >= 0 or c.last < c.first:
@@ -5662,6 +5872,18 @@ def _inline_numbered_amounts(ref: Reference, out: Out, ids: Counter[str]) -> dic
             x, label = direct[keys[0]]
             if keys[: len(label)] == label:
                 seen[x] += 1
+                # A numbered list may be restated as a figure table.
+                # Bind a single standalone currency line to its exact caption.
+                if keys == label and re.match(r"\s*\d+\.\s+", c.text) and ci + 1 < len(out.cells):
+                    amount_cell = out.cells[ci + 1]
+                    after = _next_cell(out, ci + 1)
+                    if (
+                        amount_cell.table < 0
+                        and not _BLANK_MARK.search(c.text)
+                        and (answer_line := re.fullmatch(r"\s*([$£€¥])\s*([-+−]?\d[\d,]*\.\d{2})\s*", amount_cell.text))
+                        and (after < 0 or not re.match(r"\s*(?:[$£€¥]|[-+−]?\d+[,.]\d{2}\s*$)", out.cells[after].text))
+                    ):
+                        list_amounts[x] = answer_line[1], answer_line[2]
         found: list[tuple[int, Reading]] = []
         # A calculation row can put both printed identifiers before the
         # amount, with the caption in bold above a block of instructions.
@@ -5698,6 +5920,11 @@ def _inline_numbered_amounts(ref: Reference, out: Out, ids: Counter[str]) -> dic
     # A numbered caption can be split over two cells. Keep the final
     # amount in its own row, including when its value is a literal zero.
     for grid in out.grids:
+        unit = ""
+        if grid and len(grid[0]) == 3 and grid[0][2] >= 0:
+            currencies = re.findall(r"[$£€¥]", out.cells[grid[0][2]].text)
+            if len(currencies) == 1:
+                unit = currencies[0]
         for cells in grid:
             if len(cells) < 2 or -1 in cells:
                 continue
@@ -5708,15 +5935,22 @@ def _inline_numbered_amounts(ref: Reference, out: Out, ids: Counter[str]) -> dic
             if _cell_keys(out, cells[1]) != caption[1:]:
                 continue
             seen[x] += 1
+            if unit and x in list_amounts and ref.items[x].value:
+                # A blank or malformed table copy must not disappear behind
+                # an otherwise complete entry in the list.
+                results[x] = None
             if len(cells) != 3 or any(_merged_cell(out, j) for j in cells):
                 continue
             value = out.cells[cells[2]]
             if re.fullmatch(r"[-+−]?\d[\d,]*\.\d{2}", value.text.strip()):
+                if seen[x] == 2 and list_amounts.pop(x, None) == (unit, value.text.strip()):
+                    seen[x] = 1
                 results[x] = _line_reading(out, value, 0)
     # A calculation, its title and the total can occupy separate cells.
     # Require the full row prefix through the code, then a single explicit
     # value followed by the printed line number in the same physical row.
     repeated: dict[int, list[tuple[int, str]]] = {}
+    conflicting_lines: set[int] = set()
     caption_counts = Counter(tuple(prefix[:-1]) for entries in grid_slots.values() for _, prefix, _ in entries)
     standalone = Counter(c.text.strip() for c in out.cells if c.text.strip() in direct) if grid_slots else Counter()
     for grid in out.grids if grid_slots else ():
@@ -5734,6 +5968,13 @@ def _inline_numbered_amounts(ref: Reference, out: Out, ids: Counter[str]) -> dic
                 continue
             keys = [out.toks[j].key for j in tokens]
             for x, prefix, line in grid_slots.get(keys[0], []):
+                if x in carry_rows:
+                    if keys[-1] != line or keys[: len(prefix) - 1] != prefix[:-1]:
+                        continue
+                    results.setdefault(x, None)
+                    if keys[: len(prefix)] != prefix:
+                        seen[x] += 1
+                        continue
                 if keys[: len(prefix)] != prefix:
                     # An unambiguous caption with a conflicting code must
                     # not disappear behind a correct copy in another table.
@@ -5751,9 +5992,10 @@ def _inline_numbered_amounts(ref: Reference, out: Out, ids: Counter[str]) -> dic
                 ci = out.tcell[code]
                 tail = out.cells[ci].text[out.toks[code].end :]
                 tail += " " + " ".join(out.cells[k].text for k in row[row.index(ci) + 1 :])
-                answer = re.fullmatch(
-                    r"\s*(?:[+=]\s*)?(\[_{2,}\]|[-+−]?\d[\d,]*\.\d{2})\s+[•·]?\s*" + line + r"\s*", tail
-                )
+                answer = re.fullmatch(r"\s*(?:[+=]\s*)?(\[_{2,}\]|[-+−]?\d[\d,]*\.\d{2})\s+[•·]?\s*(\d{1,3})\s*", tail)
+                if answer and answer[2] != line:
+                    conflicting_lines.add(x)
+                    continue
                 if answer:
                     results[x] = Reading(tokens[len(prefix) : -1], answer[1])
                     # A second table with the same opening row is folded into
@@ -5783,6 +6025,11 @@ def _inline_numbered_amounts(ref: Reference, out: Out, ids: Counter[str]) -> dic
     for x, matches in repeated.items():
         if len(matches) == seen[x] == 2 and matches[0][0] != matches[1][0] and matches[0][1] == matches[1][1]:
             seen[x] = 1
+    # A bad margin still conflicts with a second copy even if that copy
+    # lost its amount or code. Keep both out of the generic caption matcher.
+    for x in conflicting_lines:
+        if seen[x] > 1:
+            results[x] = None
     final = {x: rd if seen[x] == 1 else None for x, rd in results.items()}
     for x, rd in _calculation_rows(out, headings, ref.page_text).items():
         # One inline row may also match after splitting at its colon.
@@ -9979,6 +10226,7 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
             answer = out.cells[out.tcell[rd.toks[0]]]
             if answer.table >= 0 and answer.col > 0:
                 grid_stubs.add(out.grids[answer.table][answer.row][0])
+    copy_bounds = _copy_boundaries(ref, out) if ref.source == "rules" and ref.page_text else {}
     scoped_readings: dict[int, Reading | None] = dict(_captioned_pairs(ref, out, occ))
     scoped_readings.update(_unnumbered_subfields(ref, out, occ, used))
     scoped_readings.update(_scoped_line_readings(ref, out))
@@ -10017,6 +10265,8 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
         amount = _amount_reading(it, out)
         if amount is None and ref.source == "rules" and it.kind == "text":
             amount = _range_total(it, out)
+        if x in copy_bounds and (not copy_bounds[x] or (o and out.tcell[o.start] >= copy_bounds[x])):
+            scoped_readings[x] = None
         if x in scoped_readings:
             o = None
             scoped_reading = scoped_readings[x]
@@ -10049,6 +10299,14 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
                     and not _merged_cell(out, ci)
                     and not (it.location and (it.location.option or it.location.body_span > 1))
                 )
+                # Fixed decimal separators can be solid squares on both
+                # sides of a printed tax calculation.
+                if isolated and slot_cell.text.strip() == "■":
+                    right = _grid_cell(out, slot_cell.table, slot_cell.row, slot_cell.col + 1)
+                    if right >= 0 and (m := re.fullmatch(r"\s*(× 0[.,]\d+ =)\s*■\s*", out.cells[right].text)):
+                        if m[1] in ref.page_text:
+                            code_marks.add(slot_cell.first)
+                            isolated = False
                 if isolated or (it.location and it.location.code_entry):
                     code_slots[x] = list(range(slot_cell.first + id_tokens.get(x, 0), slot_cell.last + 1))
             if (
@@ -10147,7 +10405,7 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
                 sibs = subfields.get((it.table, it.row, it.col), [])
                 head = ref.tables[it.table].captions[it.col]
                 if len(sibs) <= 1 and head >= 0 and (ho := occ[head]) is not None and cell >= 0:
-                    amounts = _spanned_amount_cells(out, ho, ot, it.row, it.col, colmap, rowmap)
+                    amounts = _spanned_amount_cells(out, ho, ot, it.row, it.col, colmap, rowmap, it.pid)
                     if len(amounts) > 1:
                         ev(x, "contradicting copy", "critical", " | ".join(out.cells[i].text.strip() for i in amounts))
                         continue
@@ -10239,7 +10497,7 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
             versions = [best] + [
                 judge(x, it, c, read_slot(out, c, stop, owned, (False, False), ids_at, values=values))
                 for c in _copies(ref, out, x, o, used, occ)
-                if out.tcell[c.start] not in grid_stubs
+                if out.tcell[c.start] < copy_bounds.get(x, len(out.cells)) and out.tcell[c.start] not in grid_stubs
             ]
             best = min(versions, key=lambda b: b[0])
             if best[1].kind == "value lost":

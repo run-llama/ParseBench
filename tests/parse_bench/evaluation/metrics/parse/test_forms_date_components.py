@@ -138,3 +138,24 @@ def test_dates_stay_with_their_distinct_preceding_owner_captions() -> None:
     tables = grid.format("Name or firm", "Ada", "12") + grid.format("Name", "Sam", "18")
     assert score_forms(ref, tables).score == 1
     assert score_forms(ref, tables.replace(">18<", ">16<")).score < 1
+
+
+@pytest.mark.parametrize("with_hint", [True, False])
+def test_detached_masks_cannot_replace_the_endpoints_of_a_repeated_range(with_hint: bool) -> None:
+    items = [
+        Item("text", name + " (Day Month Year)", ctx=owner) if with_hint else Item("text", f"{owner} — {name}")
+        for owner in ("Period 1", "Period 2")
+        for name in ("From", "to")
+    ]
+    ref = Reference(items, [], "rules")
+    header = "Day Month Year\nDay Month Year\n"
+    row = "From [___]\nto [___]\n"
+
+    def charged(lines: str) -> set[int]:
+        return {e.item for e in score_forms(ref, header + lines).events if e.charged}
+
+    assert not charged(row * 2)
+    assert charged(row.replace("to [___]", "to 03/04/2020") + row) == {1}
+    assert charged(row + row.replace("From [___]", "From 2020")) == {2}
+    assert charged(row.replace("to [___]", "to [___]\nto 2020") + row) == {1}
+    assert charged(row.replace("to [___]", "") + row) == {1}

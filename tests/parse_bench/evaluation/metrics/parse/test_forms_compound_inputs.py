@@ -269,3 +269,29 @@ def test_wrapped_single_caption_permits_only_a_spare_empty_control() -> None:
     line = '3.a. Street Number <input type="text" value="11 Square"/> and Name <input type="text"/>'
     assert score_forms(ref, line).score == 1
     assert score_forms(ref, line.replace('type="text"/>', 'type="text" value="22 Square"/>')).score < 1
+
+
+def test_split_code_cells_stop_at_the_next_field_and_keep_empty_record_ownership() -> None:
+    labels = ["Prefix", "Zone", "Plot"]
+    rules = [
+        {"type": "form_field", "label": f"2.3 Property {n} — {label}", "value": answer}
+        for n, values in enumerate((("000", "BZ", "021"), ("", "", "")), 1)
+        for label, answer in zip(labels, values, strict=True)
+    ]
+    ref = reference_from_rules(rules)
+    assert ref
+    output = (
+        "| Prefix : | 0 | 0 | 0 | Zone : | B | Z | Plot : | 0 | 2 | 1 |\n"
+        "| Prefix : |   |   |   | Zone : |   |   | Plot : |   |   |   |"
+    )
+
+    def errors(text: str) -> set[int]:
+        return {e.item for e in score_forms(ref, text).events if e.charged}
+
+    assert not errors(output)
+    for wrong in ("Z | B", "B | X", "B |  ", "B | Z | Q", "B |   | Z"):
+        assert errors(output.replace("B | Z", wrong)) == {1}
+    assert errors(output.replace("0 | 0 | 0", "O | O | O")) == {0}
+    assert errors(output.replace("0 | 2 | 1", "O | 2 | 1")) == {2}
+    assert errors(output.replace("Zone : |   |   |", "Zone : |   | X |")) == {4}
+    assert errors(output.replace("B | Z | Plot : | 0", "B |   | Plot : | Z")) == {1, 2}

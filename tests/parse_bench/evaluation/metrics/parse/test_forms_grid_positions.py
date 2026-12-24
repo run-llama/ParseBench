@@ -83,3 +83,17 @@ def test_checked_amount_cell_cannot_supply_an_adjacent_option() -> None:
     assert [(e.item, e.kind) for e in wrong.events if e.charged] == [(1, "invented value")]
     moved = output.replace("[x] Approved", "Approved").replace("[___]", "☑")
     assert {e.item for e in score_forms(ref, moved).events if e.charged} == {0, 1}
+
+
+def test_repeated_decimal_square_in_calculation_is_not_a_checked_response() -> None:
+    ref = reference_from_rules([{"type": "form_field", "label": "5b Taxable benefits — Column 1", "value": ""}])
+    assert ref
+    ref.page_text = "Column 1  Column 2\n5b Taxable benefits  × 0.045 ="
+    table = (
+        "<table><tr><th></th><th>Column 1</th><th>Column 2</th></tr>"
+        "<tr><td>5b Taxable benefits</td><td>■</td><td>× 0.045 = ■</td></tr></table>"
+    )
+    assert score_forms(ref, table).score == 1
+    for wrong in ("[x]", "☑", "18", "■ [x]"):
+        assert score_forms(ref, table.replace("■", wrong, 1)).score < 1
+    assert score_forms(ref, table.replace("0.045", "0.046")).score < 1

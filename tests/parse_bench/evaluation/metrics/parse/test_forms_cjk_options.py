@@ -122,3 +122,26 @@ def test_single_leading_mark_on_full_choice_row_cannot_move_to_middle_option() -
     assert {(e.item, e.cls) for e in result.events if e.charged} == {(1, "minor"), (2, "minor")}
     for wrong in (partial.replace("[x]", "[ ]"), partial.replace("[x]", ""), partial + "\n[ ] 現金"):
         assert any(e.item == 0 and e.charged for e in score_forms(ref, wrong).events)
+
+
+def test_partial_circled_row_cannot_borrow_a_neighbors_mark() -> None:
+    labels = ["本人", "世帯主・世帯員", "代理人"]
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": f"来庁者 {name}（○）", "value_type": "checkbox", "value": j == 0}
+            for j, name in enumerate(labels)
+        ]
+    )
+    assert ref
+    ref.page_text = "Visitor  本人  世帯主・世帯員  代理人"
+    assert score_forms(ref, "[x] 本人 [ ] 世帯主·世帯員 [ ] 代理人").score == 1
+    assert score_forms(ref, "本人 [x] 世帯主·世帯員 [ ] 代理人 [ ]").score == 1
+    assert score_forms(ref, "[x] 本人\n世帯主·世帯員 [ ]\n[ ] 代理人").score == 1
+    for md in (
+        "[ ] 本人 世帯主・世帯員 [x] 代理人",
+        "[x] 本人 [ ] 世帯主・世帯員 [ ] 代理人\n[ ] 本人 [x] 世帯主・世帯員",
+        "Visitor 本人 [ ] 世帯主・世帯員 代理人 [x]",
+        "[x] 本人 世帯主・世帯員 [x] 代理人 [ ]",
+        "[x] 本人 [ ] 世帯主・世帯員 [ ] 代理人\n[ ] 本人 [x] 世帯主・世帯員 [ ] 代理人",
+    ):
+        assert any(e.item == 1 and e.charged for e in score_forms(ref, md).events)

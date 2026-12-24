@@ -163,3 +163,24 @@ def test_a_shifted_subheading_cannot_borrow_the_amount_to_its_left() -> None:
         md.replace("Amount in EUR</th><th>Ending date", "Ending date</th><th>Amount in EUR"),
     ):
         assert score_forms(ref, wrong).score < 1
+
+
+def test_dotted_field_id_under_spanning_header_is_separate_from_blank_amount() -> None:
+    def field(pid: str, amount: str) -> dict[str, Any]:
+        return {"items": [{"type": "field", "id": pid, "field": "text", "value": amount}]}
+
+    table = {
+        "type": "table",
+        "columns": ["", "Cost", "Notes"],
+        "rows": [["Machinery", field("7.21", "50"), None], ["Supplies", field("7.22", ""), None]],
+    }
+    ref = reference_from_tree([{"page_number": 1, "items": [table]}])
+    assert ref
+    md = (
+        '<table><tr><th></th><th colspan="2">Cost</th><th>Notes</th></tr>'
+        "<tr><td>Machinery</td><td>7.21</td><td>£ 50</td><td></td></tr>"
+        "<tr><td>Supplies</td><td>7.22</td><td></td><td></td></tr></table>"
+    )
+    assert score_forms(ref, md).score == 1
+    for wrong in ("7.22", "58", "£ 52"):
+        assert score_forms(ref, md.replace("7.22</td><td>", f"7.22</td><td>{wrong}")).score < 1

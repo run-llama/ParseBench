@@ -642,22 +642,37 @@ def _circled_option_marks(ref: Reference, out: Out) -> dict[int, int]:
         names = tuple(w for part in labels for w in part)
         full = []
         separate = False
-        for ci, c in enumerate(out.cells):
+        marked = False
+        heading = tuple(w for part in row[:first] for w in part)
+        for c in out.cells:
             words = tuple(word_keys(c.text.replace("·", "・")))
-            if words in labels:
-                separate = True
-                shown[labels.index(words)] = tuple(_cell_keys(out, ci))
-            elif words == names:
-                full.append(c)
-        # One leading check before the complete row can only answer the
-        # first choice. Leave every missing state unassigned.
-        if len(owners) == len(labels) and not separate and len(full) == 1:
-            cell = full[0]
-            marks = [j for j in range(cell.first, cell.last + 1) if out.toks[j].box]
-            if marks == [cell.first] and out.toks[cell.first].box == 1:
-                for label in labels:
-                    result[owners[label][0]] = cell.first if label == labels[0] else -1
-                continue
+            prefix = words[: -len(names)]
+            complete = words[-len(names) :] == names and (not prefix or prefix == heading[-len(prefix) :])
+            parts = re.split(rf"[{CHECKED_CHARS}{UNCHECKED_CHARS}]", c.text)
+            if complete:
+                full.append((c, len(prefix)))
+                marked |= len(parts) > 1
+            for part in parts:
+                label = tuple(word_keys(part.replace("·", "・")))
+                if label in labels:
+                    separate |= not complete
+                    marked |= len(parts) > 1
+                    shown[labels.index(label)] = tuple(word_keys(part))
+        # A complete set of printed alternatives owns even the missing
+        # marks: the generic nearest-glyph rule could borrow a sibling.
+        if len(owners) == len(labels) and marked:
+            result.update({owners[label][0]: -1 for label in labels})
+            if full:
+                if len(full) > 1 or separate:
+                    continue
+                cell, skip = full[0]
+                marks = [j for j in range(cell.first, cell.last + 1) if out.toks[j].box]
+                if len(marks) == 1:
+                    if marks[0] == cell.first + skip:
+                        result[owners[labels[0]][0]] = marks[0]
+                    elif marks[0] == cell.last:
+                        result[owners[labels[-1]][0]] = marks[0]
+                    continue
         # Ignore occurrences inside prose. A second marked copy or
         # standalone label makes its position ambiguous.
         starts = []
@@ -677,6 +692,19 @@ def _circled_option_marks(ref: Reference, out: Out) -> dict[int, int]:
             starts.append(positions[0])
         if len(starts) != len(labels):
             continue
+        # A single choice per line identifies the mark even if
+        # different lines put it on different sides of the label.
+        cells = [out.cells[out.tcell[j]] for j in starts]
+        if (
+            len(owners) == len(labels)
+            and all(a.last + 1 == b.first for a, b in zip(cells, cells[1:], strict=False))
+            and all(c.table < 0 and c.last - c.first == len(label) for c, label in zip(cells, shown, strict=True))
+        ):
+            for label, c, j in zip(labels, cells, starts, strict=True):
+                mark = c.last if j == c.first else c.first
+                if out.toks[mark].box:
+                    result[owners[label][0]] = mark
+            continue
         if any(b != a + len(label) + 1 for a, b, label in zip(starts, starts[1:], shown, strict=False)):
             continue
         left, right = starts[0], starts[-1] + len(shown[-1])
@@ -691,7 +719,6 @@ def _circled_option_marks(ref: Reference, out: Out) -> dict[int, int]:
         # A heading sharing a line with the first choice must match
         # the end of the printed heading and have no competing marks.
         prefix = keys[cells[0].first : left]
-        heading = tuple(w for part in row[:first] for w in part)
         if prefix and prefix != heading[-len(prefix) :]:
             continue
         if (left and out.toks[left - 1].box) or (right < len(keys) and out.toks[right].box):

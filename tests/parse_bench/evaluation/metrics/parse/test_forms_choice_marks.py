@@ -187,10 +187,21 @@ def test_binary_grid_uses_header_order_and_prompt_instead_of_position() -> None:
     assert errors(grid + "\n| (a) Send paper notices? | [ ] | [x] |", labels)
 
 
-def test_conflicting_leading_marks_cannot_be_settled_by_the_nearest_one() -> None:
+def test_conflicting_marks_cannot_be_settled_by_the_nearest_one() -> None:
     options: list[tuple[str | list[str], bool | str]] = [("0 Not employed", False)]
-    row = "<table><tr><td>[ ] 0 Not employed</td></tr></table>"
-    assert not errors(row, options)
-    assert errors(row.replace("[ ]", "[x]"), options) == ["box state flipped"]
-    for conflict in ("[ ] [x]", "[x] [ ]"):
-        assert errors(row.replace("[ ]", conflict), options) == ["unchecked state lost"]
+    assert not errors("[ ] 0 Not employed", options)
+    assert errors("[x] 0 Not employed", options) == ["box state flipped"]
+    for row in (
+        "<table><tr><td>[ ] [x] 0 Not employed</td></tr></table>",
+        "[x] [ ] 0 Not employed",
+        "0 Not employed [ ] [x]",
+        "[ ] 0 Not employed [x]",
+    ):
+        assert errors(row, options) == ["unchecked state lost"]
+
+
+def test_inline_option_does_not_ignore_a_second_conflicting_mark() -> None:
+    options: list[tuple[str | list[str], bool | str]] = [("Person A", False), ("Person B", False)]
+    assert not errors("[ ] Person A [ ] Person B", options)
+    for conflict in ("[ ] Person A [x] [ ] Person B", "Person A [ ] [x] Person B [ ]"):
+        assert errors(conflict, options) == ["unchecked state lost"]

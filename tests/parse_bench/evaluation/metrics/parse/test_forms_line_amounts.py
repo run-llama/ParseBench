@@ -391,3 +391,50 @@ def test_printed_zero_in_a_repeated_code_instruction_is_not_an_entered_zero() ->
             md + "\n" + line.replace("0.00", "8.00"),
         ):
             assert score_forms(ref, wrong).score < 1
+
+
+def test_corrupting_a_copy_cannot_clear_a_conflicting_margin_number() -> None:
+    ref = reference_from_rules(
+        [{"type": "form_field", "label": "12345 (6) Tax due", "value_type": "text", "value": "312.40"}]
+    )
+    assert ref
+    good = "<table><tr><td>Tax due</td><td>12345 + 312.40</td><td></td><td>6</td></tr></table>"
+    wrong = good.replace(">6<", ">5<")
+    score = score_forms(ref, wrong + good).score
+    assert score < score_forms(ref, good + good).score
+    for damaged in (good.replace("312.40", ""), good.replace("12345", "55228")):
+        assert score_forms(ref, wrong + damaged).score <= score
+        assert score_forms(ref, damaged + wrong).score <= score
+
+
+def test_carry_forward_uses_its_own_amount_after_the_referenced_code() -> None:
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": label, "value_type": "text", "value": "312.40"}
+            for label in ("12345 (6) Tax due", "7 Amount from line 12345")
+        ]
+    )
+    assert ref
+    table = "| Tax due | 12345 | 312.40 | 6 |\n| Amount from line 12345 | | 312.40 | 7 |"
+    assert score_forms(ref, table).score == 1
+    other = table.replace(" | 312.40 | 7 |", " | 92.15 | 7 |")
+    assert [(e.item, e.kind, e.got) for e in score_forms(ref, other).events if e.charged] == [
+        (1, "wrong value", "92.15")
+    ]
+    for invalid in (table.replace("line 12345", "line 54321"), table.replace("312.40 | 7", " | 7")):
+        assert [e.item for e in score_forms(ref, invalid).events if e.charged] == [1]
+
+
+def test_list_then_figure_table_agree_on_exact_caption_and_amount() -> None:
+    rule = {"type": "form_field", "label": "9 Benefit from travel", "value": "2041"}
+    ref = reference_from_rules([rule])
+    assert ref
+    lines = "9. **Benefit from travel**\n    £2,041.00\n"
+    table = "\n| Field | Description | Amount (£) |\n|---|---|---|\n| 9 | Benefit from travel | 2,041.00 |"
+    assert score_forms(ref, lines + table).score == 1
+    for wrong in ("2,040.00", "2,041.01", "-2,041.00", "[___]", "", "2,041.00 £2,041.00"):
+        assert score_forms(ref, lines.replace("2,041.00", wrong) + table).score < 1
+        assert score_forms(ref, lines + table.replace("2,041.00", wrong)).score < 1
+    assert score_forms(ref, lines + lines + table).score < 1
+    assert score_forms(ref, lines + "£2,040.00\n" + table).score < 1
+    assert score_forms(ref, lines + table.replace("£", "$")).score < 1
