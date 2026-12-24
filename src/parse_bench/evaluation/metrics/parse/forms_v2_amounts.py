@@ -252,12 +252,40 @@ def _lettered_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
     results: dict[int, Reading | None] = {}
     seen: Counter[str] = Counter()
     number = r"[-+−]?\d[\d,]*\.\d{2}"
+    occurrences = Counter(t.key for t in out.toks)
+    packed = re.compile(rf"\b(\d+)\s+([^\s()\d][^()\d]*\([^()]+\))\s+\1A\s+({number})\s+\1B\b")
+    detached = -1
+    code_pattern = re.compile(r"\s*(?:-\s+)?\**(\d+[A-Z]):?\**(?:\s+|$)")
     for ci, c in enumerate(out.cells):
-        if not c.text.strip():
+        # A detached amount belongs to its subrow. Consuming it should
+        # preserve the same numbered heading for the next lettered code.
+        if ci == detached or not c.text.strip():
             continue
-        row = re.match(r"\s*(?:-\s+)?\**(\d+[A-Z]):?\**(?:\s+|$)", c.text)
+        row = code_pattern.match(c.text)
+        if not row and c.table < 0:
+            inline_title = re.match(
+                rf"\s*(\d+)\s+[^()]+\([^)]+\)\s+(?=\1[A-Z](?:\s+(?:\[_+\]\s+)?{number})?\s*$)", c.text
+            )
+            if inline_title:
+                heading = inline_title[0]
+                row = code_pattern.match(c.text, inline_title.end())
         if c.table >= 0:
             heading = ""
+            # Several subrows may be packed into one cell. A complete
+            # title and the next lettered ID bound the first amount.
+            for match in packed.finditer(c.text):
+                key = match[1] + "A"
+                if len(amounts.get(key, [])) != 1 or len(labels.get(key, [])) != 1:
+                    continue
+                x, label = amounts[key][0]
+                if word_keys(match[2]) != labels[key][0][1] or word_keys(match[2].partition("(")[0]) != word_keys(
+                    label
+                ):
+                    continue
+                if occurrences[key.lower()] != 1 or match[1] + "B" not in amounts:
+                    continue
+                tokens = [j for j in range(c.first, c.last + 1) if match.start(3) <= out.toks[j].start < match.end(3)]
+                results[x] = Reading(tokens, match[3])
         if not row:
             if c.table < 0:
                 heading = c.text if re.match(r"\s*(?:-\s+)?\**\d+\**\s+", c.text) else ""
@@ -300,6 +328,11 @@ def _lettered_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
                         title += " " + out.cells[cells[j + 1]].text
                     if word_keys(title.partition("(")[0]) == caption:
                         heads.append(title)
+            # The first subrow may share its row with the section title.
+            if c.col == 1 and (left := grid[c.row][0]) >= 0 and not _merged_cell(out, left):
+                title = out.cells[left].text.strip()
+                if word_keys(title.partition("(")[0]) == caption:
+                    heads.append(title)
             cells = grid[c.row][c.col :]
             if -1 in cells or any(out.cells[j].rowspanned for j in cells):
                 continue
@@ -329,9 +362,16 @@ def _lettered_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
             continue
         if word_keys(heading.partition("(")[0]) != caption:
             continue
+        # A heading and subrow can share one line. The code and amount
+        # belong to that subrow. Only an explicit slot supplies a description.
+        if row.start():
+            for y, description in labels.get(code, []):
+                if word_keys(heading)[1:] == description:
+                    results[y] = None
         if not tail and (nxt := _next_cell(out, ci)) >= 0:
             value = out.cells[nxt]
             if re.fullmatch(number, value.text.strip()):
+                detached = nxt
                 results[x] = _line_reading(out, value, 0)
                 continue
         pair = re.fullmatch(
@@ -346,7 +386,7 @@ def _lettered_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
         results[x] = _line_reading(out, c, start)
         for y, description in labels.get(code, []):
             if pair[1] and word_keys(heading)[1:] == description:
-                toks = [j for j in range(c.first + 1, c.last + 1) if out.toks[j].start < start]
+                toks = [j for j in range(c.first, c.last + 1) if row.end() <= out.toks[j].start < start]
                 results[y] = Reading(toks, pair[1])
     for code, count in seen.items():
         separated = dict(named_rows.get(code, []))
@@ -471,6 +511,67 @@ def _numbered_amount_readings(ref: Reference, out: Out) -> dict[int, Reading | N
             if not all(w in section_keys for w in words) or not all(w in row_keys for w in clause):
                 continue
         results[x] = _line_reading(out, c, m.start(2))
+    return results
+
+
+def _bracketed_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
+    """A shared title can identify a block whose amounts sit between printed field codes."""
+    if not ref.page_text:
+        return {}
+    fields: dict[str, list[tuple[int, tuple[str, ...]]]] = {}
+    for x, it in enumerate(ref.items):
+        if it.kind != "text" or it.location or it.indexed_cell or it.table >= 0:
+            continue
+        if rule := re.fullmatch(r"(\d{3,5}) — ([^—]+)", _rule_path(it)):
+            heading = tuple(word_keys(rule[2]))
+            if len(heading) >= 2:
+                fields.setdefault(rule[1], []).append((x, heading))
+    if len(fields) < 3:
+        return {}
+
+    # Project each source line onto field IDs only. The next ID provides
+    # a boundary independent of the value and of the rule ordering.
+    unique = {code: xs[0] for code, xs in fields.items() if len(xs) == 1}
+    peers: dict[str, str] = {}
+    code = re.compile(r"(?<![\w.,])\d{3,5}(?!\w|[.,]\d)")
+    for line in ref.page_text.splitlines():
+        codes = code.findall(line)
+        for a, b in zip(codes, codes[1:], strict=False):
+            if a in unique and b in unique and unique[a][1] == unique[b][1]:
+                peers[a] = b if a not in peers else ""
+    if not peers:
+        return {}
+
+    results: dict[int, Reading | None] = {}
+    counts = Counter(key for c in out.cells for key in code.findall(c.text))
+    titles = {unique[key][1] for key in peers}
+    active: tuple[str, ...] = ()
+    for i, c in enumerate(out.cells):
+        words = tuple(_cell_keys(out, i))
+        if words in titles or (words and words[0].isdigit() and words[1:] in titles):
+            active = words if words in titles else words[1:]
+        elif c.text.startswith("#") and words and words[0].isdigit():
+            active = ()
+        if not words or not (peer := peers.get(words[0])) or unique[words[0]][1] != active:
+            continue
+        x, _ = unique[words[0]]
+        j = c.first
+        if j + 3 >= len(out.toks) or out.toks[j + 3].key != peer:
+            continue
+        # The two amount tokens must share a cell. In a grid they can
+        # share the first code's cell or occupy its immediate neighbour.
+        value, end = out.tcell[j + 1], out.tcell[j + 3]
+        if out.tcell[j + 2] != value or end == value or out.cells[end].first != j + 3:
+            continue
+        if any(cell.table != c.table or cell.row != c.row or cell.rowspanned for cell in out.cells[i : end + 1]):
+            continue
+        if c.table >= 0 and value > i + 1:
+            continue
+        raw = " ".join(cell.text.strip() for cell in out.cells[i:end])
+        match = re.fullmatch(r"(\d+)\s+([-+−]?\d+\s*[.,]\s*\d{2})\s*(?:\.\s*,)?\s*", raw)
+        if match and match[1] == words[0]:
+            reading = Reading([j + 1, j + 2], re.sub(r"\s+", "", match[2]))
+            results[x] = reading if counts[words[0]] == 1 else None
     return results
 
 
@@ -1176,6 +1277,48 @@ def _equation_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
     return result
 
 
+def _numbered_detail_rows(ref: Reference, out: Out) -> dict[int, Reading | None]:
+    """A numbered amount may span the caption row and a separate line of details."""
+    result: dict[int, Reading | None] = {}
+    if not out.grids:
+        return result
+    for x, it in enumerate(ref.items[:-1]):
+        p, q = it.location, ref.items[x + 1].location
+        if not p or not q or not p.number or p.after or not q.after or p.anchor != q.anchor or p.number != q.number:
+            continue
+        if it.kind != "text" or ref.items[x + 1].kind != "text" or len(word_keys(p.anchor)) < 3:
+            continue
+        ids = [out.tcell[j] for j, t in enumerate(out.toks) if t.key == p.number.casefold()]
+        if len(ids) != 1:
+            continue
+        code = out.cells[ids[0]]
+        if code.table < 0 or code.text.strip() != p.number:
+            continue
+        grid, i, j = out.grids[code.table], code.row, code.col
+        if i + 1 >= len(grid) or len(grid[i]) != len(grid[i + 1]) or j + 1 >= len(grid[i]):
+            continue
+        row, below = grid[i : i + 2]
+        if -1 in row or -1 in below or not out.cells[below[j + 1]].rowspanned:
+            continue
+        # The detail is directly under the caption. Other populated
+        # cells or a competing entry under the code break ownership.
+        labels = [c for c in row[:j] if out.cells[c].text.strip()]
+        if not labels or any(out.cells[c].text.strip() for c in row[j + 2 :]):
+            continue
+        if word_keys(" ".join(out.cells[c].text for c in labels)) != word_keys(p.anchor):
+            continue
+        detail = below[row.index(labels[-1])]
+        if out.cells[detail].rowspanned or out.cells[detail].colspanned:
+            continue
+        if any(out.cells[c].text.strip() for c in below if c != detail):
+            continue
+        if any(out.cells[c].colspanned != out.cells[d].colspanned for c, d in zip(row, below, strict=True)):
+            continue
+        result[x] = _line_reading(out, out.cells[row[j + 1]], 0)
+        result[x + 1] = _line_reading(out, out.cells[detail], 0)
+    return result
+
+
 def _anchored_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
     """Read fields after explicit instructions, bounded by the line end or another printed phrase."""
     results: dict[int, Reading | None] = {}
@@ -1460,9 +1603,11 @@ AMOUNTS_READERS = (
     _wrapped_amount_notes,
     _instruction_block_amounts,
     _equation_readings,
+    _numbered_detail_rows,
     _anchored_amounts,
     _numbered_row_amounts,
     _numbered_amount_readings,
+    _bracketed_amounts,
     _coded_grid_rows,
     _coded_amount_lines,
     _lettered_total_readings,

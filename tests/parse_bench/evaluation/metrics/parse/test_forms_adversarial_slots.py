@@ -239,3 +239,14 @@ def test_empty_list_keys_still_require_a_complete_ordered_sequence_of_answers() 
     assert score_forms(ref, md).score == 1
     assert {e.item for e in score_forms(ref, md.replace("[___]", "64", 1)).events if e.charged} == {0}
     assert score_forms(ref, md + "\n  - : 912").score < 1
+
+
+def test_empty_tags_supply_a_composite_blank_but_cannot_hide_a_partial_id() -> None:
+    rules = [{"type": "form_field", "id": str(i), "label": f"Member ID (part {i})", "value": ""} for i in range(1, 4)]
+    locations = {str(i): {"part_of": "Member ID", "column": i, "width": 3} for i in range(1, 4)}
+    ref = reference_from_rules(rules, locations=locations)
+    assert ref
+    for value in ("<empty>", "<empty>-<empty>-<empty>"):
+        assert score_forms(ref, "Member ID: " + value).score == 1
+    for value in ("", "<empty>-<empty>", "<empty>-123-<empty>", "<empty>\n812-33-7721"):
+        assert score_forms(ref, "Member ID: " + value).score < 1

@@ -255,6 +255,22 @@ def _grouped_grid_columns(
     ):
         return grid
     body = _printed_grid_body(ref, out, grid, replace(loc, width=len(head)))
+    # An expanded header can repeat shortened captions in a second
+    # row. Require their printed order and an unambiguous logical body.
+    if (
+        len(body) >= 3
+        and len(body[1]) == loc.width - 1 >= 2
+        and -1 not in body[1]
+        and out.cells[body[1][0]].rowspanned
+        and starts[1] == 1
+        and all(right - left > 1 for left, right in zip(starts[1:-1], starts[2:], strict=True))
+    ):
+        subheads = [_cell_keys(out, c) for c in body[1][1:]]
+        if all(
+            len(keys) >= 2 and " " + " ".join(keys) + " " in " " + " ".join(headers[i]) + " "
+            for i, keys in enumerate(subheads, 2)
+        ) and all(len(row) == loc.width and all(c >= 0 and not _merged_cell(out, c) for c in row) for row in body[2:]):
+            return [[head[i] for i in starts], *body[2:]]
     # When every row repeats the entire header span pattern, each
     # logical answer occupies precisely one original table cell.
     if all(
@@ -285,6 +301,12 @@ def _grouped_grid_columns(
                 return grid
             cells.append(entries[0] if entries else row[left])
         grouped.append(cells)
+    # A final heading may span one extra column. Empty padding
+    # on alternating sides leaves one response per printed record.
+    if starts == list(range(loc.width)) and len(head) == loc.width + 1 and len(body) >= 3:
+        sides = {tuple(bool(out.cells[c].text.strip()) for c in row[-2:]) for row in body[1:]}
+        if sides == {(True, False), (False, True)}:
+            return grouped
     return grouped if all(b == a + 1 or a in separators for a, b in bands) else grid
 
 
@@ -968,6 +990,17 @@ def _ordinal_body_cell(ref: Reference, out: Out, loc: FieldLocation) -> int | No
             # A blank, unrelated spanning cell leaves other column
             # positions intact. A merged target remains ambiguous.
             if ci in validated_spans:
+                continue
+            # A merge in later rows cannot move a complete first record
+            # identified by every printed column caption.
+            if (
+                ri > 1
+                and loc.body_row == 1
+                and not (loc.until or inline_header)
+                and _merged_cell(out, ci)
+                and [_cell_keys(out, h) for h in grid[0]] in signatures
+                and all(k >= 0 and not _merged_cell(out, k) and _cell_keys(out, k) for k in grid[1])
+            ):
                 continue
             if _merged_cell(out, ci) and (not loc.until or not ri or col == loc.column or out.cells[ci].text.strip()):
                 return -1

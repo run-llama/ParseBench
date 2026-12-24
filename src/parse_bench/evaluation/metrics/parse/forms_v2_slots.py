@@ -366,6 +366,40 @@ def _printed_code_lines(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 result[x] = _line_reading(out, c, len(head) + 1) if x not in result else None
         if c.text.strip():
             number = c.text.strip(" *") if c.table < 0 else ""
+    # A flattened two-column schedule may list its captions first,
+    # then the codes down a column. Require both neighbouring codes
+    # at their original column and the exact printed caption above.
+    if leading and ref.page_text:
+        lines = [c for c in out.cells if c.text.strip()]
+        amounts: dict[str, list[tuple[int, int]]] = {}
+        for j, c in enumerate(lines):
+            if c.table < 0 and (m := re.fullmatch(r"\s*(\d[A-Z]{2})\s+([-+−]?\d+)\s*", c.text)):
+                amounts.setdefault(m[1], []).append((j, m.start(2)))
+        paper = [word_keys(line) for line in ref.page_text.splitlines()] if amounts else []
+        for amount_code, entries in amounts.items():
+            code_key = amount_code.casefold()
+            owners = [x for x in leading if ref.items[x].label == amount_code]
+            if len(owners) != 1:
+                continue
+            x = owners[0]
+            title = word_keys(ref.items[x].ctx)
+            rows = [n for n, line in enumerate(paper) if code_key in line[-2:] and line[:-2] == title]
+            if len(rows) != 1 or not 0 < rows[0] < len(paper) - 1 or len(title) < 3:
+                continue
+            n = rows[0]
+            col = paper[n][-2:].index(code_key) - 2
+            j, offset = entries[0]
+            if not all(
+                0 <= pos < len(lines)
+                and len(paper[n + d]) >= 2
+                and re.fullmatch(r"\d[a-z]{2}", paper[n + d][col])
+                and lines[pos].table < 0
+                and lines[pos].text.strip().casefold() == paper[n + d][col]
+                for pos, d in ((j - 1, -1), (entries[-1][0] + 1, 1))
+            ):
+                continue
+            if sum(word_keys(line.text) == title for line in lines[:j]) == 1:
+                result[x] = _line_reading(out, lines[j], offset) if counts[code_key] == 1 else None
     return result
 
 

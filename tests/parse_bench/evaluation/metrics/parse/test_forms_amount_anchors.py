@@ -392,3 +392,29 @@ def test_checkbox_writeins_require_every_slot_and_their_own_caption() -> None:
     assert {e.item for e in score_forms(ref, wrong).events if e.charged} == {2}
     for bad in (line.replace("[___] ", "", 1), line + "\n" + wrong, line.replace("[___]\n", "[___]\nExtra\n")):
         assert score_forms(ref, bad).score < 1
+
+
+def test_amount_spanning_details_stays_in_the_numbered_column() -> None:
+    loc = {"anchor": "b Describe additional income", "number": "4b"}
+    ref = forms_reference(
+        {"field_locations": {"sum": loc, "text": {**loc, "after": True}}},
+        [
+            {"type": "form_field", "id": "sum", "label": "4b Describe additional income", "value": "271"},
+            {"type": "form_field", "id": "text", "label": "4b Details", "value": "Art sales"},
+        ],
+    )
+    assert ref
+    md = (
+        '<table><tr><td>b</td><td>Describe additional income</td><td>4b</td><td rowspan="2">271</td></tr>'
+        "<tr><td></td><td>Art sales</td><td></td></tr></table>"
+    )
+
+    def charged(text: str) -> set[int]:
+        return {event.item for event in score_forms(ref, text).events if event.charged}
+
+    assert not charged(md)
+    for wrong in ("34", "", "271 38"):
+        assert charged(md.replace("271", wrong)) == {0}
+    assert charged(md.replace("Art sales", "Other")) == {1}
+    assert charged(md.replace("4b", "5b"))
+    assert charged(md + "\n4b: 178")

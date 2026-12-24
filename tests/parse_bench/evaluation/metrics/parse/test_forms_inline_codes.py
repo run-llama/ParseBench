@@ -212,3 +212,14 @@ def test_extra_address_lines_before_a_printed_boundary_cannot_be_dropped() -> No
         for extra in ("\nSheffield", "\n\n## Sheffield", "\n[ ] Bad", "\nA\nB\nC"):
             result = score_forms(ref, layout.format(extra))
             assert {e.item for e in result.events if e.charged} == {0}
+
+
+def test_flattened_column_needs_the_printed_amount_code_and_its_neighbours() -> None:
+    title = "Taxable benefit from employment"
+    ref = reference_from_rules([{"type": "form_field", "label": [title, "1FG"], "value": "1234"}])
+    assert ref
+    ref.page_text = f"Salaries  1AB  1CD\n{title}  1FG  1HG\nIncome  1PX  1PY"
+    md = f"{title}\nUnrelated heading\n1AB\n1FG 1234\n1PX"
+    assert score_forms(ref, md).score == 1
+    for wrong in ("1FG 1235", "1HG 1234", "1FG 1234 90", "1FG 1234\n1FG 90"):
+        assert score_forms(ref, md.replace("1FG 1234", wrong)).score < 1

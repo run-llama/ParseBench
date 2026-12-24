@@ -139,3 +139,30 @@ def test_written_detail_keeps_only_its_explicit_continuation_blank() -> None:
         assert charged(md) == {0}
         assert 1 in charged(md.replace("[___]", "Extra"))
         assert 1 in charged(md.replace("[___]", ""))
+
+
+def test_character_boxes_above_their_captions_need_a_complete_printed_row() -> None:
+    prefix = "Enter details for one parcel only."
+    header = "District : Zone : Area :"
+    after = "For additional parcels attach another page."
+    fields = [("District", 1, "008"), ("Zone", 4, "FA"), ("Area", 6, "184")]
+    coords = {label: {"prefix": prefix, "column": col} for label, col, _ in fields}
+    rules = [
+        {"id": label, "type": "form_field", "label": label, "value_type": "text", "value": v} for label, _, v in fields
+    ]
+    ref = forms_reference({"printed_text": f"{prefix}\n{header}\n{after}", "field_locations": coords}, rules)
+    assert ref
+    line = "0 0 8 F A 184"
+    doc = f"{prefix}\n{line}\n{header}\n{after}"
+    assert score_forms(ref, doc).score == 1
+    swapped = doc.replace(line, "1 8 4 F A 008")
+    assert {e.item for e in score_forms(ref, swapped).events if e.charged} == {0, 2}
+    for bad in (
+        doc.replace("0 0 8", "0 8"),
+        doc.replace("F A", "F B A"),
+        doc.replace("District : Zone", "Zone : District"),
+        doc.replace(after, ""),
+        doc + "\nDistrict: 102",
+        doc + "\n" + line,
+    ):
+        assert score_forms(ref, bad).score < 1

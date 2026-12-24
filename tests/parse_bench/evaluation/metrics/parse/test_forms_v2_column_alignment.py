@@ -136,3 +136,30 @@ def test_filled_caption_spanning_the_row_still_reads_the_cell_below():
     )
     md = '<table><tr><td colspan="2">1.1 Official name</td></tr><tr><td>Ada</td><td></td></tr></table>'
     assert [e.kind for e in score_forms(ref, md).events if e.charged] == []
+
+
+def test_a_shifted_subheading_cannot_borrow_the_amount_to_its_left() -> None:
+    table = {
+        "type": "table",
+        "columns": ["Principal in EUR", "Interest – Amount in EUR", "Interest – Ending date", "Fees in EUR"],
+        "rows": [
+            [_value("101"), _value("12"), _value(None), _value("4")],
+            [_value("200"), _value("18"), _value("17.05.24"), _value("9")],
+        ],
+    }
+    ref = reference_from_tree([{"page_number": 1, "items": [table]}])
+    assert ref
+    md = (
+        "<table><tr><th>Principal in EUR</th><th colspan='2'>Interest</th><th>Fees in EUR</th></tr>"
+        "<tr><th>Amount in EUR</th><th>Ending date</th></tr>"
+        "<tr><td>101</td><td>12</td><td></td><td>4</td></tr>"
+        "<tr><td>200</td><td>18</td><td>17.05.24</td><td>9</td></tr></table>"
+    )
+    assert score_forms(ref, md).score == 1
+    for wrong in (
+        md.replace("12</td>", "101</td>"),
+        md.replace("<td></td>", "<td>17.05.24</td>"),
+        md.replace("18</td><td>17.05.24", "17.05.24</td><td>18"),
+        md.replace("Amount in EUR</th><th>Ending date", "Ending date</th><th>Amount in EUR"),
+    ):
+        assert score_forms(ref, wrong).score < 1

@@ -101,3 +101,33 @@ def test_side_note_cannot_supply_or_hide_a_box_amount() -> None:
             md.replace(next_question, f"3.2B £909\n{next_question}"),
         ):
             assert any(e.charged and e.item == 0 for e in score_forms(ref, wrong).events)
+
+
+def test_shared_title_needs_the_printed_pair_of_codes_around_each_amount() -> None:
+    title = "Yearly allowances"
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": [code, title], "value_type": "text", "value": amount}
+            for code, amount in [("401", "1,23"), ("402", None), ("403", "0,00"), ("404", None)]
+        ]
+    )
+    assert ref
+    ref.page_text = f"{title}\nOffice 401 402\nTravel 403 404"
+    first = "<tr><td>Office</td><td>401</td><td>1,23</td><td>402</td></tr>"
+    second = "<tr><td>Travel</td><td>403</td><td>0 , 00</td><td>404</td></tr>"
+    output = f"{title}\n<table>{first}{second}</table>"
+
+    def charged(markdown: str) -> set[str]:
+        return {ref.items[e.item].ctx for e in score_forms(ref, markdown).events if e.charged}
+
+    assert not charged(output) & {"401", "403"}
+    assert "403" not in charged(f"{title}\nTravel\n403\n0,00\n404")
+    for wrong in (
+        output.replace("0 , 00", "1,23"),
+        output.replace("0 , 00", ""),
+        output.replace("0 , 00", "</td><td>0,00"),
+        output.replace("403", "405"),
+        output.replace("404", "402"),
+        output.replace(second, second + second.replace("0 , 00", "7,00")),
+    ):
+        assert "403" in charged(wrong)

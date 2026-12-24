@@ -301,3 +301,65 @@ def test_paired_numbered_captions_bind_both_amounts_and_keep_their_own_blank_mas
     assert charged(blank)
     assert charged(blank * 2 + "77")
     assert charged(blank * 2 + "8 Benefit from transport £120.00")
+
+
+def test_stacked_calculation_needs_the_title_and_both_printed_ids() -> None:
+    ref = reference_from_rules(
+        [
+            {
+                "type": "form_field",
+                "label": "12345 (6) Add lines 3 to 5. Tax due",
+                "value_type": "text",
+                "value": "312.40",
+            }
+        ]
+    )
+    assert ref
+    lines = "Add lines 3 to 5.\n\nTax due\n\n12345\n\n=\n\n312.40\n\n6"
+    assert score_forms(ref, lines).score == 1
+    for bad in (
+        lines.replace("312.40", "78.10"),
+        lines.replace("12345", "54321"),
+        lines.replace("Tax due", "Other"),
+        lines[:-1] + "7",
+        lines + "\n12345 = 87.00",
+    ):
+        assert score_forms(ref, bad).score < 1
+
+
+def test_repeated_full_table_amount_must_agree_in_both_copies() -> None:
+    ref = reference_from_rules(
+        [{"type": "form_field", "label": "12345 (6) Tax due", "value_type": "text", "value": "312.40"}]
+    )
+    assert ref
+    grid = "<table><tr><td>Tax due</td><td>12345</td><td>312.40</td><td>6</td></tr></table>"
+    assert score_forms(ref, grid + "\n## Copy\n" + grid).score == 1
+    for wrong in ("78.10", "-312.40", "[___]", ""):
+        other = grid.replace("312.40", wrong)
+        assert score_forms(ref, grid + "\n## Copy\n" + other).score < 1
+        assert score_forms(ref, other + "\n## Copy\n" + grid).score < 1
+
+
+def test_printed_zero_in_a_repeated_code_instruction_is_not_an_entered_zero() -> None:
+    ref = reference_from_rules(
+        [{"type": "form_field", "label": "12345 (6) Tax due", "value_type": "text", "value": "0.00"}]
+    )
+    assert ref
+    instruction = 'If none, enter "0" on line 12345'
+    ref.page_text = "Tax due:\n" + instruction + ". 12345 - •6"
+    for line in (
+        instruction + ". 12345 6:**\n- : 0.00",
+        f"• 6 12345 {instruction}: 0.00",
+        instruction + ". [12345] (•6)**: − 0.00",
+        f"[12345] {instruction}.**: 0.00",
+    ):
+        md = "**Tax due:**\n" + line
+        assert score_forms(ref, md).score == 1
+        for wrong in (
+            md.replace("0.00", ""),
+            md.replace("0.00", "12.00"),
+            md.replace("0.00", "0.00 2.00"),
+            md.replace("0.00", "0.00\n- : 7.00"),
+            md + "\n" + line.replace("0.00", "8.00"),
+        ):
+            assert score_forms(ref, wrong).score < 1

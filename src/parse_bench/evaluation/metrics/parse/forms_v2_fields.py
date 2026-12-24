@@ -38,6 +38,53 @@ def _explicit_slot(out: Out, c: Cell, start: int, value: str) -> Reading | None:
     return None if any(out.toks[j].box for j in tokens) else Reading(tokens, value.strip())
 
 
+def _boxes_before_captions(ref: Reference, out: Out) -> dict[int, Reading | None]:
+    """A row of character boxes may be transcribed immediately above all its captions.
+
+    Each column is the one-based starting box. The final field occupies
+    one unit and may contain several digits. Require both printed boundaries.
+    """
+    groups: dict[str, list[tuple[int, int]]] = {}
+    for x, it in enumerate(ref.items):
+        loc = it.location
+        if it.kind == "text" and loc and loc.prefix and loc.column and not (loc.width or loc.row or loc.header):
+            groups.setdefault(loc.prefix, []).append((x, loc.column))
+    results: dict[int, Reading | None] = {}
+    for prefix, fields in groups.items():
+        starts = [col - 1 for _, col in fields]
+        if len(starts) < 3 or starts[0] != 0 or any(a >= b for a, b in zip(starts, starts[1:], strict=False)):
+            continue
+        captions = [word_keys(ref.items[x].label) for x, _ in fields]
+        labels = [word for name in captions for word in name]
+        paper = [" ".join(line.split()) for line in ref.page_text.splitlines()]
+        lines = [" ".join(c.text.split()) for c in out.cells]
+        if not all(captions) or len(word_keys(prefix)) < 4 or paper.count(prefix) != 1 or lines.count(prefix) != 1:
+            continue
+        i, j = lines.index(prefix), paper.index(prefix)
+        if j + 2 >= len(paper) or word_keys(paper[j + 1]) != labels or len(word_keys(paper[j + 2])) < 3:
+            continue
+        if lines[i + 2 : i + 4] != paper[j + 1 : j + 3] or any(c.table >= 0 for c in out.cells[i : i + 4]):
+            continue
+        results.update({x: None for x, _ in fields})
+        # The same short caption can also occur in another printed
+        # section. Reject added copies without ignoring legitimate ones.
+        source = " " + " ".join(word_keys(ref.page_text)) + " "
+        document = " " + " ".join(t.key for t in out.toks) + " "
+        names = [" " + " ".join(name) + " " for name in captions]
+        if any(document.count(name) != source.count(name) for name in names):
+            continue
+        data = out.cells[i + 1]
+        if data.last - data.first != starts[-1]:
+            continue
+        shape = re.compile(r"(?:[^\W_] ){" + str(starts[-1]) + r"}\d+")
+        if not shape.fullmatch(lines[i + 1]) or sum(bool(shape.fullmatch(line)) for line in lines) != 1:
+            continue
+        for (x, col), end in zip(fields, [*starts[1:], starts[-1] + 1], strict=True):
+            tokens = list(range(data.first + col - 1, data.first + end))
+            results[x] = Reading(tokens, _span_text(out, tokens))
+    return results
+
+
 def _anchored_line_columns(ref: Reference, out: Out) -> dict[int, Reading | None]:
     """Recover a run of numbered amounts or answer lines from its annotated printed delimiters."""
     lines: dict[str, dict[str, list[int]]] = {}
@@ -1977,7 +2024,7 @@ def _whole_input_blanks(ref: Reference, out: Out) -> dict[int, Reading | None]:
             if _BLANK_MARK.search(c.text[:end]):
                 continue
             tail = c.text[end:].lstrip(" .:)\t*☏")
-            if not _blank_parts(tail, size) or _following_fragment(out, i, ref):
+            if (c.blank_parts not in (1, size) and not _blank_parts(tail, size)) or _following_fragment(out, i, ref):
                 continue
         for x, _, _ in members:
             result[x] = Reading([], "")
@@ -1986,6 +2033,7 @@ def _whole_input_blanks(ref: Reference, out: Out) -> dict[int, Reading | None]:
 
 
 FIELDS_READERS = (
+    _boxes_before_captions,
     _whole_input_blanks,
     _compact_id_columns,
     _flat_grid_blanks,

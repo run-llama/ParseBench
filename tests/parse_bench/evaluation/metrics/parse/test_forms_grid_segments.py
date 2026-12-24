@@ -392,3 +392,59 @@ def test_letter_prefixed_id_requires_one_character_in_each_cell() -> None:
     assert score_forms(ref, row.replace(" Y ", " Z ")).score < 1
     assert score_forms(ref, row.replace(" 5 |", "")).score < 1
     assert score_forms(ref, row + " 2 |").score < 1
+
+
+def test_repeated_short_subheadings_are_not_data_and_do_not_create_absent_rows() -> None:
+    labels = ["Trip", "Actual start date", "Actual end date", "Notes"]
+    fields = {}
+    rules = []
+    for row, answers in enumerate((("Rome", "2005", "2006", "Fair"), ("Bonn", "2007", "2008", "Fine"), ("",) * 4), 1):
+        for col, value in enumerate(answers, 1):
+            ident = f"{row}-{col}"
+            fields[ident] = {
+                "anchor": labels[0],
+                "header": labels[col - 1],
+                "width": 4,
+                "column": col,
+                "body_row": row,
+                "body_rows": 3,
+            }
+            rules.append(
+                {
+                    "type": "form_field",
+                    "id": ident,
+                    "label": f"Item {row} slot {col}",
+                    "value_type": "text",
+                    "value": value,
+                }
+            )
+    ref = forms_reference({"field_locations": fields}, rules)
+    assert ref
+    start = "<table><tr><th>Trip</th><th>Actual start date</th><th>Actual end date</th><th>Notes</th></tr>"
+    body = (
+        "<tr><td>Rome</td><td>2005</td><td>2006</td><td>Fair</td></tr>"
+        "<tr><td>Bonn</td><td>2007</td><td>2008</td><td>Fine</td></tr></table>"
+    )
+    stacked = (
+        '<table><tr><th rowspan="2">Trip</th><th colspan="2">Actual start date</th>'
+        '<th colspan="2">Actual end date</th><th rowspan="2">Notes</th></tr>'
+        "<tr><th>Start date</th><th>End date</th></tr>"
+    ) + body
+    padded = start.replace("<th>Notes", '<th colspan="2">Notes') + body.replace(
+        "Fair</td>", "Fair</td><td></td>"
+    ).replace("Fine</td>", "</td><td>Fine</td>")
+    merged = start + body.replace("<td>Fine", '<td rowspan="2">Fine').replace(
+        "</table>", "<tr><td></td><td></td><td></td></tr></table>"
+    )
+
+    def failed(text: str) -> set[int]:
+        return {e.item for e in score_forms(ref, text).events if e.item >= 0}
+
+    for text in (stacked, padded):
+        assert failed(text) == set(range(8, 12))
+        assert failed(text.replace("2005", "2007")) == {1, 8, 9, 10, 11}
+        assert 0 in failed(text + "\n# Copy\n" + text.replace("Rome", "Faro"))
+    assert 0 in failed(stacked.replace("Start date", "End date"))
+    assert 3 in failed(padded.replace("Fair</td><td>", "Fair</td><td>Stray"))
+    assert failed(merged) == set(range(4, 12))
+    assert 1 in failed(merged.replace("2005", "2009"))

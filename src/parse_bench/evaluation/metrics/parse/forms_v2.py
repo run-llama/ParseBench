@@ -437,6 +437,7 @@ class Cell:
     colspanned: bool = False  # a slot a colspan cell to its left covers
     first: int = 0  # first token index
     last: int = -1  # last token index (inclusive); last < first = no tokens
+    blank_parts: int = 0  # trailing empty tags on a colon-labelled composite answer
     blank_tag: bool = False  # standalone empty tag before markup cleanup
     blank_input: bool = False  # explicit HTML text control after its caption
     image_stub: bool = False  # standalone Markdown crop with a generic alternative text
@@ -718,6 +719,12 @@ def read_output(
     tcell: list[int] = []
     for ci, cell in enumerate(cells):
         raw = cell.text
+        if (
+            cell.table < 0
+            and "<" in raw
+            and re.fullmatch(r"[^<>:]+:\s*<empty\s*/?>(?:\s*[-–/]\s*<empty\s*/?>)*\s*", raw, re.I)
+        ):
+            cell.blank_parts = raw.count("<")
         cell.text = clean_text(raw)
         if cell.table >= 0 and "<" in raw and (br := _BR.search(raw)) and not _BR.search(raw, br.end()):
             left = clean_text(raw[: br.start()])
@@ -3667,6 +3674,107 @@ def _value_lines(value: str | None) -> int:
     return max(1, sum(1 for line in (value or "").split("\n") if _strip(line)))
 
 
+def _paragraph_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
+    """Recover amounts embedded in printed prose, or moved below paired paragraphs."""
+    if ref.source != "tree" or not ref.exhaustive or not ref.page_text:
+        return {}
+    money = re.compile(r"([$£€¥])\s*\d[\d,]*\.\d{2}(?![\d.])")
+    if not money.search(ref.page_text):
+        return {}
+
+    def plain(text: str) -> str:
+        return " ".join(text.replace("**", "").replace("’", "'").casefold().split())
+
+    paper = plain(ref.page_text)
+    layout = " " + money.sub(r"\1#", paper) + " "
+    fields = {
+        x: plain(it.label)
+        for x, it in enumerate(ref.items)
+        if it.kind == "text" and not it.ctx and it.table < 0 and not it.location and len(it.label.split()) >= 8
+    }
+    cells = [c for c in out.cells if c.text.strip()]
+    words = [plain(c.text) for c in cells]
+    text = " ".join(words)
+    result: dict[int, Reading | None] = {}
+    for printed in money.finditer(paper):
+        before, after = paper[: printed.start()].rstrip(), paper[printed.end() :].lstrip()
+        names = [x for x, label in fields.items() if before.endswith(" " + label) or before == label]
+        if len(names) != 1:
+            continue
+        x = names[0]
+        label = fields[x]
+        symbol = printed[1]
+        # Verify the printed continuation while masking only the amounts.
+        # Several sentences may share one line, each with its own amount.
+        for j, (cell, line) in enumerate(zip(cells, words, strict=True)):
+            if cell.table >= 0 or label + " " + symbol not in line:
+                continue
+            prefix, _, suffix = line.partition(label)
+            if prefix and not prefix.endswith((". ", ": ")):
+                continue
+            for m in money.finditer(cell.text):
+                if not plain(cell.text[: m.start()]).endswith(label) or not plain(cell.text[m.end() :]):
+                    continue
+                result[x] = None
+                if (
+                    text.count(label) != 1
+                    or len(plain(cell.text[m.end() :]).split()) < 4
+                    or " " + money.sub(r"\1#", label + suffix) + " " not in layout
+                    or (j + 1 < len(words) and money.match(words[j + 1]))
+                ):
+                    continue
+                tokens = [t for t in range(cell.first, cell.last + 1) if m.start() <= out.toks[t].start < m.end()]
+                result[x] = Reading(tokens, m[0])
+
+        # Two adjacent long captions can share a separate column of amounts.
+        # Require both captions and all intervening prose in source order.
+        second = fields.get(x + 1, "")
+        if not second or label == second or not (other := money.search(after)) or other[1] != symbol:
+            continue
+        body = plain(after[: other.start()] + " " + after[other.end() :])
+        pos = body.find(second)
+        if not (0 <= pos < other.start() <= pos + len(second) + 1):
+            continue
+        block = label + " " + body[: pos + len(second)]
+        choices = [block]
+        captions = [second]
+        # A printed inline percentage can be extracted just after its line.
+        if len(pct := re.findall(r"\b\d+%", second)) == 1 and block.count(pct[0]) == 1:
+            captions.append(plain(second.replace(pct[0], "", 1)))
+            choices.append(plain(block.replace(pct[0], "", 1)) + " " + pct[0])
+        # If both captions repeat the same alternative, neither of the
+        # detached amounts has an unambiguous owner.
+        conflicts = []
+        for n, (left, right) in enumerate(zip(label.split(), second.split(), strict=False)):
+            if left != right:
+                if n:
+                    a, b = (" ".join(name.split()[: n + 1]) + " " for name in (label, second))
+                    conflicts = [choice.replace(u, v, 1) for choice in choices for u, v in ((a, b), (b, a))]
+                break
+        for j, line in enumerate(words):
+            if not money.fullmatch(line):
+                continue
+            prefix = " ".join(words[:j])
+            if not prefix.endswith(tuple(choices)):
+                if prefix.endswith(tuple(conflicts)):
+                    result[x] = result[x + 1] = None
+                continue
+            result[x] = result[x + 1] = None
+            if (
+                j + 1 >= len(words)
+                or not money.fullmatch(words[j + 1])
+                or any(c.table >= 0 for c in cells[j : j + 2])
+                or not (line.startswith(symbol) and words[j + 1].startswith(symbol))
+                or (j + 2 < len(words) and (money.search(words[j + 2]) or re.match(r"[$£€¥\d]", words[j + 2])))
+                or text.count(label) != 1
+                or sum(text.count(name) for name in captions) != 1
+            ):
+                continue
+            for i, c in enumerate(cells[j : j + 2]):
+                result[x + i] = _line_reading(out, c, 0)
+    return result
+
+
 def _interrupted_paragraphs(ref: Reference, out: Out, occ: list[Occ | None], stop: list[bool]) -> dict[int, Reading]:
     """Two consecutive questions can straddle a section from the opposite column."""
     if ref.source != "rules":
@@ -4048,7 +4156,7 @@ def _amount(text: str) -> str | None:
     Accounting parentheses and Unicode minus denote negative amounts. Positive
     and negative zero compare equally; identifiers and dates are not amounts.
     """
-    if re.fullmatch(r"0[ \t]*[.,][ \t]*0{1,2}", text.strip()):
+    if re.fullmatch(r"0[ \t]*[.,][ \t]*0{1,3}", text.strip()):
         return "0"
     text = re.sub(r"(?<=\d)[ \t]+(?=[.,]\d{2}(?:\)|$))", "", _strip(_CURRENCY.sub("", text)))
     text = re.sub(r"[ \t]*%$", "", text)
@@ -4841,6 +4949,34 @@ def map_table(
     elif len(colmap) < rt.ncols and rt.ncols == width:
         for c in range(rt.ncols):
             colmap.setdefault(c, c)
+    # A missing rowspan can shift two subheadings one place left.
+    # Require the exact parent span and ordered sublabels, both neighboring
+    # columns in place and the full reference width before correcting it.
+    if width == rt.ncols and header > 0 and not rowmap and all(len(row) == width for row in grid[header + 1 :]):
+        for c in range(1, width - 2):
+            if [colmap.get(k) for k in range(c - 1, c + 3)] != [c - 1, c - 1, c, c + 2]:
+                continue
+            parent, sub = grid[header - 1], grid[header]
+            if len(parent) != width or len(sub) <= c or -1 in parent[c : c + 3] or -1 in sub[c - 1 : c + 1]:
+                continue
+            if (
+                not out.cells[parent[c + 1]].colspanned
+                or out.cells[parent[c]].colspanned
+                or out.cells[parent[c + 2]].colspanned
+            ):
+                continue
+            title = _cell_keys(out, parent[c])
+            names = [_cell_keys(out, i) for i in sub[c - 1 : c + 1]]
+            if (
+                title
+                and all(names)
+                and names[0] != names[1]
+                and all(
+                    (x := rt.captions[j]) >= 0 and word_keys(ref.items[x].label) == title + name
+                    for j, name in enumerate(names, c)
+                )
+            ):
+                colmap[c], colmap[c + 1] = c, c + 1
     if not colmap:
         return -1, {}, {}, False
     reordered = False
@@ -4900,6 +5036,27 @@ def map_table(
             seq = [rowmap[r] for r in sorted(rowmap)]
             reordered = any(seq[i] > seq[i + 1] for i in range(len(seq) - 1))
     return ot, colmap, rowmap, reordered
+
+
+def _spanned_amount_cells(
+    out: Out, head: Occ, table: int, row: int, col: int, colmap: dict[int, int], rowmap: dict[int, int]
+) -> list[int]:
+    """A single logical column may use different physical cells beneath one merged header."""
+    h = out.cells[out.tcell[head.start]]
+    if h.table != table or len(rowmap) < 2 or h.row + 1 != min(rowmap.values()) or h.col > colmap[col]:
+        return []
+    end = h.col + 1
+    while (idx := _grid_cell(out, table, h.row, end)) >= 0 and out.cells[idx].colspanned:
+        end += 1
+    if end == h.col + 1 or end <= colmap[col] or any(h.col <= v < end for k, v in colmap.items() if k != col):
+        return []
+    slots = out.grids[table][rowmap[row]][h.col : end]
+    if len(slots) != end - h.col or any(i < 0 or _merged_cell(out, i) or out.cells[i].fill for i in slots):
+        return []
+    populated = [i for i in slots if out.cells[i].text.strip()]
+    if any(not re.fullmatch(r"[-+−]?\d[\d,. ]*[.,]\d{2}", out.cells[i].text.strip()) for i in populated):
+        return []
+    return populated
 
 
 def stacked_cells(ref: Reference, tid: int, out: Out) -> dict[tuple[int, int], int]:
@@ -5221,14 +5378,28 @@ def _range_total(it: Item, out: Out) -> Reading | None:
     return readings[0] if len(readings) == 1 else None
 
 
-def _calculation_rows(out: Out, headings: dict[tuple[str, ...], tuple[int, str, str]]) -> dict[int, Reading | None]:
+def _calculation_rows(
+    out: Out, headings: dict[tuple[str, ...], tuple[int, str, str]], paper: str
+) -> dict[int, Reading | None]:
     """A heading can precede instructions and a separate 'code – amount • line' row."""
     if not headings:
         return {}
     results: dict[int, Reading | None] = {}
     amounts: Counter[int] = Counter()
     active = None
+    code_counts = Counter(t.key for t in out.toks)
     for ci, c in enumerate(out.cells):
+        # A printed equation may put its title, code, operator, amount
+        # and line number on separate lines. Require every piece.
+        if c.table < 0 and c.first == c.last and c.text.strip().isdigit() and code_counts[c.text.strip()] == 1:
+            before = [q for q in out.cells[max(0, ci - 4) : ci] if q.text.strip()]
+            for n in (1, 2):
+                if len(before) < n or any(cell.table >= 0 for cell in before[-n:]):
+                    break
+                key = tuple(word_keys(" ".join(cell.text for cell in before[-n:])))
+                if key in headings and headings[key][1] == c.text.strip():
+                    active = headings[key]
+                    break
         if c.text.startswith("#") and (not active or active[1] not in c.text):
             active = None
         if ":" in c.text:
@@ -5238,6 +5409,39 @@ def _calculation_rows(out: Out, headings: dict[tuple[str, ...], tuple[int, str, 
         if active is None or c.last < c.first:
             continue
         x, code, line = active
+        # Some forms repeat the field code in the last instruction.
+        # The answer can follow that instruction after the two margin
+        # identifiers move to its start or immediately before its colon.
+        if c.table < 0 and ":" in c.text and c.text.count(code) == 2:
+            text, _, suffix = c.text.rpartition(":")
+            prefix = word_keys(text)
+            target = c
+            if not suffix.strip("* ") and ci + 1 < len(out.cells):
+                target = out.cells[ci + 1]
+                suffix = target.text.partition(":")[2] if target.text.strip().startswith("- :") else ""
+            amount = re.fullmatch(r"[ *]*([+−–-]?) *(\d[\d,]*\.\d{2})\s*", suffix)
+            if amount and target.table < 0:
+                for printed in paper.splitlines():
+                    if printed.count(code) != 2:
+                        continue
+                    words = word_keys(printed)
+                    if len(words) < 6 or words[-3:] != [code, code, line]:
+                        continue
+                    prompt = words[:-2]
+                    if prefix in (words, [line, code, *prompt]) or (prefix == [code, *prompt] and f"[{code}]" in text):
+                        nxt = _next_cell(out, ci + int(target is not c))
+                        if nxt >= 0 and re.fullmatch(r"[ *:−+-]*\d[\d,.]*\s*", out.cells[nxt].text):
+                            results[x] = None
+                            continue
+                        if prefix == words:
+                            amounts[x] += 1
+                        tokens = [
+                            j
+                            for j in range(target.first, target.last + 1)
+                            if out.toks[j].start >= target.text.rindex(":") + 1
+                        ]
+                        rd = Reading(tokens, ("-" if amount[1] in ("−", "-") else "") + amount[2])
+                        results[x] = rd if x not in results else None
         for start in range(c.first, c.last + 1):
             if out.toks[start].key != code:
                 continue
@@ -5359,10 +5563,29 @@ def _inline_numbered_amounts(ref: Reference, out: Out, ids: Counter[str]) -> dic
         if len(found) == 1:
             x, reading = found[0]
             results[x] = reading
+    # A numbered caption can be split over two cells. Keep the final
+    # amount in its own row, including when its value is a literal zero.
+    for grid in out.grids:
+        for cells in grid:
+            if len(cells) < 2 or -1 in cells:
+                continue
+            code = out.cells[cells[0]].text.strip()
+            if code not in direct:
+                continue
+            x, caption = direct[code]
+            if _cell_keys(out, cells[1]) != caption[1:]:
+                continue
+            seen[x] += 1
+            if len(cells) != 3 or any(_merged_cell(out, j) for j in cells):
+                continue
+            value = out.cells[cells[2]]
+            if re.fullmatch(r"[-+−]?\d[\d,]*\.\d{2}", value.text.strip()):
+                results[x] = _line_reading(out, value, 0)
     # A calculation, its title and the total can occupy separate cells.
     # Require the full row prefix through the code, then a single explicit
     # value followed by the printed line number in the same physical row.
-    for grid in out.grids if grid_slots else ():
+    repeated: dict[int, list[tuple[int, str]]] = {}
+    for tid, grid in enumerate(out.grids if grid_slots else ()):
         for row in grid:
             # A neighbouring panel can span the unused columns beyond the
             # margin number. Keep every interior span as a hard boundary.
@@ -5389,12 +5612,87 @@ def _inline_numbered_amounts(ref: Reference, out: Out, ids: Counter[str]) -> dic
                 )
                 if answer:
                     results[x] = Reading(tokens[len(prefix) : -1], answer[1])
+                    repeated.setdefault(x, []).append((tid, answer[1]))
+    # A complete amount row may be emitted in two tables. Both copies
+    # must independently bind the same value to the same code and line.
+    for x, matches in repeated.items():
+        if len(matches) == seen[x] == 2 and matches[0][0] != matches[1][0] and matches[0][1] == matches[1][1]:
+            seen[x] = 1
     final = {x: rd if seen[x] == 1 else None for x, rd in results.items()}
-    for x, rd in _calculation_rows(out, headings).items():
+    for x, rd in _calculation_rows(out, headings, ref.page_text).items():
         # One inline row may also match after splitting at its colon.
         if x not in final or rd != final[x]:
             final[x] = rd if not seen[x] else None
     return final
+
+
+def _schedule_amounts(ref: Reference, out: Out, occ: list[Occ | None], ids: Counter[str]) -> dict[int, Reading]:
+    """Bind the amount immediately following each standalone code in a printed schedule."""
+    if not ref.page_text or ref.source != "rules":
+        return {}
+    fields = {
+        m[1]: x
+        for x, it in enumerate(ref.items)
+        if it.kind == "text"
+        and it.table < 0
+        and not (it.location or it.indexed_cell)
+        and (m := re.match(r"(\d{3,5}) [^\W\d_]", it.label))
+        and ids[m[1]] == 1
+    }
+    if len(fields) < 3:
+        return {}
+    # Form order can differ from rule order. Use the printed column of
+    # codes, including lines with a blank value, to verify the neighbours.
+    codes = [k for k in re.findall(r" (\d{3,5})(?: [-+−]?\d[\d ]*[.,]\d{2})? *$", ref.page_text, re.M) if k in fields]
+    if len(codes) < 3 or len(codes) != len(set(codes)):
+        return {}
+    places = [(c.text.strip(), i) for i, c in enumerate(out.cells) if c.text.strip() in fields]
+    seen = Counter(k for k, _ in places)
+    order = {k: j for j, k in enumerate(codes)}
+    results: dict[int, Reading] = {}
+    for i, (code, ci) in enumerate(places):
+        x = fields[code]
+        if code not in order or seen[code] != 1 or (o := occ[x]) is None:
+            continue
+        j = order[code]
+        near = [d for d in (-1, 1) if 0 <= j + d < len(codes)]
+        if any(not (0 <= i + d < len(places)) or places[i + d][0] != codes[j + d] for d in near):
+            continue
+        c = out.cells[ci]
+        caption = out.tcell[o.end]
+        if c.table < 0:
+            if out.cells[caption].table >= 0 or _next_cell(out, caption) != ci:
+                continue
+            slot = _next_cell(out, ci)
+            if (
+                slot >= 0
+                and (nxt := _next_cell(out, slot)) >= 0
+                and not any(ch.isalpha() for ch in out.cells[nxt].text)
+            ):
+                continue
+        else:
+            row = out.grids[c.table][c.row]
+            title = out.cells[caption]
+            if title.table != c.table or title.col != c.col - 1 or c.col + 1 >= len(row):
+                continue
+            # A wrapped caption can share the next row with its neighbour.
+            # Only trust such a split between two confirmed codes, in the same column.
+            if title.row != c.row and (
+                any(k >= 0 and not _spacer(out.cells[k]) for k in row[: c.col])
+                or len(near) != 2
+                or abs(title.row - c.row) > 2
+                or any(
+                    out.cells[places[i + d][1]].table != c.table or out.cells[places[i + d][1]].col != c.col
+                    for d in near
+                )
+            ):
+                continue
+            slot = row[c.col + 1]
+            if any(k >= 0 and not _spacer(out.cells[k]) for k in row[c.col + 2 :]):
+                continue
+        if slot >= 0 and (amount := re.fullmatch(r"([-+−]?\d[\d ]*[.,]\d{2})(?: +\.)?", out.cells[slot].text.strip())):
+            results[x] = Reading(_cell_tokens(out, slot), amount[1])
+    return results
 
 
 def _numbered_amount(
@@ -9325,12 +9623,14 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
     scoped_readings.update(_unnumbered_subfields(ref, out, occ, used))
     scoped_readings.update(_scoped_line_readings(ref, out))
     scoped_readings.update(_interrupted_paragraphs(ref, out, occ, stop))
+    scoped_readings.update(_paragraph_amounts(ref, out))
     scoped_readings.update(grid_answers)
     scoped_readings.update(line_answers)
     bound_dates = month_year_answers(ref, out)
     bound_dates.update(partial_date_answers(ref, out))
     scoped_readings.update(bound_dates)
     line_ids = Counter(it.label.split(" ", 1)[0] for it in items if it.kind == "text")
+    scheduled = _schedule_amounts(ref, out, occ, line_ids)
     scoped_readings.update(_inline_numbered_amounts(ref, out, line_ids))
 
     # A flat or compact transcription cannot overwrite a separate grid
@@ -9418,7 +9718,11 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
         elif o is not None:
             located.add(x)
             readings = read_slot(out, o, stop, owned, ref_neighbours.get(x, (False, False)), ids_at, values=values)
-            positioned = _numbered_amount(it, out, o, stop, owned, line_ids) or _repeated_id_reading(ref, out, occ, x)
+            positioned = (
+                scheduled.get(x)
+                or _numbered_amount(it, out, o, stop, owned, line_ids)
+                or _repeated_id_reading(ref, out, occ, x)
+            )
             if positioned is None and it.kind == "sig" and _unsigned_instruction(ref, it, out, o, stop):
                 positioned = Reading([], "")
             if positioned is None and ref.source == "rules":
@@ -9461,6 +9765,13 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
                 cell = _grid_cell(out, ot, rowmap[it.row], colmap[it.col])
                 sibs = subfields.get((it.table, it.row, it.col), [])
                 head = ref.tables[it.table].captions[it.col]
+                if len(sibs) <= 1 and head >= 0 and (ho := occ[head]) is not None and cell >= 0:
+                    amounts = _spanned_amount_cells(out, ho, ot, it.row, it.col, colmap, rowmap)
+                    if len(amounts) > 1:
+                        ev(x, "contradicting copy", "critical", " | ".join(out.cells[i].text.strip() for i in amounts))
+                        continue
+                    if amounts:
+                        cell = amounts[0]
                 if len(sibs) > 1 and head >= 0 and (ho := occ[head]) is not None and cell >= 0:
                     # a caption whose colspan covers one slot per sub-field (Date to (DD/MM/YY) over 3 slots)
                     hc, k = out.tcell[ho.start], 1
