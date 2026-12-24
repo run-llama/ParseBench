@@ -6402,6 +6402,16 @@ def _column_option_marks(ref: Reference, out: Out) -> dict[int, int]:
                         if len(missing) > len(expected) * (1 - CLEAN_Q) or any(_digits(key) for key in missing):
                             continue
                         pos += 1
+                    elif stub.rowspanned:
+                        # A shared stub can introduce several choices per person.
+                        # Read the row heading from its rowspan origin and the
+                        # sub-option from the current person's own cell.
+                        origin = _grid_cell(out, stub.table, stub.row - 1, stub.col)
+                        while origin >= 0 and out.cells[origin].rowspanned:
+                            origin = _grid_cell(out, stub.table, out.cells[origin].row - 1, stub.col)
+                        sub = _cell_keys(out, row[col])
+                        if origin < 0 or not sub or expected != _cell_keys(out, origin) + sub:
+                            continue
                     elif expected != words and expected != shortened:
                         if not ref.items[x].ctx or not words or not words[0].isdigit() or expected != words[1:]:
                             continue

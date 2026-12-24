@@ -45,3 +45,20 @@ def test_colspan_over_code_and_mark_requires_one_box() -> None:
     assert not charged(md, labels)
     assert charged(md.replace("51", "51 [ ]"), labels)
     assert charged(md.replace("[ ]", "[x]"), labels)
+
+
+def test_repeated_routing_option_stays_with_its_question() -> None:
+    skip = "No. Continue to the next question"
+    first = "Did you receive a grant?"
+    second = "Did you receive an allowance?"
+    third = "Did you claim other deductions?"
+    labels: list[str | list[str]] = [[third, skip], [second, skip]]
+    outside = f"{first}\n[ ] {skip}\n[ ] Yes\n"
+    owned = f"{second}\n[ ] {skip}\n[ ] Yes\n{third}\n[x] {skip}\n[ ] Yes"
+    assert not charged(outside + owned, labels)
+    assert charged(outside.replace("[ ]", "[x]", 1) + owned.replace("[x]", "[ ]"), labels) == {1}
+    assert charged(outside + owned.replace("[x]", ""), labels) == {1}
+    assert charged(outside + owned.replace("[x]", "[ ] [x]"), labels) == {1}
+    assert charged(outside.replace("[ ]", "[x]", 1) + owned.replace(f"[x] {skip}\n", ""), labels) == {1}
+    assert charged(outside + owned.replace(f"[x] {skip}", f"[x] {skip}\n[ ] {skip}"), labels) == {1}
+    assert not charged(outside + owned.replace(f"[x] {skip}", f"{skip} [x]"), labels)

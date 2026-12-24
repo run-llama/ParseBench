@@ -414,6 +414,7 @@ def section_option_marks(ref: Reference, out: Out) -> dict[int, int]:
 
     result = _repeated_pair_marks(out, pairs)
     result.update(_section_questions(ref, out))
+    result.update(_repeated_routing_marks(ref, out))
     result.update(_trailing_option_ids(out, groups))
     result.update(followups)
     result.update(_id_column_marks(out, ids))
@@ -558,6 +559,53 @@ def _embedded_alternatives(ref: Reference, out: Out) -> dict[int, int]:
                 words = keys[:split] + keys[end:]
                 if any(words[j : j + len(title)] == title for j in range(max(0, split - len(title) + 1), split)):
                     result[x] = c.first + i if len(marks) == 1 and x not in result else -1
+    return result
+
+
+def _repeated_routing_marks(ref: Reference, out: Out) -> dict[int, int]:
+    """Bind a repeated routing instruction to a full question on the preceding line."""
+    groups: dict[tuple[str, ...], dict[tuple[str, ...], int]] = {}
+    for x, it in enumerate(ref.items):
+        if it.kind != "box" or it.location or it.group >= 0 or not it.ctx.endswith("?"):
+            continue
+        label = tuple(word_keys(it.label))
+        prompt = tuple(word_keys(it.ctx))
+        if len(label) >= 3 and len(prompt) >= 3:
+            owners = groups.setdefault(label, {})
+            owners[prompt] = x if prompt not in owners else -1
+    result: dict[int, int] = {}
+    for label, owners in groups.items():
+        if len(owners) < 2:
+            continue
+        candidates: dict[int, int] = {}
+        for i, cell in enumerate(out.cells[:-1]):
+            if cell.table >= 0 or "?" not in cell.text:
+                continue
+            keys = tuple(_cell_keys(out, i))
+            matches = [x for q, x in owners.items() if keys[-len(q) :] == q]
+            if len(matches) != 1 or (x := matches[0]) < 0:
+                continue
+            # Follow the consecutive answer lines only. A second copy or
+            # missing mark cannot borrow the same option on another question.
+            hits = []
+            j = i + 1
+            while j < len(out.cells):
+                answer = out.cells[j]
+                start, end = answer.first, answer.last
+                if answer.table >= 0 or start >= end or "?" in answer.text:
+                    break
+                words = tuple(_cell_keys(out, j))
+                if words == label:
+                    mark = start if out.toks[start].box else end
+                    valid = end == start + len(label) and out.toks[mark].box
+                    hits.append(mark if valid else -1)
+                elif not out.toks[start].box and not out.toks[end].box:
+                    break
+                j += 1
+            if hits or j == i + 2:
+                candidates[x] = hits[0] if len(hits) == 1 and x not in candidates else -1
+        if any(mark >= 0 for mark in candidates.values()):
+            result.update(candidates)
     return result
 
 
