@@ -159,3 +159,14 @@ def test_detached_masks_cannot_replace_the_endpoints_of_a_repeated_range(with_hi
     assert charged(row + row.replace("From [___]", "From 2020")) == {2}
     assert charged(row.replace("to [___]", "to [___]\nto 2020") + row) == {1}
     assert charged(row.replace("to [___]", "") + row) == {1}
+
+
+def test_adjacent_question_number_cannot_fill_missing_day() -> None:
+    ref = Reference(
+        [Item("text", "Date", value="18"), Item("anchor", "Are you living abroad?", role="context")], [], "rules"
+    )
+    ref.page_text = "Date  Month Year\n1.8 Are you living abroad?"
+    md = "<table><tr><td>Date</td></tr><tr><td>1.8</td><td>Are you living abroad?</td></tr></table>"
+    assert score_forms(ref, md).score < 1
+    assert score_forms(ref, md.replace("Date", "Date 17")).score < 1
+    assert score_forms(ref, md.replace("Date", "Date 18")).score == 1

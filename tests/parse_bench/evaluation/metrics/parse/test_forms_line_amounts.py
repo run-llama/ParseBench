@@ -496,3 +496,65 @@ def test_parenthesized_formula_leader_preserves_signed_amount_and_requires_copie
         wrong = table.replace(a, b)
         assert score_forms(ref, wrong).score < 1
         assert score_forms(ref, wrong + "\n\n" + inline).score < 1
+
+
+def test_margin_number_after_an_empty_amount_cell_is_not_an_answer() -> None:
+    ref = reference_from_rules(
+        [{"type": "form_field", "label": "12345 (6) Tax due", "value_type": "text", "value": None}]
+    )
+    assert ref
+    slot = '<td colspan="3"></td>'
+    row = f"<tr><td>Tax due</td><td>12345</td><td>+</td>{slot}<td>•6</td></tr>"
+
+    def score(rows: str) -> float:
+        return score_forms(ref, f"<table>{rows}</table>").score
+
+    assert score(row) == score(row.replace("<td>+</td>", "")) == 1
+    filled = row.replace(slot, "<td>0.00</td>")
+    for wrong in (
+        filled,
+        row + filled,
+        row.replace("•6", "•7"),
+        row.replace(slot, ""),
+        row.replace(slot, "<td>6</td>"),
+        row.replace("12345", "12346"),
+    ):
+        assert score(wrong) < 1
+
+
+def test_amount_digits_cannot_complete_a_different_dotted_field_code() -> None:
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": "3.113 Capital introduced", "value": "7,200"},
+            {"type": "form_field", "label": "3.114 Drawings", "value": "86,298"},
+        ]
+    )
+    assert ref
+    ref.page_text = "Capital introduced  3.113  £\nDrawings  3.114  £"
+    output = "# Capital introduced\n# Drawings\n3.113 £ 7,200\n3.114 £ 86,298\nboxes 3.106 to 3.108\n**3.109** £ 35,114"
+    assert score_forms(ref, output).score == 1
+    for wrong in (
+        output.replace("86,298", "92,310"),
+        output.replace("3.114 £ 86,298", ""),
+        output.replace("3.114", "3.113"),
+        output + "\n3.114 £ 120",
+        output + "\nDrawings 3.114: £ 120",
+    ):
+        assert score_forms(ref, wrong).score < 1
+
+
+def test_unanswered_column_pair_cannot_borrow_the_next_amount_masks() -> None:
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": "58 - Nature of Employment — " + u, "value": ""}
+            for u in ("Self", "Spouse or Civil Partner")
+        ]
+    )
+    assert ref
+    ref.page_text = "58 - Deductions\nNature of Employment\nPlease insert T in the box for this allowance"
+    output = (
+        "**58 - Deductions**\nNature of Employment\nPlease insert ☒ in the box for this allowance [ ]\n"
+        "Claimed: Self , .00 | Spouse or Civil Partner , .00"
+    )
+    for changed in (output, output.replace("Employment", "Employment:"), output.replace(", .00", "125.00", 1)):
+        assert [e.kind for e in score_forms(ref, changed).events if e.charged] == ["empty field omitted"] * 2

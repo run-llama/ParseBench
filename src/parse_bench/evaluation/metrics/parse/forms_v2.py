@@ -770,6 +770,11 @@ def read_output(
                     and not _input_value(controls[1]).strip()
                     and "" in labels.get(" ".join(captions), ())
                 )
+                # A blank first control must not erase a separately captioned
+                # answer inside the second control on the same line.
+                if not before.strip() and not gaps[0].strip() and not _input_value(controls[0]).strip():
+                    right = " ".join(word_keys(_input_value(controls[1])))
+                    separate |= any("" in owners and right.startswith(label + " ") for label, owners in labels.items())
                 separate |= (
                     not before.strip()
                     and gaps[0].strip() in {"", "@"}
@@ -1850,6 +1855,7 @@ def _leading_codes(ref: Reference, x: int, out: Out, index: dict[str, list[int]]
 
 
 # A blank digit run must end before a new word or the end of the line.
+_DATE_ENTRY = re.compile(r":(?:\s*[☐☒0-9]){2}\s*/(?:\s*[☐☒0-9]){2}\s*/(?:\s*[☐☒0-9]){4}(?=\s|$)\s*")
 _EMPTY_DIGIT_RUN = re.compile(r":\s*☐\s*☐[\s☐/]*(?:$|[^\W\d_])")
 
 
@@ -2124,7 +2130,10 @@ def locate(ref: Reference, out: Out) -> tuple[list[Occ | None], list[bool]]:
                     and mask_cell.table < 0
                     and hit.end < mask_cell.last
                     and hit.end > hit.start
-                    and _EMPTY_DIGIT_RUN.match(mask_cell.text[out.toks[hit.end].end :])
+                    and (
+                        _EMPTY_DIGIT_RUN.match(mask_cell.text[out.toks[hit.end].end :])
+                        or _DATE_ENTRY.match(mask_cell.text[out.toks[hit.end].end :])
+                    )
                 ):
                     masked_starts.setdefault(it.label.split()[0] + ":", set()).add(hit.start)
         for x, it in enumerate(ref.items):
@@ -2396,7 +2405,10 @@ def locate(ref: Reference, out: Out) -> tuple[list[Occ | None], list[bool]]:
                     and o.q == 1
                     and field_cell.table < 0
                     and out.tcell[before.start] == out.tcell[o.start]
-                    and all(t.box == 2 for t in out.toks[before.end + 1 : o.start])
+                    and (
+                        all(t.box == 2 for t in out.toks[before.end + 1 : o.start])
+                        or _DATE_ENTRY.fullmatch(field_cell.text[out.toks[before.end].end : out.toks[o.start].start])
+                    )
                     and _EMPTY_DIGIT_RUN.match(field_cell.text[out.toks[o.end].end :])
                 )
                 if not masked and not (
@@ -5275,13 +5287,9 @@ def _binary_details(ref: Reference, out: Out, occ: list[Occ | None]) -> dict[int
         rest = _logical_cells(out, out.cells[start])
         if len(rest) < 2 or any(out.cells[j].first <= out.cells[j].last for j in rest[2:]):
             continue
-        row = out.toks[out.cells[start].first : out.cells[rest[0]].last + 1]
-        if (
-            len(row) != 4
-            or not row[0].box
-            or not row[2].box
-            or [row[1].key, row[3].key] != word_keys(first.label) + word_keys(second.label)
-        ):
+        # A missing check mark changes the option, not the position
+        # of the separate answer cell following both complete labels.
+        if _cell_keys(out, start) != word_keys(first.label) or _cell_keys(out, rest[0]) != word_keys(second.label):
             continue
         cell = rest[1]
         if _cell_tokens(out, cell) and not any(
@@ -6731,7 +6739,20 @@ def _inline_numbered_amounts(ref: Reference, out: Out, ids: Counter[str]) -> dic
                     # this grid. Blank lines between physical tables advance
                     # the output line but leave the grid row counter unchanged.
                     repeated.setdefault(x, []).append((out.cells[ci].line - out.cells[ci].row, answer[1]))
-                elif (
+                    continue
+                if line and out.cells[ci].text.strip() == prefix[-1] and standalone[prefix[-1]] == 1:
+                    # An empty amount cell can sit between the code and
+                    # the printed margin number. Colspan padding by itself
+                    # does not supply an answer slot.
+                    margin_row = [
+                        out.cells[k].text.strip() for k in row[row.index(ci) + 1 :] if not out.cells[k].colspanned
+                    ]
+                    if margin_row and margin_row[0] in ("+", "="):
+                        margin_row = margin_row[1:]
+                    if len(margin_row) == 2 and not margin_row[0] and re.fullmatch(r"[•·]?\s*" + line, margin_row[1]):
+                        results[x] = Reading([], "")
+                        continue
+                if (
                     headings.get(tuple(prefix[:-1])) == (x, prefix[-1], line)
                     and any(k.isdigit() for k in prefix[:-1])
                     and out.cells[ci].text.strip() == prefix[-1]
@@ -9855,6 +9876,16 @@ def _scoped_line_readings(ref: Reference, out: Out) -> dict[int, Reading | None]
                 ):
                     if word_keys(blank[1]) == keys:
                         blanks.append(ci)
+                # A bare row name immediately followed by the next
+                # printed checkbox instruction has no column entries.
+                if active and c.text.strip().removesuffix(":") == caption and (nxt := _next_cell(out, ci)) >= 0:
+                    following = out.cells[nxt]
+                    intro, box, tail = following.text.partition("☒")
+                    if box and following.table < 0 and len(word_keys(tail)) >= 4:
+                        # Printed text may encode the example cross as T.
+                        prefix = keys + word_keys(intro) + ["t"] + word_keys(tail)[:4]
+                        if " " + " ".join(prefix) + " " in " " + " ".join(word_keys(ref.page_text)) + " ":
+                            results.update({xs[0]: None for xs in siblings.values()})
                 if active and ":" in c.text:
                     label, _, _ = c.text.partition(":")
                     prefix = word_keys(re.sub(r"\s+[.,]00\s+", " ", label))
@@ -10645,6 +10676,25 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
                 for j in range(exact.start, field_cell.last + 1):
                     used[j] = j <= exact.end
     stop = [used[j] or bool(out.toks[j].box) for j in range(len(out.toks))]
+    # A standalone question number below a date field can look like
+    # a day. Require the exact printed number and the adjacent prompt
+    # in both the table and the source before reserving those digits.
+    for x, it in enumerate(items):
+        if it.role != "context" or not (hit := occ[x]) or hit.q != 1 or hit.end < hit.start + 2:
+            continue
+        prompt = out.cells[out.tcell[hit.start]]
+        if prompt.table < 0 or prompt.col < 1 or prompt.first != hit.start or hit.end > prompt.last:
+            continue
+        ci = _grid_cell(out, prompt.table, prompt.row, prompt.col - 1)
+        if ci < 0 or not _DOTTED_BOX_ID.fullmatch((code := out.cells[ci]).text.strip()):
+            continue
+        prefix = " ".join(prompt.text.split()[:3])
+        if (
+            len(prefix.split()) == 3
+            and f" {code.text.strip()} {prefix} " in " " + " ".join(ref.page_text.split()) + " "
+        ):
+            for j in range(code.first, code.last + 1):
+                stop[j] = True
     if _indexed_sections(ref):
         # Sparse annotations omit some sibling fields. A printed "6.a." in
         # an adjacent column still ends the preceding field's value.
@@ -11307,6 +11357,32 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
     scoped_readings.update(_binary_details(ref, out, occ))
     scoped_readings.update(_unnumbered_subfields(ref, out, occ, used))
     scoped_readings.update(_scoped_line_readings(ref, out))
+    # A missing or altered subrow ID can break the amount pair.
+    # The other ID, the printed intervening captions and a separate
+    # decimal still establish the boundary between the two panels.
+    for ci, c in enumerate(out.cells):
+        if c.table < 0 or not c.col or not c.row:
+            continue
+        row_id = re.fullmatch(r"\s*(?:(\d+)[A-Z]?\s+)?[^\W\d_][^\d]*", c.text)
+        if not row_id:
+            continue
+        prior = _grid_cell(out, c.table, c.row - 1, c.col)
+        if prior < 0 or not (prior_id := re.fullmatch(r"(?:(\d+)[A-Z]?)?", out.cells[prior].text.strip())):
+            continue
+        if not (prior_id[1] or row_id[1]):
+            continue
+        row = out.grids[c.table][c.row]
+        amount_cell = next((j for j in row[c.col + 1 :] if j >= 0 and not out.cells[j].colspanned), -1)
+        if amount_cell < 0 or not re.fullmatch(r"[-+−]?\d[\d,]*\.\d{2}", out.cells[amount_cell].text.strip()):
+            continue
+        left = row[c.col - 1]
+        if (stub := _lettered_stub(ref, out, left)) and not stub[1]:
+            side_prefix = [k for j in row[: c.col] if j >= 0 for k in _cell_keys(out, j)]
+            if any(
+                " " + " ".join([n + "a", *side_prefix, n + "b"]) + " " in form for n in {prior_id[1], row_id[1]} if n
+            ):
+                owned.add(ci)
+                grid_stubs.add(left)
     side_entries: dict[int, Reading] = {}
     # Reserve the complete lettered subrow for its own answer. A
     # preceding caption can otherwise claim it on the first or a repeated reading.
@@ -11493,6 +11569,12 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
         elif o is not None:
             located.add(x)
             readings = read_slot(out, o, stop, owned, ref_neighbours.get(x, (False, False)), ids_at, values=values)
+            # Within a digit mask an inserted check belongs to this date,
+            # even if a separate checkbox question follows on the same line.
+            if ref.source == "rules" and it.ctx and it.label.endswith(":") and o.q == 1:
+                line = out.cells[out.tcell[o.end]]
+                if line.table < 0 and (date_entry := _DATE_ENTRY.match(line.text, out.toks[o.end].end)):
+                    code_slots[x] = [j for j in range(o.end + 1, line.last + 1) if out.toks[j].start < date_entry.end()]
             positioned = (
                 scheduled.get(x)
                 or _numbered_amount(it, out, o, stop, owned, line_ids)

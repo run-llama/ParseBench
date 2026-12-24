@@ -503,6 +503,41 @@ def _ordered_grid_readings(ref: Reference, out: Out) -> dict[int, Reading | None
             ):
                 continue
             targets = {start + i + j * height: ci for i, row in enumerate(grid[1:]) for j, ci in enumerate(row[1:])}
+        elif named and all(top) and len(grid) >= 3 and tuple(sections.get(table, ())) in nested:
+            # The complete row stubs may follow the table. Require its
+            # printed owner, headers, ordered stubs and closing subtitle.
+            owner_keys = sections[table][1:]
+            if len(set(top)) != len(top) or any(
+                len(row) != len(top) or -1 in row or any(_merged_cell(out, ci) for ci in row) for row in grid
+            ):
+                continue
+            targets = {}
+            sequence = [key for col in top for key in col]
+            ci = grid[-1][-1]
+            for row in grid[1:]:
+                ci = _next_cell(out, ci)
+                if ci < 0 or out.cells[ci].table >= 0 or not (stub := _cell_keys(out, ci)) or counts[stub[0]] != 1:
+                    break
+                groups = [
+                    cols
+                    for (code, owner, label), cols in named.items()
+                    if stub[0] == code
+                    and word_keys(owner) == owner_keys
+                    and stub[1 : 1 + len(word_keys(label))] == word_keys(label)
+                ]
+                if len(groups) != 1 or groups[0].keys() != set(top) or any(len(xs) != 1 for xs in groups[0].values()):
+                    break
+                sequence.extend(stub)
+                targets.update({groups[0][col][0]: cell for col, cell in zip(top, row, strict=True)})
+            if len(targets) != (len(grid) - 1) * len(top):
+                continue
+            ci = _next_cell(out, ci)
+            if (
+                ci < 0
+                or not out.cells[ci].text.startswith("#")
+                or " " + " ".join(sequence + _cell_keys(out, ci)) + " " not in paper
+            ):
+                continue
         elif len(grid) == 2 and not top[0] and all(len(k) > 1 and k[0].isdigit() for k in top[1:]):
             # A separate totals row can repeat detail headers. Require
             # its stub to enumerate the complete set of column numbers.
@@ -2132,6 +2167,34 @@ def _slash_pair(
     row = out.grids[c.table][c.row] if c.table >= 0 else [ci]
     if not row or c.first != hits[0] or row[0] != ci or any(j < 0 for j in row):
         return None
+    # A nested list may preserve both slots as sibling bullets instead
+    # of reproducing the printed slash. Require a complete numbered row
+    # and a distinct boundary after the second response.
+    if (
+        c.table < 0
+        and (bullet := re.fullmatch(r"( *[-*+] +): *\[[^\]]+\]", c.text))
+        and _cell_keys(out, ci) == list(owner)
+    ):
+        if ci + 2 >= len(out.cells):
+            return None
+        first, second_bullet = out.cells[ci + 1 : ci + 3]
+        key = re.match(re.escape(bullet[1]) + r"\*\*([^*:]+)\*\*: *", first.text)
+        if (
+            not key
+            or word_keys(key[1]) != title
+            or not second_bullet.text.startswith(bullet[1])
+            or not (value := second_bullet.text[len(bullet[1]) :].strip())
+            or not (_BLANK_MARK.fullmatch(value) or (word_keys(value) and ":" not in value and "/" not in value))
+            or not (word_keys(first.text[key.end() :]) or _BLANK_MARK.fullmatch(first.text[key.end() :].strip()))
+            or any(t.box for t in out.toks[first.first : second_bullet.last + 1])
+            or any(z.table >= 0 for z in out.cells[ci + 1 : ci + 4])
+        ):
+            return None
+        if (nxt := _next_cell(out, ci + 2)) >= 0:
+            boundary = _cell_keys(out, nxt)
+            if tuple(boundary) not in rows and not any(word_keys(h) == boundary for h in printed if h.strip()):
+                return None
+        return _line_reading(out, first, key.end()), _line_reading(out, second_bullet, len(bullet[1]))
     # A detached response or repeated caption can contradict a marker.
     # Require the next numbered row or a complete printed heading.
     if c.table < 0 and (nxt := _next_cell(out, ci)) >= 0:

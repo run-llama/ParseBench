@@ -414,6 +414,9 @@ def test_lettered_description_stays_with_its_decimal_across_line_or_cell_breaks(
         ):
             assert missing(wrong)
 
+    bullets = "- **[12] Rebates (specify)**:\n  - **[12A]**: [___]\n  - : \n- **[12B] Travel costs (excess)**: 56.00"
+    assert missing(bullets) == {1}
+    assert missing(bullets.replace("56.00", "0.00")) == {1, 3}
     ref.page_text = "12 Rebates (specify)\n12A\n12B\nADDITIONAL COSTS"
     missing_decimal = "12 Rebates (specify)\n12A [___] 0.00\n12B Travel costs (excess)\n## ADDITIONAL COSTS"
     assert missing(missing_decimal) == {3}
@@ -440,6 +443,10 @@ def test_split_lettered_pair_cannot_take_a_caption_from_an_unrelated_group() -> 
 
     text = "12 Rebates (specify)\n12A\n0.00\n8 Street\n8A Postal code\n12B\nTravel\n56.00"
     assert not missing(text) & {2, 3}
+    orphan = "12 Rebates (specify)\n0.00\n12B\n56.00"
+    assert 3 not in missing(orphan)
+    assert 3 in missing(orphan.replace("56.00", "12.00"))
+    assert 3 in missing(orphan + "\n57.00")
     assert missing(text + "\n57.00") & {2, 3}
     assert missing(text.replace("8 Street", "13 Costs")) & {2, 3}
     grid = "| Group | 12A | Rebates (specify) | 0.00 |\n| Group | 12B | Rebates — Travel | 56.00 |"
@@ -477,12 +484,24 @@ def test_detached_lettered_pair_cannot_borrow_a_second_panels_caption_or_zero() 
     ):
         assert 4 in missing(wrong)
 
+    assert missing(text.replace("Travel", "")) & {2, 3, 4} == {2, 3}
+    assert missing(text.replace("56.00 | |", "56.00 | 34.00 | |")) & {2, 3, 4} == {2, 4}
+    assert 4 in missing(text.replace("Travel", "").replace("56.00", "22.00"))
     # Where the printed heading survives, only the last row has
     # a postcode caption. Its primary reading must also stop at 12B.
     single = (
         "| | | 12 Rebates (specify) | 0.00 |\n| | | 12A | 0.00 |\n| 8 Street | 8A Postal code | 12B Travel | 56.00 |"
     )
     assert not missing(single) & {0, 3, 4}
+    for broken in (
+        single.replace("12B", "12A"),
+        single.replace("12B", ""),
+        single.replace("12A", "13A"),
+        single.replace("12B", "13B"),
+    ):
+        assert 0 not in missing(broken)
+    for broken in (text.replace("12B", "13B"), text.replace("12A", "12B").replace("12B Travel", "12A Travel")):
+        assert {2, 3, 4} <= missing(broken)
     assert missing(single.replace("Travel", "Unknown")) - missing(single) == {3}
     assert 0 in missing(single.replace("Postal code", "Postal code 1234"))
     for grid in (single, text):
@@ -539,6 +558,8 @@ def test_lone_subrow_decimal_is_not_an_invented_description() -> None:
     events = {e.item: e.kind for e in score_forms(ref, text).events if e.charged}
     assert events.get(1) == "empty field omitted"
     assert 2 not in events
+    omitted = {e.item: e.kind for e in score_forms(ref, text.replace("5.00", "")).events if e.charged}
+    assert omitted.get(1) == "empty field omitted" and 2 in omitted
     assert 2 in {e.item for e in score_forms(ref, text.replace("5.00", "4.00")).events if e.charged}
 
 
@@ -568,6 +589,15 @@ def test_interleaved_captions_keep_both_columns_in_order() -> None:
         "20 Annual\n22 Bonus\ngross\n215.00\n92.00\n21 Annual\n23 Commission\nnet\n150.00\n54.00"
     )
     assert score_forms(ref, text).score == 1
+    for answer, field, survivors in (
+        ("Central", 0, {1, 2, 4}),
+        ("309", 2, {0, 3}),
+        ("215.00", 5, {6, 8}),
+        ("54.00", 8, {5, 7}),
+    ):
+        changed = score_forms(ref, text.replace(answer, ""))
+        lost = {e.item for e in changed.events if e.charged}
+        assert field in lost and not lost & survivors
     for wrong in (
         text.replace("0.00\n3", "7.00\n3"),
         text.replace("309\n32.00", "32.00\n309"),

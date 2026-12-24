@@ -363,10 +363,8 @@ def _panel_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
             # complete captions must be present in the source.
             left = title if title in labels else title.partition(" (")[0]
             names = [left, right]
-            if j + 3 >= len(lines) or not decimal.fullmatch(lines[j + 3]):
-                if left in labels:
-                    incomplete[start] = (int(code), labels[right])
-                continue
+            if (j + 3 >= len(lines) or not decimal.fullmatch(lines[j + 3])) and left in labels:
+                incomplete[start] = (int(code), labels[right])
         else:
             if start and number[-1].isalpha() and lines[start - 1] in labels:
                 other = lines[start - 1].partition(" ")[0]
@@ -377,12 +375,22 @@ def _panel_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
             names = lines[start : j + 1]
         end = j + len(names) + int(wrapped)
         if (
-            end >= len(lines)
-            or not decimal.fullmatch(lines[end])
+            end > len(lines)
             or any(c.table >= 0 for c in cells[start : end + 1])
             or any(labels.get(v, -1) < 0 or " " + " ".join(word_keys(v)) + " " not in paper for v in names)
-            or (end + 1 < len(lines) and not re.match(r"\d+[A-Z]? [^\d]", lines[end + 1]))
             or len(set(names)) != len(names)
+        ):
+            continue
+        # A complete caption block with one answer missing can confirm
+        # the neighbor's layout, but cannot supply answers of its own.
+        if end == len(lines) or (
+            re.match(r"\d+[A-Z]? [^\d]", lines[end]) and " " + " ".join(word_keys(lines[end])) + " " in paper
+        ):
+            runs[start] = (end - 1, int(code), wrapped, [])
+            continue
+        if (
+            not decimal.fullmatch(lines[end])
+            or (end + 1 < len(lines) and not re.match(r"\d+[A-Z]? [^\d]", lines[end + 1]))
             or (
                 not wrapped
                 and (
@@ -403,7 +411,13 @@ def _panel_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
             for last, _, _, fields in (run, following):
                 for i, x in enumerate(reversed(fields)):
                     results[x] = _line_reading(out, cells[last - i], 0)
-            if wrapped and (gap := incomplete.get(following[0] + 1)) and gap[0] == row_number + 2:
+            if (
+                wrapped
+                and run[-1]
+                and following[-1]
+                and (gap := incomplete.get(following[0] + 1))
+                and gap[0] == row_number + 2
+            ):
                 results[gap[1]] = None
     return results
 
@@ -486,6 +500,12 @@ def _lettered_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
                             results[x] = _line_reading(out, value, amount.start(1))
                             if code == a:
                                 sibling += 1
+                        elif (
+                            code == a
+                            and _BLANK_MARK.fullmatch(child[4])
+                            and re.fullmatch(re.escape(child[1]) + r"-\s*:\s*", value.text)
+                        ):
+                            sibling += 1
                 continue
         row = code_pattern.match(c.text)
         if not row and c.table < 0:
@@ -574,35 +594,48 @@ def _lettered_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
                     title = " ".join(out.cells[k].text for k in prior_cells[-3:-1]).strip()
                     if word_keys(title) == [first.lower(), *labels[first][0][1]]:
                         heads.append(code[:-1] + " " + title[len(first) :].strip())
+            # A detached first row with a missing amount or an
+            # out-of-order description cannot borrow another decimal.
+            if (
+                not heads
+                and code == first
+                and c.col > 0
+                and len(cells) == 3
+                and not out.cells[cells[-1]].text.strip()
+                and (tail or not out.cells[cells[1]].text.strip())
+                and _lettered_stub(ref, out, grid[c.row][c.col - 1])
+            ):
+                results[x] = None
             # A repeated left panel can displace the shared title.
             # Require both unique row IDs around those exact printed
-            # captions, a text entry, a decimal and an empty padding cell.
+            # captions. An extra decimal invalidates only the amount.
             if (
                 not heads
                 and previous
                 and code.endswith("B")
                 and len(labels.get(first, [])) == len(amounts.get(first, [])) == 1
                 and occurrences[first.lower()] == occurrences[code.lower()] == 1
-                and len(cells) == 3
+                and len(cells) in (3, 4)
                 and c.col > 0
                 and not any(re.match(rf"^\s*{code[:-1]}(?:\s|$)", cell.text) for cell in out.cells)
                 and (not tail or re.fullmatch(r"[^\W\d_][^\d\[\]]*", tail))
             ):
 
                 def panel(row_cells: list[int]) -> list[list[str]]:
-                    keys = [_cell_keys(out, j) for j in row_cells[:-3]]
-                    if stub := _lettered_stub(ref, out, row_cells[-4]):
+                    keys = [_cell_keys(out, j) for j in row_cells]
+                    if stub := _lettered_stub(ref, out, row_cells[-1]):
                         keys[-1] = word_keys(ref.items[stub[0]].label)
                     return keys
 
                 first_row, second_row = previous[-1], grid[c.row]
                 if (
-                    len(first_row) == len(second_row) == c.col + 3
+                    len(first_row) == c.col + 3
+                    and (len(cells) == 3 or all(re.fullmatch(number, out.cells[j].text.strip()) for j in cells[1:3]))
                     and min(first_row + second_row) >= 0
                     and not any(_merged_cell(out, j) for j in first_row + second_row)
                     and out.cells[first_row[-3]].text.strip() == first
                     and not any(out.cells[j].text.strip() for j in [*first_row[-2:], second_row[-1]])
-                    and (captions := panel(first_row)) == panel(second_row)
+                    and (captions := panel(first_row[: c.col])) == panel(second_row[: c.col])
                 ):
                     left_caption = [k for keys in captions for k in keys]
                     printed_group = [code[:-1], *labels[first][0][1], first.lower(), *left_caption, code.lower()]
@@ -611,13 +644,14 @@ def _lettered_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
                         and " " + " ".join(printed_group) + " " in " " + " ".join(word_keys(ref.page_text)) + " "
                     ):
                         results[amounts[first][0][0]] = None
-                        if not tail:
-                            results[x] = None
-                            continue
                         value = out.cells[cells[1]]
-                        results[x] = _line_reading(out, value, 0) if re.fullmatch(number, value.text.strip()) else None
+                        results[x] = (
+                            _line_reading(out, value, 0)
+                            if len(cells) == 3 and re.fullmatch(number, value.text.strip())
+                            else None
+                        )
                         if len(labels.get(code, [])) == 1 and labels[code][0][1] == labels[first][0][1]:
-                            results[labels[code][0][0]] = _line_reading(out, c, row.end())
+                            results[labels[code][0][0]] = _line_reading(out, c, row.end()) if tail else None
                         continue
             if not named and len(heads) != 1:
                 continue
@@ -668,16 +702,14 @@ def _lettered_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
                     elif tail:
                         results[y] = _line_reading(out, c, row.end())
                     elif (
-                        code.endswith("B")
-                        and not seen[first]
-                        and not c.blank_parts
-                        and re.fullmatch(number, value.text.strip())
+                        not c.blank_parts
+                        and (not value.text.strip() or re.fullmatch(number, value.text.strip()))
                         and previous
                         and previous[-1][-1] >= 0
                         and re.fullmatch(number, out.cells[previous[-1][-1]].text.strip())
                     ):
-                        # An amount beside the parent does not establish
-                        # a missing A row. The B decimal has one owner.
+                        # A single decimal following a bare ID owns
+                        # the amount slot, leaving the description absent.
                         results[y] = None
             results[x] = _line_reading(out, value, 0) if re.fullmatch(number, value.text.strip()) else None
             continue
@@ -687,10 +719,19 @@ def _lettered_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
             prior = recent[:-1]
             first = code[:-1] + "A"
             if (
-                tail
-                and len(prior) >= 2
+                len(prior) >= 2
                 and re.fullmatch(number, prior[-1])
                 and word_keys(prior[-2]) == [code[:-1], *labels[code][0][1]]
+                and (
+                    tail
+                    or not seen[first]
+                    and (adjacent := _next_cell(out, ci)) >= 0
+                    and re.fullmatch(number, out.cells[adjacent].text.strip())
+                    and (
+                        (following := _next_cell(out, adjacent)) < 0
+                        or not re.fullmatch(number, out.cells[following].text.strip())
+                    )
+                )
             ):
                 heading = prior[-2]
             elif (
@@ -2138,11 +2179,14 @@ def _bounded_calculations(ref: Reference, out: Out) -> dict[int, Reading | None]
 def _dotted_amount_rows(ref: Reference, out: Out) -> dict[int, Reading | None]:
     """A dotted box ID can precede or follow a printed calculation."""
     titles: dict[tuple[str, ...], list[tuple[int, str, list[str]]]] = {}
+    headings: dict[str, list[tuple[int, str]]] = {}
     for x, it in enumerate(ref.items):
         if it.kind != "text" or it.table >= 0 or it.location or it.indexed_cell or it.ctx:
             continue
         if m := re.fullmatch(r"(\d+\.\d+) (.+)", it.label):
             code, caption = m[1], m[2]
+            if not it.printed_value_prefix and ref.page_text:
+                headings.setdefault("# " + caption, []).append((x, code))
         elif m := re.fullmatch(r"(.+) (\d+\.\d+)", it.label):
             code, caption = m[2], m[1]
         else:
@@ -2153,12 +2197,43 @@ def _dotted_amount_rows(ref: Reference, out: Out) -> dict[int, Reading | None]:
         for title in (text + " " + code, code + " " + text):
             titles.setdefault(tuple(word_keys(title)), []).append((x, code, re.findall(r"\d+\.\d+", title)))
     results: dict[int, Reading | None] = {}
-    if not titles:
+    if not titles and not headings:
         return results
     # A second printing may leave the formula after the amount.
     # Treat a repeated standalone code as ambiguous in either order.
     lead = re.compile(r"\**(\d+\.\d+)\**(?=\s|[$£€¥]|$)")
     printed = Counter(m[1] for c in out.cells if (m := lead.match(c.text.strip())))
+    # A block of headings can precede its block of amounts. Require
+    # every printed title, dotted code and currency in the same order.
+    if headings:
+        paper = {" ".join(line.split()) for line in ref.page_text.splitlines()}
+        amount_lines = [c for c in out.cells if c.text.strip()]
+        seen = Counter(c.text.strip(" #*").partition(":")[0] for c in amount_lines)
+        copies = Counter(code for c in amount_lines for code in re.findall(r"\b(\d+\.\d+)\**[:\s]*[$£€¥]", c.text))
+        labels: list[str] = []
+        for j, c in enumerate(amount_lines):
+            text = c.text.strip()
+            if c.table < 0 and text in headings:
+                labels.append(text)
+                continue
+            if len(labels) >= 2 and j + len(labels) <= len(amount_lines):
+                entries = {}
+                for name, amount_row in zip(labels, amount_lines[j : j + len(labels)], strict=True):
+                    if seen[name.strip(" #*")] != 1 or len(headings[name]) != 1 or amount_row.table >= 0:
+                        break
+                    x, code = headings[name][0]
+                    amount_match = re.fullmatch(re.escape(code) + r"\s+([$£€¥])\s*([+−-]?\d[\d,.]*)", amount_row.text)
+                    if (
+                        printed[code] != 1
+                        or copies[code] != 1
+                        or not amount_match
+                        or f"{name[2:]} {code} {amount_match[1]}" not in paper
+                    ):
+                        break
+                    entries[x] = _line_reading(out, amount_row, amount_match.start(2))
+                else:
+                    results.update(entries)
+            labels = []
     # The formula may be printed immediately above its code and amount.
     previous = ""
     for c in out.cells:

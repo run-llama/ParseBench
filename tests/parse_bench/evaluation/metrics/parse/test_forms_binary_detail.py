@@ -17,3 +17,7 @@ def test_full_width_question_owns_one_detail_beside_the_two_options() -> None:
     for value in ("Other", "", "Bay Street 78", "Bay Street</td><td>Other"):
         assert score_forms(ref, md.replace("Bay Street", value)).score < 1
     assert score_forms(ref, md.replace("Bay Street", "Other") + md).score < 1
+    # Removing a mark does not remove a separate office answer.
+    missing = md.replace("[x] Yes", "Yes")
+    assert {e.item for e in score_forms(ref, missing).events if e.charged} == {2}
+    assert {e.item for e in score_forms(ref, missing.replace("Bay Street", "West")).events if e.charged} == {2, 3}

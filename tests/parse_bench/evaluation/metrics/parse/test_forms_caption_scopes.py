@@ -464,6 +464,14 @@ def test_paired_numbered_rows_require_explicit_entries_on_each_side_of_the_slash
     swap = score_forms(ref, md.replace("Photo ID / [___]", "[___] / Photo ID"))
     assert {e.item for e in swap.events} >= {1, 2}
     assert score_forms(ref, md.replace("[___]", "[___] / Passport")).score < 1
+    bullets = (
+        "- : [Record 1]\n- **Proof supplied**: Photo ID\n- [___]\n"
+        "- : [Record 2]\n- **Proof supplied**: Permit\n- [___]\n"
+    )
+    assert not any(e.charged for e in score_forms(ref, bullets).events)
+    second = bullets.replace("[___]", "Permit", 1)
+    assert {e.item for e in score_forms(ref, second).events if e.charged} == {2}
+    assert {e.item for e in score_forms(ref, bullets.replace("Photo ID", "Invoice")).events if e.charged} == {1}
     grid = (
         "<table><tr><td>Record 1</td><td>Proof supplied</td><td>Photo ID</td>"
         "<td>/</td><td>___</td><td>X</td></tr></table>"

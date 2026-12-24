@@ -219,6 +219,9 @@ def test_signed_name_between_declaration_and_caption_needs_independent_evidence(
     )
     md = f'Transcription: "Maria Rivera"\n\n{sentence} Maria Rivera {label} Date: 15/02/2025'
     assert score_forms(ref, md).score == 1
+    partial = md.replace("15/02/2025", "15/0")
+    assert {e.item for e in score_forms(ref, partial).events if e.charged} == {1}
+    assert {e.item for e in score_forms(ref, partial.replace("Maria Rivera", "Unsigned")).events if e.charged} == {0, 1}
     for wrong in (
         md.replace(" Maria Rivera " + label, " [___] " + label),
         md + "\n" + label + ": [___]",

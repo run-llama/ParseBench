@@ -63,3 +63,46 @@ def test_date_guide_with_a_missing_slash_does_not_invent_a_day() -> None:
         assert {e.item for e in result.events if e.charged} == {idx}
     for answer in ("DD/MMY", "DD/MMYYYY\n2025"):
         assert score_forms(ref, md.replace("DD/MMYYYY", answer)).score < 1
+
+
+def test_omitting_year_does_not_move_question_numbers_into_the_month() -> None:
+    md = (
+        f"<table><tr><td>{_TITLE}</td><td>Date</td><td>Month</td><td>2.6 2.5 {_NEXT} {_OTHER}</td></tr>"
+        "<tr><td>Other</td><td></td><td></td><td></td></tr></table>"
+    )
+    assert {e.item for e in score_forms(_ref(), md).events if e.charged} == {3}
+    entered = md.replace("<td></td><td></td></tr>", "<td>12</td><td></td></tr>")
+    assert {e.item: e.got for e in score_forms(_ref(), entered).events if e.charged} == {2: "12", 3: ""}
+
+
+def test_mark_in_date_mask_belongs_to_birth_date_and_leaves_age_and_signature_date_alone() -> None:
+    title = "Applicant details"
+    ref = Reference(
+        [
+            Item("text", "Date:"),
+            Item("anchor", title, role="context"),
+            Item("text", "Date of birth:", ctx=title),
+            Item("text", "Age:", ctx=title),
+        ],
+        [],
+        "rules",
+    )
+    mask = "[ ] [ ] / [ ] [ ] / [ ] [ ] [ ] [ ]"
+    md = f"{title}\nDate of birth: {mask} Age: [ ] [ ] Years\nReadable Text: Date: ___"
+    assert score_forms(ref, md).score == 1
+    for value in (mask.replace("[ ]", "[x]", 1), "01/02/2003"):
+        assert {e.item for e in score_forms(ref, md.replace(mask, value)).events if e.charged} == {2}
+
+
+def test_repeated_date_stub_with_three_merged_units_owns_a_single_year() -> None:
+    ref = _ref()
+    ref.page_text = f"{_TITLE} Date Month Year 2.5 {_NEXT} 2.6 {_OTHER}"
+    md = (
+        f"<table><tr><td>2.4</td><td>{_TITLE[4:]}</td><td>Date</td><td>Month</td><td>Year</td><td>2.5</td><td>{_NEXT}</td></tr>"
+        f'<tr><td>2.4</td><td>Date</td><td colspan="3"></td><td>2.6</td><td>{_OTHER}</td></tr></table>'
+    )
+    assert score_forms(ref, md).score == 1
+    changed = md.replace('3"></td>', '3">2025</td>')
+    assert {e.item for e in score_forms(ref, changed).events if e.charged} == {3}
+    both = changed.replace("Date</td>", "Date 22</td>", 1)
+    assert {e.item for e in score_forms(ref, both).events if e.charged} == {1, 3}

@@ -125,3 +125,29 @@ def test_split_row_under_plain_or_nested_section_keeps_exact_owner_and_cells() -
     combined = grid.replace("| | |", "| |").replace("411 | Amount", "411 Amount")
     assert score_forms(ref, "40 Payer 3\n" + combined).score < 1
     assert score_forms(ref, "42 Payer 2\n" + combined).score < 1
+
+
+def test_row_names_after_a_table_cannot_claim_the_next_tables_values() -> None:
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": f"{code} Owner 1 — {label} — Unit {j}", "value": v}
+            for code, label, values in (
+                (101, "Date", ("2019", "2016", "")),
+                (102, "Price", ("81", "39", "")),
+                (103, "Net", ("53", "42", "")),
+            )
+            for j, v in enumerate(values, 1)
+        ]
+    )
+    assert ref
+    ref.page_text = "10 Owner 1\nUnit 1 Unit 2 Unit 3\n101 Date\n102 Price paid\nRevenue\n103 Net"
+    text = (
+        "## 10 Owner 1\n| Unit 1 | Unit 2 | Unit 3 |\n| 2019 | 2016 | |\n| 81 | 39 | |\n\n"
+        "101 Date\n102 Price paid\n## Revenue\n| | | Unit 1 | Unit 2 | Unit 3 |\n| 103 | Net | 53 | 42 | |"
+    )
+    assert score_forms(ref, text).score == 1
+    for target, label in (("2016", "101"), ("39", "102"), ("42", "103")):
+        result = score_forms(ref, text.replace(target + " | |", target + " | 708 |"))
+        assert [e.label.split()[0] for e in result.events if e.charged] == [label]
+    for malformed in (text.replace("102 Price paid", "103 Net"), text.replace("81 | 39", "39 | 81")):
+        assert score_forms(ref, malformed).score < 1

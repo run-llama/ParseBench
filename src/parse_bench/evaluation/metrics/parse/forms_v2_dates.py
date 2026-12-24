@@ -738,6 +738,17 @@ def _numbered_date_block(ref: Reference, out: Out, x: int) -> dict[int, Reading 
         if len(lines) != 3 or any(c.table >= 0 for c in lines):
             return {}
         end = _next_cell(out, j + 2)
+        extra = None
+        # A conflicting copy of the last unit leaves earlier units
+        # with this owner, even if a different date also has a Month.
+        if (
+            end >= 0
+            and out.cells[end].table < 0
+            and lines[2].text.strip().startswith("Year:")
+            and out.cells[end].text.strip().startswith("Year:")
+        ):
+            extra = out.cells[end]
+            end = _next_cell(out, end)
         if end < 0 or out.cells[end].text.strip() != boundary:
             return {}
         result: dict[int, Reading | None] = {}
@@ -746,6 +757,8 @@ def _numbered_date_block(ref: Reference, out: Out, x: int) -> dict[int, Reading 
             result[x + n] = None
             if slot:
                 result[x + n] = Reading([c.last], slot[1]) if slot[1].isdigit() else Reading([], "")
+        if extra and lines[2].text.strip() != extra.text.strip():
+            result[x + 2] = Reading([], lines[2].text.strip() + " / " + extra.text.strip(), contradicted=True)
         return result
 
     # A grid may put the number in a separate margin cell and combine
@@ -769,6 +782,14 @@ def _numbered_date_block(ref: Reference, out: Out, x: int) -> dict[int, Reading 
         bounds.append(m[1] + str(int(m[2]) + 2) + " " + boundary + " " + prompts[1])
     tail = cells[offset + 2 :]
     if " ".join(tail).startswith(tuple(bounds)):
+        # Without a Year label the next question abuts Month. Only
+        # a distinct cell below that header can supply its answer.
+        if len(hits) == 1 and month[0] == "Month" and first.row + 1 < len(grid):
+            below = grid[first.row + 1]
+            if len(below) > offset + 1 and (ci := below[offset + 1]) >= 0 and not _merged_cell(out, ci):
+                value = out.cells[ci].text.strip()
+                if not value or value.isdigit():
+                    return {x + 1: Reading(_cell_tokens(out, ci), value), x + 2: None}
         return {x + 2: None}
     if not tail or tail[0] != "Year":
         return {}
@@ -776,14 +797,31 @@ def _numbered_date_block(ref: Reference, out: Out, x: int) -> dict[int, Reading 
         return {x + 2: None}
     if not " ".join(tail[1:]).startswith(tuple(bounds)):
         return {}
-    if first.row + 1 < len(grid):
-        below = grid[first.row + 1]
-        if any(ci < 0 or out.cells[ci].text.strip() for ci in below[offset : offset + 3]):
-            return {}
     # A duplicate transcript is harmless only if it preserves the same
     # question boundary and contains no intervening answer.
     for c in hits[1:]:
         if c.table >= 0 or not c.text.strip().startswith(title + " Date " + boundary):
+            return {}
+    if first.row + 1 < len(grid):
+        below = grid[first.row + 1]
+        # A repeated number and Date stub may span a single answer
+        # across the three units. Only Year can own four digits.
+        if (
+            offset == 2
+            and len(below) >= 6
+            and -1 not in below[:6]
+            and all(ref.items[j].value is None for j in range(x, x + 3))
+            and not any(out.cells[ci].rowspanned for ci in below[:6])
+            and [out.cells[ci].text.strip() for ci in below[:2]] == [number, "Date"]
+            and all(out.cells[ci].colspanned for ci in below[3:5])
+            and not out.cells[below[5]].colspanned
+            and re.fullmatch(r"\d{4}", (answer := out.cells[below[2]]).text.strip())
+        ):
+            dates: dict[int, Reading | None] = {x + 2: Reading([answer.first], answer.text.strip())}
+            if cells[2] == "Date":
+                dates[x] = Reading([], "")
+            return dates
+        if any(ci < 0 or out.cells[ci].text.strip() for ci in below[offset : offset + 3]):
             return {}
     return {x + 2: Reading([], "")}
 
@@ -1270,7 +1308,8 @@ def _signed_declarations(ref: Reference, out: Out) -> dict[int, Reading | None]:
         pattern = (
             r"(.{24,}\.)\s+([A-Z][a-z]+(?: [A-Z][a-z]+){1,3}) "
             + re.escape(it.label + " " + prefix)
-            + r":? \d{1,4}[-/]\d{1,2}[-/]\d{1,4}"
+            # The separately captioned date can be incomplete or blank.
+            + r":?(?: (?:\d{1,4}(?:[-/]\d{0,2}(?:[-/]\d{0,4})?)?|\[_{2,}\]))? *"
         )
         if m := re.fullmatch(pattern, c.text):
             if re.search(r"\b(?:Not|No|Missing|Signature|Unsigned|Blank)\b", m[2]):

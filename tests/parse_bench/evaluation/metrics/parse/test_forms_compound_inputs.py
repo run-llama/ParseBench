@@ -295,3 +295,10 @@ def test_split_code_cells_stop_at_the_next_field_and_keep_empty_record_ownership
     assert errors(output.replace("0 | 2 | 1", "O | 2 | 1")) == {2}
     assert errors(output.replace("Zone : |   |   |", "Zone : |   | X |")) == {4}
     assert errors(output.replace("B | Z | Plot : | 0", "B |   | Plot : | Z")) == {1, 2}
+
+
+def test_empty_first_control_preserves_an_independently_labelled_second_value() -> None:
+    ref = Reference([Item("text", "Address line", "Central Avenue"), Item("text", "Region", "North")], [], "rules")
+    line = 'Address line\n<input type="text" value=""/> <input type="text" value="Region North"/>'
+    assert {e.item for e in score_forms(ref, line).events if e.charged} == {0}
+    assert {e.item for e in score_forms(ref, line.replace("North", "East")).events if e.charged} == {0, 1}
