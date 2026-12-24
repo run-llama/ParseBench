@@ -862,6 +862,7 @@ class FieldLocation:
     prefix: str = ""
     body_span: int = 1  # consecutive ruled lines in this column, including body_row
     other_header: str = ""  # adjacent column of marks with the same row captions
+    date_order: str = ""  # order of the component boxes for this field alone
 
     @classmethod
     def parse(cls, raw: Any) -> FieldLocation | None:
@@ -875,6 +876,8 @@ class FieldLocation:
         if any(type(v) is int and not 0 <= v <= 10_000 for v in raw.values()):
             return None
         loc = cls(**raw)
+        if loc.date_order not in ("", "dmy", "mdy"):
+            return None
         if loc.body_span < 1 or (loc.width and loc.column > loc.width):
             return None
         if loc.body_rows and max(loc.body_row + loc.body_span - 1, loc.blank_tail) > loc.body_rows:
@@ -4539,14 +4542,18 @@ def _value_order(value: str) -> str:
 
 
 def date_orders(items: Sequence[Item]) -> list[str]:
-    """Per item, the day-month order of its dates: its caption's printed order, else the one every other caption
-    and unambiguous date of the form agrees on, else "" (genuinely ambiguous: both orders are accepted)."""
+    """Use a printed mask, then the field's component order, then a consistent page order.
+
+    A row of date boxes can specify an order even when the visible caption
+    lacks a mask. Its layout applies only to that row. Ambiguous dates with
+    no such evidence accept either order.
+    """
     page = {_label_order(it.label) for it in items} | {
         _value_order(it.value or "") for it in items if it.kind == "text"
     }
     page.discard("")
     shared = next(iter(page)) if len(page) == 1 else ""
-    return [_label_order(it.label) or shared for it in items]
+    return [_label_order(it.label) or (it.location.date_order if it.location else "") or shared for it in items]
 
 
 def _date_parts(keys: Sequence[str], order: str = "") -> list[tuple[int, int, int]] | None:

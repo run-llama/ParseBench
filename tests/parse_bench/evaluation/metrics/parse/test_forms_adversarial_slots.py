@@ -252,3 +252,18 @@ def test_empty_tags_supply_a_composite_blank_but_cannot_hide_a_partial_id() -> N
         assert score_forms(ref, "Member ID: " + value).score == 1
     for value in ("", "<empty>-<empty>", "<empty>-123-<empty>", "<empty>\n812-33-7721"):
         assert score_forms(ref, "Member ID: " + value).score < 1
+
+
+def test_ordered_date_slots_reject_ambiguous_swaps_without_changing_other_fields() -> None:
+    rules = [
+        {"id": "in", "type": "form_field", "label": "Arrival date", "value": "03/06/2023"},
+        {"id": "out", "type": "form_field", "label": "Departure date", "value": "04/07/2023"},
+    ]
+    text = "Arrival date: 03/06/2023\nDeparture date: 07/04/2023"
+    for order, expected in (("dmy", "3 June 2023"), ("mdy", "6 March 2023")):
+        ref = reference_from_rules(rules, locations={"in": {"header": "Arrival date", "width": 8, "date_order": order}})
+        assert ref
+        assert score_forms(ref, text).score == 1
+        assert score_forms(ref, text.replace("03/06/2023", expected)).score == 1
+        wrong = score_forms(ref, text.replace("03/06", "06/03"))
+        assert [(e.item, e.cls) for e in wrong.events if e.charged] == [(0, "critical")]
