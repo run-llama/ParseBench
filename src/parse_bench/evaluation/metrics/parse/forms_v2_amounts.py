@@ -727,6 +727,9 @@ def _paired_currency_masks(ref: Reference, out: Out) -> dict[int, Reading | None
         if j + 4 < len(lines):
             # A third amount cannot be mistaken for another question number.
             footer = " ".join(lines[j + 4 :])
+            # A printed information icon may be absent from the source text layer.
+            if lines[j + 4] in {"i", "ⓘ"} and len(footer.split()) >= 5:
+                footer = " ".join(lines[j + 5 :])
             closing = footer[0].isalpha() and paper.endswith(" " + footer)
             if not closing and (not lines[j + 4].isdigit() or " ".join(lines[j + 4 : j + 6]) not in labels):
                 continue

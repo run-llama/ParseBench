@@ -8462,6 +8462,46 @@ def _printed_continuation(out: Out, o: Occ, rd: Reading, form: str) -> Reading |
     return Reading(keep, _span_text(out, keep), exact=True)
 
 
+def _unnumbered_subfields(ref: Reference, out: Out, occ: list[Occ | None], used: list[bool]) -> dict[int, Reading]:
+    """Recover a missing dotted ID between its two neighbours under an exact section heading."""
+    result: dict[int, Reading] = {}
+    if ref.source != "rules":
+        return result
+    for x, it in enumerate(ref.items):
+        if occ[x] or it.kind != "text" or it.location or it.indexed_cell or not it.ctx:
+            continue
+        if not (m := re.fullmatch(r"(\d+)\.([b-y])\. (.+ .+)", it.label)):
+            continue
+        cells = [c for c in out.cells if c.text.strip()]
+        headings = [j for j, c in enumerate(cells) if c.text.startswith("#") and word_keys(c.text) == word_keys(it.ctx)]
+        if len(headings) != 1:
+            continue
+        block = cells[headings[0] + 1 :]
+        block = block[: next((j for j, c in enumerate(block) if c.text.startswith("#")), len(block))]
+        lines = [c.text.lstrip("- ") for c in block]
+        matches = [j for j, line in enumerate(lines) if m[3].casefold() in line.casefold()]
+        if len(matches) != 1 or any(c.table >= 0 for c in block):
+            continue
+        j = matches[0]
+        # The previous field may have a detached answer of its own.
+        # Only the single line after this caption can be its response.
+        prev = j - 2 if j and lines[j - 1].isalnum() else j - 1
+        left = m[1] + "." + chr(ord(m[2]) - 1) + ". "
+        right = m[1] + "." + chr(ord(m[2]) + 1) + ". "
+        if (
+            prev >= 0
+            and j + 2 < len(block)
+            and block[j].text == m[3]
+            and block[j + 1].text.isalnum()
+            and not any(used[block[j].first : block[j + 1].last + 1])
+            and lines[prev].startswith(left)
+            and lines[j + 2].startswith(right)
+            and sum(line.startswith((left, right, m[1] + "." + m[2] + ".")) for line in lines) == 2
+        ):
+            result[x] = _line_reading(out, block[j + 1], 0)
+    return result
+
+
 def _captioned_pairs(ref: Reference, out: Out, occ: list[Occ | None]) -> dict[int, Reading]:
     """Two side-by-side slots above their captions retain both em-space dividers."""
     result: dict[int, Reading] = {}
@@ -8692,6 +8732,30 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
                 cell = out.cells[out.tcell[o.end]]
                 caption_prefix = " " + " ".join(t.key for t in out.toks[o.start : o.end + 1]) + " "
                 clause = [t.key for t in out.toks[o.end + 1 : cell.last + 1]]
+                # A second column can interrupt a printed instruction
+                # that quotes its own caption. Verify the whole first
+                # column and the empty answer row below the merged cell.
+                if (
+                    cell.table >= 0
+                    and cell.col == 0
+                    and o.start == cell.first
+                    and len(clause) >= 12
+                    and caption_prefix in " " + " ".join(clause) + " "
+                ):
+                    column = " ".join(line.partition("  ")[0] for line in ref.page_text.splitlines())
+                    paper = " " + " ".join(word_keys(column)) + " "
+                    if caption_prefix + " ".join(clause[:6]) + " " in paper:
+                        grid = out.grids[cell.table]
+                        if (
+                            caption_prefix + " ".join(clause) + " " not in paper
+                            or cell.row + 1 >= len(grid)
+                            or any(
+                                i < 0 or out.cells[i].text.strip() or out.cells[i].rowspanned
+                                for i in grid[cell.row + 1]
+                            )
+                        ):
+                            continue
+                        rd = Reading([], "")
                 if caption_prefix + " ".join(clause) + " " not in form and any(
                     (joined := re.fullmatch(r"\d+([^\W\d_]{3,})", key))
                     and caption_prefix + joined[1] + " " + " ".join(clause[i + 1 :]) + " " in form
@@ -9124,6 +9188,7 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
             if answer.table >= 0 and answer.col > 0:
                 grid_stubs.add(out.grids[answer.table][answer.row][0])
     scoped_readings: dict[int, Reading | None] = dict(_captioned_pairs(ref, out, occ))
+    scoped_readings.update(_unnumbered_subfields(ref, out, occ, used))
     scoped_readings.update(_scoped_line_readings(ref, out))
     scoped_readings.update(_interrupted_paragraphs(ref, out, occ, stop))
     scoped_readings.update(grid_answers)
