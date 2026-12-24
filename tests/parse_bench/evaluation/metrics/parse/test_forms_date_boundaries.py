@@ -28,6 +28,9 @@ def test_adjacent_question_numbers_cannot_fill_a_year_or_hide_an_actual_answer()
     ):
         md = f"<table><tr><td>{title}</td><td>Date</td><td>Month</td><td>Year</td><td>{boundary}</td></tr></table>"
         assert score_forms(ref, md).score == 1
+        for idx, part in enumerate(("Date", "Month"), 1):
+            partial = md.replace(f"<td>{part}</td>", f"<td>{part} 12</td>")
+            assert {e.item for e in score_forms(ref, partial).events if e.charged} == {idx}
         for wrong in ("Year 2025", "Year</td><td>2025", "Year</td><td>[x]"):
             assert {e.item for e in score_forms(ref, md.replace("Year", wrong)).events if e.charged} == {3}
 
@@ -55,5 +58,8 @@ def test_date_guide_with_a_missing_slash_does_not_invent_a_day() -> None:
     )
     md = "Signature\nDate\nDD/MMYYYY\nCapacity of signer"
     assert score_forms(ref, md).score == 1
-    for answer in ("DD/MM2025", "DD/MMYYYY\n2025", "12/MMYYYY"):
+    for idx, answer in enumerate(("12/MMYYYY", "DD/06YYYY", "DD/MM2025"), 2):
+        result = score_forms(ref, md.replace("DD/MMYYYY", answer))
+        assert {e.item for e in result.events if e.charged} == {idx}
+    for answer in ("DD/MMY", "DD/MMYYYY\n2025"):
         assert score_forms(ref, md.replace("DD/MMYYYY", answer)).score < 1

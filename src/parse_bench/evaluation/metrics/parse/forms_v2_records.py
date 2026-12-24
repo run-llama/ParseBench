@@ -1564,6 +1564,14 @@ def _continuation_sizes(values: list[str], rows: list[Reading]) -> list[int]:
     actual = " ".join(row.text for row in rows).casefold()
     expected = [value.casefold() for value in values]
     count = sum(len(row.toks) for row in rows)
+    # A consistent delimiter preserves the individual positions even
+    # when one value is wrong or two values exchange places.
+    if len(rows) == 1:
+        for sep in (", ", " / "):
+            parts = actual.split(sep)
+            if len(parts) == len(values) and all(p.strip() and all(w.isalnum() for w in p.split()) for p in parts):
+                sizes = [len(word_keys(p)) for p in parts]
+                return sizes if sum(sizes) == count else []
     if actual not in (sep.join(expected) for sep in (" ", ", ", " / ")):
         # Recover an error only in plain text. A misplaced separator
         # or conflicting blank cannot disappear during tokenization.

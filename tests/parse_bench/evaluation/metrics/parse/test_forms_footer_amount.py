@@ -32,7 +32,7 @@ def test_column_total_does_not_fill_last_missing_row() -> None:
     result = score_forms(ref, start + footer + "</table>")
     assert len(result.events) == 4 and all(e.kind.startswith("empty field omitted") for e in result.events)
     wrong = footer.replace("26.00", "54.00")
-    for changed in (wrong, footer + wrong, footer.replace("26.00", "")):
-        assert any(
-            e.label == "ii " + caption and e.charged for e in score_forms(ref, start + changed + "</table>").events
-        )
+    for changed in (wrong, footer + wrong, wrong + footer, footer.replace("26.00", "")):
+        events = score_forms(ref, start + changed + "</table>").events
+        assert any(e.label == "ii " + caption and e.charged for e in events)
+        assert sum(e.kind.startswith("empty field omitted") for e in events) == 4

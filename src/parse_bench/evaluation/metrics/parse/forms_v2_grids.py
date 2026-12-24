@@ -824,15 +824,18 @@ def _compatible_row_count(ref: Reference, out: Out, loc: FieldLocation, grid: li
     if loc.until and len(grid) == loc.body_rows + 2 and filled and empty:
         if (
             any(
-                text != out.cells[above].text.strip() or not re.fullmatch(r"[$£€¥]?(?:\s*☐)*", text)
-                for ci, above in zip(grid[-1], grid[-2], strict=True)
+                not re.fullmatch(r"[$£€¥]?(?:\s*☐)*", text)
+                or not any(out.cells[grid[r][col]].text.strip() == text for r in empty)
+                for col, ci in enumerate(grid[-1])
                 if (text := out.cells[ci].text.strip())
             )
             or empty != set(range(max(filled) + 1, loc.body_rows + 1))
             or filled != set(range(1, max(filled) + 1))
         ):
             return False
-        grid = grid[:-1]
+        # The surplus line contains only repeated guides. Every cell in
+        # the ruled tail is scored independently, including invented data.
+        grid = grid[: max(filled) + 1]
     elif len(grid) != loc.body_rows:
         return False
     elif loc.blank_tail:

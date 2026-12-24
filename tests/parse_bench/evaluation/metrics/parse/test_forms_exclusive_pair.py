@@ -266,3 +266,29 @@ def test_question_under_numbered_heading_keeps_its_own_mark_and_missing_sibling(
         md.replace("No [x]", "No [x]\nYes\n" + q + "\nNo [ ]"),
     ):
         assert any(e.item == 0 and e.charged for e in score_forms(ref, wrong).events)
+
+
+def test_explicit_second_check_does_not_erase_the_selected_option_above() -> None:
+    rules = [
+        {"id": "a", "type": "form_field", "label": "Duration: Seasonal", "value_type": "checkbox", "value": True},
+        {"id": "b", "type": "form_field", "label": "Annual", "value_type": "checkbox", "value": False},
+    ]
+    linked = {
+        "a": {
+            "exclusive_pair": "term",
+            "anchor": "Area",
+            "option": "Duration: Seasonal",
+            "until": "Annual",
+            "after": True,
+        },
+        "b": {"exclusive_pair": "term", "option": "Annual"},
+    }
+    ref = reference_from_rules(rules, locations=linked)
+    assert ref
+    for first in ("Duration:\n[x] Seasonal", "X\nDuration: Seasonal"):
+        line = f"Area\n{first}\n"
+        assert score_forms(ref, line + "[ ] Annual").score == 1
+        both = score_forms(ref, line + "[x] Annual")
+        assert [e.item for e in both.events if e.charged] == [1]
+    orphan = score_forms(ref, "Area\nDuration: Seasonal\n[x] Annual")
+    assert {e.item for e in orphan.events if e.charged} == {0, 1}

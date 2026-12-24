@@ -86,6 +86,10 @@ def test_preserved_line_breaks_bind_physical_rows_before_matching_the_combined_t
     assert charged("79 Wood\nRd Blue Hill\nNorth") == {0, 1}
     assert charged("79 Wood Rd\nNorth\nBlue Hill") == {1, 2}
     assert charged("79 Wood Rd\n[___]\nNorth") == {1}
+    for separator in (", ", " / "):
+        assert charged(separator.join(("79 Wood Rd", "Other", "North"))) == {1}
+        assert charged(separator.join(("79 Wood Rd", "North", "Blue Hill"))) == {1, 2}
+        assert charged(separator.join(("79 Wood Rd", "Blue Hill", "North", "South")))
     assert charged("22 Bay\nDover\nSouth") == {0, 1, 2}
     assert charged("79 Wood\nRd Blue Hill North")
     assert charged("79 Wood Rd Blue\nHill North")

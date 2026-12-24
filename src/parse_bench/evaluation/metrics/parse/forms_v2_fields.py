@@ -2022,8 +2022,9 @@ def _bounded_parts(
         if _BLANK_MARK.search(c.text[:end]):
             return missing
         tail = c.text[end:]
-        if keys[i][2 : 2 + len(until)] == until and c.table < 0:
-            tail = c.text[end : out.toks[c.first + 2].start]
+        stops = [j for j in range(2, len(keys[i])) if keys[i][j : j + len(until)] == until]
+        if len(stops) == 1 and c.table < 0:
+            tail = c.text[end : out.toks[c.first + stops[0]].start].rstrip(" |")
         elif c.table < 0:
             # Even one line between prompts can contain a wrapped answer.
             j = _next_cell(out, i)
@@ -2115,6 +2116,18 @@ def _whole_input_blanks(ref: Reference, out: Out) -> dict[int, Reading | None]:
             and (answers := _partial_date(ref, out, i, caption, ordered=True))
         ):
             result.update(enumerate(answers, first))
+            continue
+        if not header and len(c.tagged_parts) == size and not _following_fragment(out, i, ref):
+            result.update(dict.fromkeys(range(first, first + size)))
+            digits = tuple(part for part in c.tagged_parts if part.isdigit())
+            if keys[i] == caption + digits and c.last - c.first + 1 == len(keys[i]):
+                pos = c.first + len(caption)
+                for x, value in enumerate(c.tagged_parts, first):
+                    if value.startswith("<"):
+                        result[x] = Reading([], "")
+                    elif value.isdigit():
+                        result[x] = Reading([pos], value)
+                        pos += 1
             continue
         if keys[i] != caption:
             continue

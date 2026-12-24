@@ -264,6 +264,8 @@ def test_repeated_currency_guides_in_extra_empty_row_do_not_discard_real_data() 
     for guide in ("£", "£ [ ] [ ]"):
         table = f"|Country|Tax|\n|---|---|\n|ABC|£ 120|\n||{guide}|\n||{guide}|\n\nTax total £ 120"
         assert score_forms(ref, table).score == 1
+        changed = score_forms(ref, table.replace(f"||{guide}|", f"|XYZ|{guide}|", 1))
+        assert {e.item for e in changed.events if e.charged} == {2}
         for wrong in ("£ 2", "£ [x]", "£ -"):
             assert score_forms(ref, table.replace(guide + "|\n\n", wrong + "|\n\n")).score < 1
 

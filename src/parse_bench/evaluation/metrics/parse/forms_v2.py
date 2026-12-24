@@ -471,6 +471,7 @@ class Cell:
     first: int = 0  # first token index
     last: int = -1  # last token index (inclusive); last < first = no tokens
     blank_parts: int = 0  # explicit trailing empty tags after a caption or subrow ID
+    tagged_parts: tuple[str, ...] = ()  # hyphen-separated slots before empty tags are stripped
     blank_tag: bool = False  # standalone empty tag before markup cleanup
     blank_input: bool = False  # explicit HTML text control after its caption
     image_stub: bool = False  # standalone Markdown crop with a generic alternative text
@@ -803,6 +804,14 @@ def read_output(
             cell.blank_parts = raw.lower().count("<empty")
         elif cell.table < 0 and "<" in raw and re.fullmatch(r"[^<>]+\s[a-z]\d+\s+<empty\s*/?>\s*", raw, re.I):
             cell.blank_parts = 1
+        elif cell.table < 0 and "-" in raw and ":" in raw and "<empty" in raw.lower():
+            # A numeric entry or a missing tag may interrupt a sequence
+            # of empty tags. Preserve the separators for annotated parts.
+            line = re.sub(r"</?(?:b|strong|i|em)>", "", raw, flags=re.I)
+            title, _, tail = line.partition(":")
+            pieces = tuple(part.strip() for part in tail.split("-"))
+            if "<" not in title and all(re.fullmatch(r"<empty\s*/?>|\d*", part, re.I) for part in pieces):
+                cell.tagged_parts = pieces
         cell.text = clean_text(raw)
         if (
             cell.table < 0
@@ -5748,11 +5757,12 @@ def _columns_by_value(
     return found
 
 
-def _table_totals(ref: Reference, out: Out, occ: list[Occ | None]) -> dict[int, int]:
-    """A numbered summary after a table may appear as its last row: caption | amount | ID."""
+def _table_totals(ref: Reference, out: Out, occ: list[Occ | None]) -> tuple[dict[int, int], set[int]]:
+    """Return verified footer amount cells and fields with repeated captions."""
     if not ref.tables or not ref.page_text:
-        return {}
+        return {}, set()
     totals: dict[int, int] = {}
+    repeated: set[int] = set()
     for x, it in enumerate(ref.items):
         if not x or ref.items[x - 1].table < 0 or it.table >= 0 or it.kind != "text" or not (hit := occ[x]):
             continue
@@ -5760,8 +5770,12 @@ def _table_totals(ref: Reference, out: Out, occ: list[Occ | None]) -> dict[int, 
         label = word_keys(it.label)
         if c.table < 0 or hit.start != c.first or len(label) < 6 or _span_keys(out, hit) != label[1:]:
             continue
-        if sum(_cell_keys(out, i)[: len(label) - 1] == label[1:] for i in range(len(out.cells))) != 1:
-            continue
+        copies = [i for i in range(len(out.cells)) if _cell_keys(out, i)[: len(label) - 1] == label[1:]]
+        if len(copies) != 1:
+            if not copies or any(out.cells[i].table != c.table or out.cells[i].col != c.col for i in copies):
+                continue
+            c = out.cells[copies[0]]
+            repeated.add(x)
         row = out.grids[c.table][c.row]
         if -1 in row or any(out.cells[j].text.strip() for j in row[: c.col]):
             continue
@@ -5794,7 +5808,9 @@ def _table_totals(ref: Reference, out: Out, occ: list[Occ | None]) -> dict[int, 
                 matches += 1
         if matches == 1:
             totals[x] = rest[0]
-    return totals
+    # A repeated total is ambiguous, but its caption still ends the
+    # table. Its empty cells cannot replace missing body rows.
+    return totals, repeated
 
 
 def _matching_stub_ids(ref: Reference, tid: int, out: Out, grid: list[list[int]], header: int) -> bool:
@@ -7551,6 +7567,10 @@ def _printed_box(out: Out, loc: FieldLocation, ref: Reference) -> tuple[bool, in
         hi = min(hi, lo + 80)
         if loc.until and (ends := starts(loc.until)):
             hi = ends[0]
+            # A leading checkbox on the next option's line belongs
+            # to that sibling even if both options are marked.
+            if loc.exclusive_pair and hi > lo and out.toks[hi - 1].box and out.cells[out.tcell[hi]].first == hi - 1:
+                hi -= 1
         if loc.after:
             # Stop before a new question, even when the intervening
             # optional section is omitted from a compact transcription.
@@ -8427,7 +8447,7 @@ def _coded_instruction_marks(ref: Reference, out: Out) -> dict[int, int]:
     }
 
 
-def _question_grid_marks(ref: Reference, out: Out) -> dict[int, int]:
+def _question_grid_marks(ref: Reference, out: Out, claimed: list[bool]) -> dict[int, int]:
     """Bind a repeated two-option heading to complete, distinct question rows."""
     if not out.grids:
         return {}
@@ -8493,17 +8513,15 @@ def _question_grid_marks(ref: Reference, out: Out) -> dict[int, int]:
         # A third occurrence of either column leaves its copy ambiguous.
         if any(sum(cell_tokens(ci) == head for ci in range(len(out.cells))) != count for head in heads):
             continue
-        if any(
-            c.text.strip() and (c.first != c.last or not out.toks[c.first].box)
-            for _, j in left + right
-            for c in [out.cells[j]]
-        ):
+        # Ownership is clear even if a damaged or mixed column cannot
+        # establish row states. Keep its glyphs away from earlier prompts.
+        if any(_cell_keys(out, j) for _, j in left + right):
             continue
-        columns = [[_rating_mark(out, out.cells[j]) for _, j in grid] for grid in (left, right)]
-        if all(col[0] < 0 for col in columns) or any(
-            len({out.toks[t].box if t >= 0 else 0 for t in col}) != 1 for col in columns
-        ):
-            continue
+        columns = []
+        for grid in (left, right):
+            column_marks = [out.cells[j].first if out.cells[j].first == out.cells[j].last else -1 for _, j in grid]
+            states = {out.toks[t].box if t >= 0 else 0 for t in column_marks}
+            columns.append(column_marks if len(states) == 1 else [-1] * count)
         pending: dict[int, int] = {}
         end = out.cells[left[0][0]].first
         for n in reversed(range(count)):
@@ -8524,6 +8542,9 @@ def _question_grid_marks(ref: Reference, out: Out) -> dict[int, int]:
             pending.update((owners[head][0], col[n]) for head, col in zip(heads, columns, strict=True))
             end = line.first
         else:
+            for _, j in left + right:
+                for t in _only_glyphs(out, j):
+                    claimed[t] = True
             hits.update(pending)
     # Two consecutive questions can share a vertically merged prompt
     # cell while their labeled marks stay in separate physical rows.
@@ -8594,7 +8615,7 @@ def _question_grid_marks(ref: Reference, out: Out) -> dict[int, int]:
     return hits
 
 
-def _rule_box_marks(ref: Reference, out: Out) -> tuple[dict[int, int], set[int]]:
+def _rule_box_marks(ref: Reference, out: Out, claimed: list[bool]) -> tuple[dict[int, int], set[int]]:
     """Resolve rule-owned box tokens before the generic reading-order matcher can claim them."""
     if ref.source != "rules":
         return {}, set()
@@ -8621,7 +8642,7 @@ def _rule_box_marks(ref: Reference, out: Out) -> tuple[dict[int, int], set[int]]
         printed_option_marks(ref, out),
         circles,
         _column_option_marks(ref, out),
-        _question_grid_marks(ref, out),
+        _question_grid_marks(ref, out, claimed),
         _coded_row_marks(ref, out),
         section_option_marks(ref, out),
         section_pair_marks(ref, out),
@@ -9743,10 +9764,28 @@ def _scoped_line_readings(ref: Reference, out: Out) -> dict[int, Reading | None]
                 first, second = out.cells[a], out.cells[b]
                 options = [c for c in out.cells[a + 1 : b] if c.text.strip()]
                 tail = second.text.removeprefix(first.text).strip()
+                # A missing check does not remove a separate amount.
+                # Require the complete ordered list of printed options.
+                listed = " ".join(c.text.strip(" -*").lstrip("☐☒").strip() for c in options)
+                marks = [c.first < c.last and bool(out.toks[c.first].box) for c in options]
+                complete = all(marks) or (
+                    marks.count(False) == 1
+                    and x >= len(options)
+                    and all(
+                        option.kind == "box"
+                        and (p := option.location)
+                        and p.anchor
+                        and match[2].startswith(p.anchor + " ")
+                        and p.choices == listed
+                        and c.text.strip(" -*").lstrip("☐☒").strip() == p.option
+                        for option, c in zip(ref.items[x - len(options) : x], options, strict=True)
+                    )
+                )
                 if (
                     first.text.strip(" -*#") == match[2] + ":"
                     and len(options) >= 2
-                    and all(c.table < 0 and c.first < c.last and out.toks[c.first].box for c in options)
+                    and complete
+                    and all(c.table < 0 for c in options)
                     and re.fullmatch(r"\[_{2,}\]|[-+−]?\d[\d,.]*", tail)
                 ):
                     results[x] = _line_reading(out, second, len(first.text))
@@ -10643,7 +10682,7 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
         loss[x] = max(loss.get(x, 0.0), LOSS[cls])
 
     # ---- tables: output grid per reference table ----
-    totals = _table_totals(ref, out, occ)
+    totals, repeated_totals = _table_totals(ref, out, occ)
     tmaps = [map_table(ref, t, out, occ, stop, totals) for t in range(len(ref.tables))]
     stub_entries: set[int] = set()
     for t, (ot, stub_cols, _, _) in enumerate(tmaps):
@@ -11362,8 +11401,11 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
             readings = [side_entries[x]]
         elif x in totals:
             located.add(x)
-            ci = totals[x]
-            readings = [Reading(_cell_tokens(out, ci), out.cells[ci].text.strip())]
+            if x in repeated_totals:
+                o = None
+            else:
+                ci = totals[x]
+                readings = [Reading(_cell_tokens(out, ci), out.cells[ci].text.strip())]
         elif amount is not None:
             located.add(x)
             readings = [amount]
@@ -11723,7 +11765,7 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
     # Preserve coverage for a located caption whose instruction lacks a
     # glyph. The missing state stays charged, with no neighboring fallback.
     located.update(x for x, mark in bound_marks.items() if mark < 0 and occ[x] is not None)
-    rule_marks, unmarked = _rule_box_marks(ref, out)
+    rule_marks, unmarked = _rule_box_marks(ref, out, claimed)
     located.update(unmarked)
     bound_marks.update(rule_marks)
     bound_marks.update(grid_marks)

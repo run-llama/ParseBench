@@ -202,9 +202,11 @@ def test_detached_columns_cannot_supply_a_missing_earlier_question() -> None:
 
     md = body + "\n" + yes + "\n" + no
     assert charged(md) == {1, 2, 4, 7, 10}
+    # Breaking the uniform column removes row-level certainty. None
+    # of its remaining ticks can answer the first, separate question.
+    for replacement in ("☐", "", "☐ ✓"):
+        assert charged(md.replace("✓", replacement, 1)) == {1, 2, 4, 5, 7, 8, 10, 11}
     for wrong in (
-        md.replace("✓", "☐", 1),
-        md.replace("✓", "", 1),
         md + "\n" + no.replace("✓", "☐"),
         md.replace("(b)", "(c)"),
     ):
@@ -544,3 +546,21 @@ def test_a_mark_after_the_shared_details_blank_does_not_uncheck_the_last_option(
     assert not charged(text.replace("[___][x]", "[___]"))
     assert charged(text.replace("Fail [ ]", "Fail [x]", 1)) == {(1, "box state flipped"), (2, "invented value")}
     assert charged(text.replace("Fail [ ] ▶", "Fail ▶"))
+
+
+def test_lost_frequency_mark_does_not_erase_the_separate_amount() -> None:
+    title = "Charge paid each (☒ the interval) €"
+    rules = [
+        {"type": "form_field", "label": ["Charge paid each", u], "id": u, "value_type": "checkbox", "value": False}
+        for u in ("day", "week")
+    ]
+    rules.append({"type": "form_field", "label": "6. " + title, "value": ""})
+    locs = {
+        u: {"anchor": "Charge paid each", "option": u, "choices": "day week", "after": True} for u in ("day", "week")
+    }
+    ref = reference_from_rules(rules, locations=locs)
+    assert ref
+    output = f"- **6. Registration**\n- **{title}:**\n- day\n- [ ] week\n- **{title}:** [___]"
+    assert [e.label for e in score_forms(ref, output).events if e.charged] == ["day"]
+    for bad in (output.replace("day", "day 40"), output.replace("[___]", "50")):
+        assert any(e.label.endswith(title) and e.charged for e in score_forms(ref, bad).events)

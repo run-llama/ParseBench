@@ -254,6 +254,26 @@ def test_empty_tags_supply_a_composite_blank_but_cannot_hide_a_partial_id() -> N
         assert score_forms(ref, "Member ID: " + value).score < 1
 
 
+def test_editing_one_tagged_id_part_cannot_erase_or_charge_its_siblings() -> None:
+    rules = [{"type": "form_field", "id": str(i), "label": f"Member ID (part {i})", "value": ""} for i in range(1, 4)]
+    locations = {str(i): {"part_of": "Member ID", "column": i, "width": 3} for i in range(1, 4)}
+    ref = reference_from_rules(rules, locations=locations)
+    assert ref
+
+    def missing(text: str) -> set[int]:
+        return {e.item for e in score_forms(ref, text).events if e.item >= 0}
+
+    for index in range(3):
+        for value in ("", "123"):
+            slots = ["<empty/>"] * 3
+            slots[index] = value
+            assert missing("<b>Member</b> ID: " + " - ".join(slots)) == {index}
+    text = "Member ID: <empty>-123-<empty>"
+    assert missing(text) == {1}
+    for extra in ("-<empty>", "\n123", "\nMember ID: <empty>"):
+        assert missing(text + extra) == {0, 1, 2}
+
+
 def test_ordered_date_slots_reject_ambiguous_swaps_without_changing_other_fields() -> None:
     rules = [
         {"id": "in", "type": "form_field", "label": "Arrival date", "value": "03/06/2023"},

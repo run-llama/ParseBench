@@ -756,7 +756,13 @@ def _numbered_date_block(ref: Reference, out: Out, x: int) -> dict[int, Reading 
         return {}
     cells = [out.cells[ci].text.strip() for ci in row]
     offset = 2 if cells[0] == number else 1
-    if " ".join(cells[:offset]) != title or cells[offset : offset + 2] != ["Date", "Month"]:
+    if " ".join(cells[:offset]) != title or len(cells) < offset + 2:
+        return {}
+    # An answer in the day or month cell does not move the boundary
+    # between Year and the next numbered question.
+    day = re.fullmatch(r"Date(?:\s+\d{1,4})?", cells[offset])
+    month = re.fullmatch(r"Month(?:\s+\d{1,4})?", cells[offset + 1])
+    if not day or not month:
         return {}
     bounds = [boundary]
     if len(prompts) == 2:
@@ -819,12 +825,21 @@ def partial_date_answers(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 and out.cells[here].table < 0
                 and out.cells[here].text.strip() == it.label
                 and _cell_keys(out, end) == next_caption
-                and re.fullmatch(r"DD\s*/?\s*MM\s*/?\s*YYYY", out.cells[guide].text.strip())
+                and (
+                    mask := re.fullmatch(
+                        r"\s*(DD|\d{2})\s*/?\s*(MM|\d{2})\s*/?\s*(YYYY|\d{4})\s*", out.cells[guide].text
+                    )
+                )
+                and sum(part.isdigit() for part in mask.groups()) <= 1
                 and any(
                     re.sub(r"\s", "", line).endswith(it.label + "DD/MM/YYYY") for line in ref.page_text.splitlines()
                 )
             ):
-                results.update((j, Reading([], "")) for j in range(x + 1, x + 4))
+                # Joined guides like MM2025 are one token but only
+                # their numeric segment belongs to a written answer.
+                for j, part in enumerate(mask.groups(), 1):
+                    ts = [t for t in _cell_tokens(out, guide) if out.toks[t].start <= mask.start(j) < out.toks[t].end]
+                    results[x + j] = Reading(ts, part, token_fragment=True) if part.isdigit() else Reading([], "")
         if len(hits) == 1 and (parts := _partial_date(ref, out, hits[0], caption)):
             if _label_order(it.label) == "mdy":
                 parts[0], parts[1] = parts[1], parts[0]

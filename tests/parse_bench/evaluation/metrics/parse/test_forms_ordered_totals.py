@@ -161,7 +161,9 @@ def test_percentage_inputs_require_the_printed_expression_and_a_separate_row_num
     assert score_forms(ref, output).score == 1
     for i, amount in enumerate(("710.50", "435.00")):
         assert {e.item for e in score_forms(ref, output.replace(amount, "100.00")).events if e.charged} == {i}
-    assert score_forms(ref, output.replace("19", "18")).score < 1
+    for old, new in (("19", "18"), ("60%", "40%"), ("435.00", "")):
+        changed = score_forms(ref, output.replace(old, new))
+        assert {e.item for e in changed.events if e.charged} == {1}
 
 
 def test_list_footnote_is_not_the_row_number_above_an_amount() -> None:

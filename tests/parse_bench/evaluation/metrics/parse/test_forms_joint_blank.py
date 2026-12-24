@@ -33,6 +33,9 @@ def test_joint_blank_needs_both_prompts_and_an_uninterrupted_boundary() -> None:
     for body, idx in (("London, [___]", 0), ("[___], 17.04.2026", 1)):
         f = score_forms(ref, output.replace("[___]", body, 1))
         assert [e.item for e in f.events if e.charged] == [idx]
+        for gap in (" ", " | "):
+            inline = output.replace("[___]\n", body + gap, 1)
+            assert [e.item for e in score_forms(ref, inline).events if e.charged] == [idx]
     table = f"<table><tr><th>{title}</th><th>{until}</th></tr><tr><td></td><td></td></tr></table>"
     assert score_forms(ref, table).score == 1
     assert score_forms(ref, table.replace("<td></td>", "<td>London</td>", 1)).score < 1

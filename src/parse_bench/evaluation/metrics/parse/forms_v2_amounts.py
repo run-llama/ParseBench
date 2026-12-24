@@ -320,8 +320,11 @@ def _spanning_numbered_amounts(ref: Reference, out: Out) -> dict[int, Reading | 
                 cells.append(amount)
         if len(cells) >= 2:
             result[x] = result[x + 1] = None
-            if len(cells) == 2 and all(re.fullmatch(r"[-+−]?\d[\d,]*\.\d{2}", v.text.strip()) for v in cells):
-                result[x], result[x + 1] = (_line_reading(out, v, 0) for v in cells)
+            # A retained empty cell still identifies the other row's slot.
+            if len(cells) == 2 and not any(v.colspanned for v in cells):
+                for owner, value in enumerate(cells, x):
+                    if re.fullmatch(r"[-+−]?\d[\d,]*\.\d{2}", value.text.strip()):
+                        result[owner] = _line_reading(out, value, 0)
     return result
 
 
@@ -737,8 +740,22 @@ def _lettered_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 and re.fullmatch(r"[^\W\d_][^\d\[\]]*", text.text[offset:].strip())
                 and decimal >= 0
                 and out.cells[decimal].table < 0
-                and re.fullmatch(number, out.cells[decimal].text.strip())
             ):
+                # A printed section heading terminates a description even
+                # when the subrow's decimal was omitted.
+                boundary = out.cells[decimal].text.lstrip("# ").rstrip()
+                printed = ref.page_text.splitlines()
+                if (
+                    code in printed
+                    and boundary in printed[printed.index(code) + 1 : printed.index(code) + 3]
+                    and any(ch.isalpha() for ch in boundary)
+                ):
+                    results[y] = _line_reading(out, text, offset)
+                    results[x] = None
+                    continue
+                if not re.fullmatch(number, out.cells[decimal].text.strip()):
+                    results[x] = results[y] = None
+                    continue
                 after = _next_cell(out, decimal)
                 if after >= 0 and re.fullmatch(number, out.cells[after].text.strip()):
                     results[x] = results[y] = None
@@ -1788,7 +1805,7 @@ def _equation_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
     operand = r"(?:\s+" + decimal + ")?"
     subtract = re.compile(r"(\d{1,3}) ([^:]+:)" + operand + r"\s+[–−-] ([^:]+:)" + operand + r"\s+= " + decimal)
     numbered = re.compile(r"(.+?)\s+=\s+(\d{1,3}) " + decimal)
-    split_scale = re.compile(decimal + r" (× \d+%) = " + decimal)
+    split_scale = re.compile(decimal + r" (× \d+%) =" + operand + r"\s*")
     note = re.compile(r"\s*[-* ]*\[(\d+)\]\s+(.+?)\**:\s*")
     result_line = re.compile(r"\s*[-*: ]*\[(\d+)\] = " + decimal)
     fields: dict[tuple[str, ...], list[int]] = {}
@@ -1798,7 +1815,7 @@ def _equation_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
     result: dict[int, Reading | None] = {}
     paper = {" ".join(line.split()) for line in ref.page_text.splitlines()}
     for ci, c in enumerate(out.cells):
-        if c.table >= 0 or " = " not in c.text:
+        if c.table >= 0 or " =" not in c.text:
             continue
         if m := numbered.fullmatch(c.text):
             # A matching caption with an explicit conflicting margin number
@@ -1824,6 +1841,17 @@ def _equation_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 continue
             formula = f"{title} ► {m[2]} = {code}"
             parts = {1: title, 3: f"{code} {m[2]}"}
+            # A corrupt operator or margin number spoils the result
+            # caption but leaves the separately labelled input intact.
+            if " ".join(formula.split()) not in paper:
+                prefix = " ".join(title.split()) + " ► "
+                rows = [line[len(prefix) :] for line in paper if line.startswith(prefix)]
+                if len(rows) != 1 or not (printed := re.fullmatch(r"(× \d+%) = (\d+)", rows[0])):
+                    continue
+                if m[2] != printed[1] and code != printed[2]:
+                    continue
+                parts = {1: title}
+                formula = prefix + rows[0]
         elif (
             (m := result_line.fullmatch(c.text))
             and ci

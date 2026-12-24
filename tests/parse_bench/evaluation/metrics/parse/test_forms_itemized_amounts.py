@@ -282,7 +282,8 @@ def test_spanning_numbered_captions_require_one_decimal_per_row() -> None:
     for index, value in enumerate(("26.00", "0.00")):
         wrong = score_forms(ref, md.replace(value, "89.00"))
         assert {e.item for e in wrong.events if e.charged} == {index}
-        assert score_forms(ref, md.replace(value, "")).score < 1
+        omitted = score_forms(ref, md.replace(value, ""))
+        assert {e.item for e in omitted.events if e.charged} == {index}
     assert score_forms(ref, md.replace("12 Extra", "13 Extra")).score < 1
     assert score_forms(ref, md.replace('rowspan="2"', "")).score < 1
 
@@ -394,14 +395,14 @@ def test_lettered_description_stays_with_its_decimal_across_line_or_cell_breaks(
         ]
     )
     assert ref
+
+    def missing(output: str) -> set[int]:
+        return {e.item for e in score_forms(ref, output).events if e.charged}
+
     for md in (
         "12 Rebates (specify)\n12A [___] 0.00\n12B Travel costs (excess)\n56.00",
         "| 12 Rebates (specify) | |\n| 12A [___] | 0.00 |\n| 12B Travel costs (excess) | 56.00 |",
     ):
-
-        def missing(output: str) -> set[int]:
-            return {e.item for e in score_forms(ref, output).events if e.charged}
-
         assert not missing(md)
         assert missing(md.replace("Travel", "Medical")) == {2}
         assert missing(md.replace("56.00", "55.00")) == {3}
@@ -412,6 +413,12 @@ def test_lettered_description_stays_with_its_decimal_across_line_or_cell_breaks(
             md + "\n12B Travel costs (excess) 1.00",
         ):
             assert missing(wrong)
+
+    ref.page_text = "12 Rebates (specify)\n12A\n12B\nADDITIONAL COSTS"
+    missing_decimal = "12 Rebates (specify)\n12A [___] 0.00\n12B Travel costs (excess)\n## ADDITIONAL COSTS"
+    assert missing(missing_decimal) == {3}
+    assert missing(missing_decimal.replace("Travel", "Medical")) == {2, 3}
+    assert missing(missing_decimal.replace("##", "Extra answer\n##")) == {2, 3}
 
 
 def test_split_lettered_pair_cannot_take_a_caption_from_an_unrelated_group() -> None:
