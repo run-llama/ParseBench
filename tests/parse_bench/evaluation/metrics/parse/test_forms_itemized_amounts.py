@@ -383,6 +383,9 @@ def test_alternating_lettered_rows_keep_their_own_decimals() -> None:
     assert 1 in missing(lines.replace("0.00", "12.00", 1))
     assert 2 in missing(lines.replace("32.00", "0.00"))
     assert 2 in missing(lines.replace("14B", "15B"))
+    for amount in ("", "0.00 2.00"):
+        assert missing(lines.replace("0.00", amount, 1)) & {1, 2} == {1}
+        assert missing(lines.replace("32.00", amount)) & {1, 2} == {2}
 
 
 def test_lettered_description_stays_with_its_decimal_across_line_or_cell_breaks() -> None:
@@ -598,12 +601,22 @@ def test_interleaved_captions_keep_both_columns_in_order() -> None:
         changed = score_forms(ref, text.replace(answer, ""))
         lost = {e.item for e in changed.events if e.charged}
         assert field in lost and not lost & survivors
+    for old, new, missing, keep in (
+        ("10 Rental", "90 Other", 3, {1, 2, 4}),
+        ("11 Travel", "21 Other", 4, {0, 3}),
+        ("309\n32.00", "32.00\n309", 4, {0, 3}),
+        ("23 Commission", "31 Other", 8, {5, 7}),
+    ):
+        changed = score_forms(ref, text.replace(old, new))
+        lost = {e.item for e in changed.events if e.charged}
+        assert missing in lost and not lost & keep
     for wrong in (
         text.replace("0.00\n3", "7.00\n3"),
         text.replace("309\n32.00", "32.00\n309"),
         text.replace("215.00\n92.00", "92.00\n215.00"),
         text.replace("150.00\n", ""),
         text.replace("11 Travel", "11 Transport"),
-        text + "\n23 Commission\n77.00",
     ):
         assert score_forms(ref, wrong).score < 1
+    conflicting = score_forms(ref, text + "\n23 Commission\n77.00")
+    assert {e.item for e in conflicting.events if e.charged} == {8}

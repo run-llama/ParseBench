@@ -558,3 +558,26 @@ def test_unanswered_column_pair_cannot_borrow_the_next_amount_masks() -> None:
     )
     for changed in (output, output.replace("Employment", "Employment:"), output.replace(", .00", "125.00", 1)):
         assert [e.kind for e in score_forms(ref, changed).events if e.charged] == ["empty field omitted"] * 2
+
+
+def test_conflicting_duplicate_line_cannot_turn_other_codes_into_answers() -> None:
+    entries = [
+        ("Staff expenses", "13010", "23.50"),
+        ("Property expenses", "13110", "55.88"),
+        ("Vehicle expenses", "13120", "78.29"),
+    ]
+    ref = reference_from_rules(
+        [{"type": "form_field", "label": label, "value_type": "text", "value": amt} for label, _, amt in entries]
+    )
+    assert ref
+    first, middle, last = [
+        f"<tr><td>{label}</td><td>{code}</td><td>+</td><td>{amt}</td></tr>" for label, code, amt in entries
+    ]
+    conflict = middle.replace("55.88", "3.45")
+
+    def charged(rows: str) -> set[int]:
+        return {e.item for e in score_forms(ref, f"<table>{rows}</table>").events if e.charged}
+
+    for copies in (middle + conflict, conflict + middle):
+        assert charged(first + copies + last) == {1}
+        assert charged(first + copies + last.replace("78.29", "1.12")) == {1, 2}

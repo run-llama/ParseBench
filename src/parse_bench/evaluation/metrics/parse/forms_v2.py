@@ -3737,7 +3737,7 @@ def _code_cell(out: Out, cell: int) -> bool:
 
 
 def _code_column(
-    out: Out, table: int, col: int, stop: list[bool], ids: set[str], values: frozenset[str] = frozenset()
+    out: Out, table: int, cell: int, stop: list[bool], ids: set[str], values: frozenset[str] = frozenset()
 ) -> str:
     """How a column of printed codes sits in an output table: "" (not one), "boundary" (it opens another
     form column: a caption starts a cell right of it) or "skip" (the codes precede their row's value).
@@ -3745,10 +3745,27 @@ def _code_column(
     codes are line numbers of 4-5 digits rising down the column (30000, 30100, 30300) and no field's value
     (``values``)."""
     grid = out.grids[table]
-    codes = sorted({grid[r][col] for r in range(len(grid)) if col < len(grid[r]) and _code_cell(out, grid[r][col])})
+    col = out.cells[cell].col
+    codes = sorted({r[col] for r in grid if col < len(r) and r[col] >= 0 and _code_cell(out, r[col])})
     keys = ["".join(out.toks[t].key for t in range(out.cells[k].first, out.cells[k].last + 1)) for k in codes]
-    rising = all(re.fullmatch("[0-9]{4,5}", k) for k in keys) and all(
-        int(a) < int(b) for a, b in zip(keys, keys[1:], strict=False)
+    # Adjacent copies of one row may repeat its code. Check the
+    # sequence once for other rows, keeping the duplicate ambiguous.
+    ordered = keys
+    if col and len(keys) >= 4 and len(set(keys)) == len(keys) - 1:
+        for i, (left, right) in enumerate(zip(codes, codes[1:], strict=False)):
+            if cell in (left, right) or keys[i] != keys[i + 1]:
+                continue
+            row = out.cells[left].row
+            if row + 1 != out.cells[right].row:
+                continue
+            spans = [r[:col] for r in grid[row : row + 2]]
+            if any(-1 in span for span in spans):
+                continue
+            a, b = ([out.cells[k].text.strip() for k in span] for span in spans)
+            if a == b and any(ch.isalpha() for part in a for ch in part):
+                ordered = keys[:i] + keys[i + 1 :]
+    rising = all(re.fullmatch("[0-9]{4,5}", k) for k in ordered) and all(
+        int(a) < int(b) for a, b in zip(ordered, ordered[1:], strict=False)
     )
     # or each code repeats the line number that opens its row ("18. Other credits" | "18." | value)
     repeats = all(
@@ -4184,7 +4201,7 @@ def read_slot(
         if right >= 0:
             toks, starts_stop = _cell_run(out, right, stop, ids_at)
             rcol = out.cells[right].col
-            code_col = _code_column(out, c.table, rcol, stop, set((ids_at or {}).values()), values) if toks else ""
+            code_col = _code_column(out, c.table, right, stop, set((ids_at or {}).values()), values) if toks else ""
             if code_col == "boundary" and _code_cell(out, right):
                 toks, starts_stop = [], True  # the code opens another form column: the value is below
             elif code_col == "skip" and _code_cell(out, right):

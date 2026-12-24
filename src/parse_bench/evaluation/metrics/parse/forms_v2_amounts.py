@@ -342,19 +342,24 @@ def _panel_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 labels[it.label] = x if it.label not in labels else -1
     counts = Counter(line.partition(" ")[0] for line in lines)
     paper = " " + " ".join(word_keys(ref.page_text)) + " "
+    copies: dict[str, set[str]] = {}
+    for i, heading in enumerate(lines[:-1]):
+        if heading in labels and decimal.fullmatch(lines[i + 1]) and cells[i].table < 0 and cells[i + 1].table < 0:
+            copies.setdefault(heading, set()).add(lines[i + 1].replace(",", "").replace("−", "-"))
     # Index a row by the first line of its left panel. The next
     # repeated layout and consecutive right-hand number confirm it.
+    results: dict[int, Reading | None] = {}
     runs: dict[int, tuple[int, int, bool, list[int]]] = {}
     incomplete: dict[int, tuple[int, int]] = {}
     for j in range(1, len(lines) - 2):
         right = lines[j]
         code = right.partition(" ")[0]
-        if labels.get(right, -1) < 0 or not re.fullmatch(r"\d{1,4}", code) or counts[code] != 1:
+        if labels.get(right, -1) < 0 or not re.fullmatch(r"\d{1,4}", code):
             continue
         start = j - 1
         left = lines[start]
         number = left.partition(" ")[0]
-        if not re.fullmatch(r"\d{1,4}[A-Z]?", number) or counts[number] != 1:
+        if not re.fullmatch(r"\d{1,4}[A-Z]?", number):
             continue
         title = left + " " + lines[j + 1]
         wrapped = bool(decimal.fullmatch(lines[j + 2])) and " " + " ".join(word_keys(title)) + " " in paper
@@ -381,6 +386,18 @@ def _panel_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
             or len(set(names)) != len(names)
         ):
             continue
+        # Duplicate IDs can refer to competing readings. A conflicting
+        # standalone amount belongs to its own field, leaving the preceding
+        # panel intact.
+        if counts[code] != 1 or counts[number] != 1:
+            if end < len(lines) and decimal.fullmatch(lines[end]):
+                for i, label in enumerate(reversed(names)):
+                    original = lines[end - i]
+                    if decimal.fullmatch(original) and copies.get(label, set()) - {
+                        original.replace(",", "").replace("−", "-")
+                    }:
+                        results[labels[label]] = None
+            continue
         # A complete caption block with one answer missing can confirm
         # the neighbor's layout, but cannot supply answers of its own.
         if end == len(lines) or (
@@ -402,8 +419,37 @@ def _panel_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
             or (len(names) == 3 and not lines[end - 1].isdigit())
         ):
             continue
-        runs[start] = (end, int(code), wrapped, [labels[v] for v in names])
-    results: dict[int, Reading | None] = {}
+        fields = [labels[v] for v in names]
+        runs[start] = (end, int(code), wrapped, fields)
+        # Exact adjacent headings on paper fix the panel order even
+        # when another row has a damaged code or its values are incomplete.
+        left_keys = " ".join(word_keys(title if wrapped else " ".join(names[:-1])))
+        right_keys = " ".join(word_keys(right))
+        adjacent = f" {left_keys} {right_keys} " in paper or f" {right_keys} {left_keys} " in paper
+        # A neighboring left-hand ID can also confirm the boundary.
+        # The preceding pair occupies two headings, a text line and an amount.
+        first_id = names[0].partition(" ")[0]
+        if not wrapped and re.fullmatch(r"\d{1,4}", first_id) and not adjacent:
+            neighbors = [(end + 1, int(first_id) + 1)]
+            if (
+                start >= 4
+                and re.match(r"\d+ [^\d]", lines[start - 3])
+                and any(ch.isalpha() for ch in lines[start - 2])
+                and decimal.fullmatch(lines[start - 1])
+            ):
+                neighbors.append((start - 4, int(first_id) - 1))
+            adjacent = any(
+                index < len(lines)
+                and labels.get(lines[index], -1) >= 0
+                and counts[str(neighbor)] == 1
+                and lines[index].startswith(f"{neighbor} ")
+                and " " + " ".join(word_keys(lines[index])) + " " in paper
+                and all(c.table < 0 for c in cells[min(start, index) : max(end, index) + 1])
+                for index, neighbor in neighbors
+            )
+        if adjacent:
+            for i, x in enumerate(reversed(fields)):
+                results[x] = _line_reading(out, cells[end - i], 0)
     for run in runs.values():
         end, row_number, wrapped, _ = run
         following = runs.get(end + 1)
@@ -734,16 +780,16 @@ def _lettered_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 )
             ):
                 heading = prior[-2]
-            elif (
-                len(prior) >= 5
-                and seen[first] == 1
-                and prior[-4] == first
-                and re.fullmatch(number, prior[-3])
-                and "  ".join(prior[-2:]) in ref.page_text.splitlines()
-            ):
-                candidate = prior[-6] if len(prior) >= 6 and prior[-5] in numbered else prior[-5]
-                if word_keys(candidate) == [code[:-1], *labels[code][0][1]]:
-                    heading = candidate
+            elif len(prior) >= 4 and seen[first] == 1 and "  ".join(prior[-2:]) in ref.page_text.splitlines():
+                # With no amount on A the two printed side captions
+                # still keep the following B row in the same section.
+                lead = prior[:-2]
+                if re.fullmatch(number, lead[-1]):
+                    lead.pop()
+                if len(lead) >= 2 and lead[-1] == first:
+                    candidate = lead[-3] if len(lead) >= 3 and lead[-2] in numbered else lead[-2]
+                    if word_keys(candidate) == [code[:-1], *labels[code][0][1]]:
+                        heading = candidate
         if word_keys(heading.partition("(")[0]) != caption:
             # One other numbered entry can intervene when two panels
             # alternate. Require its exact caption, and the original full
@@ -896,34 +942,48 @@ def _lettered_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
     # captions from another group. Require both complete ordered pairs.
     rows = [c for c in out.cells if c.text.strip()]
     for j, c in enumerate(rows):
-        if c.table >= 0 or j < 3 or j + 7 >= len(rows) or not re.fullmatch(r"\d+A", c.text):
+        if c.table >= 0 or j < 3 or j + 5 >= len(rows) or not re.fullmatch(r"\d+A", c.text):
             continue
         a, b = c.text, c.text[:-1] + "B"
         if len(labels.get(a, [])) != 1 or any(len(amounts.get(k, [])) != 1 or seen[k] != 1 for k in (a, b)):
             continue
-        run = rows[j - 3 : j + 8]
-        group_title, prior_amount, other = run[:3]
+        group_title, prior_amount, other = rows[j - 3 : j]
         prefix = other.text.partition(" ")[0]
         if (
             prefix == a[:-1]
             or not prefix.isdigit()
             or other.text not in ref.page_text.splitlines()
-            or any(t.table >= 0 for t in run)
+            or any(t.table >= 0 for t in rows[j - 3 : j])
             or word_keys(group_title.text) != [a[:-1], *labels[a][0][1]]
             or not re.fullmatch(number, prior_amount.text)
         ):
             continue
-        run_a, run_b = run[3:7], run[7:]
-        if all(
-            code.text == key
-            and re.fullmatch(number, amount.text)
-            and alternate.text.partition(" ")[0] == prefix + key[-1]
-            and any(t.label == alternate.text for t in ref.items)
-            and re.fullmatch(number, other_amount.text)
-            for key, (code, amount, alternate, other_amount) in ((a, run_a), (b, run_b))
-        ):
-            for key, value in ((a, run_a[1]), (b, run_b[1])):
-                results[amounts[key][0][0]] = _line_reading(out, value, 0)
+        # The next lettered caption fixes the end of each subrow.
+        # A missing or ambiguous amount leaves that slot unresolved.
+        cursor = j
+        pending: dict[int, Reading | None] = {}
+        for key in (a, b):
+            if cursor >= len(rows) or rows[cursor].text != key:
+                break
+            cursor += 1
+            amount_reading = None
+            if cursor < len(rows) and re.fullmatch(number, rows[cursor].text):
+                amount_reading = _line_reading(out, rows[cursor], 0)
+                cursor += 1
+            elif cursor < len(rows) and re.fullmatch(number + r"\s+" + number, rows[cursor].text):
+                cursor += 1
+            if (
+                cursor + 1 >= len(rows)
+                or rows[cursor].text.partition(" ")[0] != prefix + key[-1]
+                or not any(t.label == rows[cursor].text for t in ref.items)
+                or not re.fullmatch(number, rows[cursor + 1].text)
+            ):
+                break
+            pending[amounts[key][0][0]] = amount_reading
+            cursor += 2
+        else:
+            if all(t.table < 0 for t in rows[j:cursor]):
+                results.update(pending)
     for code, count in seen.items():
         separated = dict(named_rows.get(code, []))
         if count == 2 and len(separated) == 2:
