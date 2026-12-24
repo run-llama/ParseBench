@@ -471,3 +471,22 @@ def test_paired_numbered_rows_require_explicit_entries_on_each_side_of_the_slash
     assert score_forms(ref, grid + "\n" + md.splitlines()[1]).score == 1
     assert score_forms(ref, grid.replace("___", "Permit") + "\n" + md.splitlines()[1]).score < 1
     assert score_forms(ref, md + "\nS2 Record 1 — Proof supplied (member 2): Passport").score < 1
+
+
+def test_repeated_table_copies_cannot_disagree_on_a_scoped_value() -> None:
+    ref = forms_reference(
+        {},
+        [
+            _rule("a", ["2 Highest qualification", "School name"], "City College"),
+            _rule("b", ["3 First degree", "School name"], "West College"),
+        ],
+    )
+    assert ref
+    table = (
+        "<table><tr><td>2 Highest qualification School name City College</td>"
+        "<td>3 First degree School name West College</td></tr></table>"
+    )
+    assert score_forms(ref, table + "\n" + table).score == 1
+    other = table.replace("City College", "Other College")
+    for copies in (table + "\n" + other, other + "\n" + table):
+        assert score_forms(ref, copies).score < 1

@@ -3,6 +3,37 @@
 from parse_bench.evaluation.metrics.parse.forms_v2 import reference_from_rules, score_forms
 
 
+def test_numbered_continuation_inherits_only_a_complete_unambiguous_grid() -> None:
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": f"{code} Owner 1 — {label} — Unit {j}", "value_type": "text", "value": v}
+            for code, label, vals in [
+                (101, "Date", ("2018", "")),
+                (102, "Price", ("81", "39")),
+                (103, "Net", ("53", "")),
+            ]
+            for j, v in enumerate(vals, 1)
+        ]
+    )
+    assert ref
+    ref.page_text = "10 Owner 1\nUnit 1 Unit 2\n101 Date\nTotal revenue\n102 Price\n103 Net (l. 102)"
+    header = "10 Owner 1\n| | | Unit 1 | Unit 2 |\n| 101 | Date | 2018 | |\n"
+    body = "| 102 | Price | 81 | 39 |\n| 103 | Net (I. 102) | 53 | |"
+    text = header + "## Total revenue\n" + body
+    assert score_forms(ref, text).score == 1
+    for wrong in (
+        text.replace("53 | |", "53 | 7 |"),
+        text.replace("53 | |", " | 53 |"),
+        text.replace("53 | |", "53 |"),
+        text.replace("81 | 39", "39 | 81"),
+        text.replace("103", "104"),
+        text.replace("I. 102", "I. 105"),
+        text.replace("Total revenue", "Other owner"),
+        text + "\n\n" + body.replace("53", "62"),
+    ):
+        assert score_forms(ref, wrong).score < 1
+
+
 def test_ordered_amounts_do_not_borrow_from_neighbors_or_the_total() -> None:
     ref = reference_from_rules(
         [

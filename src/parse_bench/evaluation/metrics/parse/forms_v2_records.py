@@ -359,6 +359,37 @@ def _section_code_readings(ref: Reference, out: Out) -> dict[int, Reading | None
     return results
 
 
+def _continues_named_grid(out: Out, table: int, paper: str, counts: Counter[str]) -> bool:
+    """A printed subtitle can split a numbered grid into adjacent HTML tables."""
+    above, grid = out.grids[table - 1 : table + 1]
+    if len(above) < 2 or not above[0] or len(above[0]) != len(grid[0]) or -1 in above[0]:
+        return False
+    if any(out.cells[ci].text.strip() for ci in above[0][:2]):
+        return False
+    labels = [_cell_keys(out, ci) for ci in above[0][2:]]
+    if any(not label for label in labels) or " " + " ".join(k for label in labels for k in label) + " " not in paper:
+        return False
+    # Carry the header only through a complete rectangle of distinct,
+    # consecutive row codes, with the subtitle in its printed position.
+    numbers: list[int] = []
+    for row in [*above[1:], *grid]:
+        if len(row) != len(grid[0]) or -1 in row or any(_merged_cell(out, ci) for ci in row):
+            return False
+        code = out.cells[row[0]].text.strip()
+        if not re.fullmatch(r"[0-9]{2,4}", code) or counts[code] != 1:
+            return False
+        numbers.append(int(code))
+    if numbers != list(range(numbers[0], numbers[0] + len(numbers))):
+        return False
+    gap = out.cells[above[-1][-1] + 1 : grid[0][0]]
+    titles = [word_keys(c.text) for c in gap if c.text.strip()]
+    if len(titles) != 1 or len(titles[0]) < 2 or any(_isdigits(k) for k in titles[0]):
+        return False
+    before = " ".join(out.cells[ci].text for ci in above[-1][:2])
+    after = " ".join(out.cells[ci].text for ci in grid[0][:2])
+    return " " + " ".join([*word_keys(before), *titles[0], *word_keys(after)]) + " " in paper
+
+
 def _ordered_grid_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
     """Recover a rectangular group of rules listed one column at a time."""
     if not out.grids:
@@ -377,6 +408,8 @@ def _ordered_grid_readings(ref: Reference, out: Out) -> dict[int, Reading | None
                 named.setdefault((code, owner, pieces[1]), {}).setdefault(tuple(word_keys(pieces[2])), []).append(x)
 
     sections: dict[int, list[str]] = {}
+    counts: Counter[str] = Counter()
+    paper = " " + " ".join(word_keys(ref.page_text)) + " " if named else ""
     if named:
         owners = {tuple(word_keys(owner)) for _, owner, _ in named}
         # HTML can flatten an owner into a plain line or a pair
@@ -408,6 +441,7 @@ def _ordered_grid_readings(ref: Reference, out: Out) -> dict[int, Reading | None
             keys = _cell_keys(out, ci)
             if not keys:
                 continue
+            counts[keys[0]] += 1
             if nested and _isdigits(keys[0]):
                 j = ci + 1 if c.table >= 0 else _next_cell(out, ci)
                 if len(keys) == 1 and 0 <= j < len(out.cells):
@@ -436,6 +470,15 @@ def _ordered_grid_readings(ref: Reference, out: Out) -> dict[int, Reading | None
     for table, grid in enumerate(out.grids):
         if len(grid) < 2 or len(grid[0]) < 3 or -1 in grid[0]:
             continue
+        if (
+            named
+            and table
+            and _isdigits(out.cells[grid[0][0]].text.strip())
+            and tuple(sections.get(table, ())) in nested
+            and sections[table] == sections.get(table - 1)
+            and _continues_named_grid(out, table, paper, counts)
+        ):
+            grid = [out.grids[table - 1][0], *grid]
         top = [tuple(_cell_keys(out, ci)) for ci in grid[0]]
         width = len(top) - 1
         if not any(top):
@@ -485,7 +528,6 @@ def _ordered_grid_readings(ref: Reference, out: Out) -> dict[int, Reading | None
             # leave a spacer after the caption. Require an explicit owner.
             start = 2 if not out.cells[grid[0][1]].text.strip() else 1
             header = top[start:]
-            paper = " " + " ".join(word_keys(ref.page_text)) + " " if start == 2 else ""
             section = sections.get(table, [])
             if section and _isdigits(section[0]):
                 if printed and tuple(section) not in printed:
@@ -515,6 +557,17 @@ def _ordered_grid_readings(ref: Reference, out: Out) -> dict[int, Reading | None
                         ):
                             results.update({xs[0]: None for xs in cols.values()})
                         continue
+                    if (
+                        split
+                        and counts[code] == 1
+                        and "i" in stub[len(caption) :]
+                        and " " + " ".join(stub) + " " not in paper
+                    ):
+                        # OCR may uppercase a lowercase line reference
+                        # as I. Preserve all referenced numbers and words.
+                        for i in range(len(caption), len(stub) - 1):
+                            if stub[i] == "i" and _isdigits(stub[i + 1]):
+                                stub[i] = "l"
                     if (
                         len(cols) != len(header)
                         or set(header) != cols.keys()

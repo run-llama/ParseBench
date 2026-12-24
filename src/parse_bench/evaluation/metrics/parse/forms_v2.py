@@ -393,6 +393,11 @@ def clean_text(text: str) -> str:
                 ):
                     run = text[control.start() : controls[-1].end()]
                     return clean_text(left) + " " + _TEXT_CONTROL.sub(_input_value, run)
+    # Some layouts preserve each printed outline and attach the
+    # overlaid tick as a superscript to its caption. Keep explicit
+    # unchecked controls and ordinary consecutive marks distinct.
+    if "☐" in text and "<sup>" in text:
+        text = re.sub(r"☐[ \t]+([^\W\d_]+(?:[- ][^\W\d_]+){0,4})<sup>[✓✔]</sup>", r"☒ \1", text)
     s = _ENTITY.sub(_entity, text)
     # Some parsers emit an outline and its overlaid tick as adjacent
     # characters. Keep separated glyphs distinct for conflict detection.
@@ -2748,10 +2753,36 @@ def _half_caption(
     return best
 
 
-def _conflicting_local_copy(out: Out, it: Item, o: Occ, used: list[bool]) -> str:
+def _conflicting_local_copy(ref: Reference, out: Out, it: Item, o: Occ, used: list[bool]) -> str:
     """An extra adjacent copy cannot assert both a value and an explicit blank."""
     ci = out.tcell[o.start]
     c = out.cells[ci]
+    # A repeated table can contain two versions of the same numbered
+    # subfield. Match the entire cell prefix through its caption at the
+    # same grid position. Compare only a final, unshared answer.
+    if c.table >= 0 and len(out.grids) > 1 and it.ctx and not it.location and o.q == 1 and o.end < c.last:
+        if sum(item.ctx == it.ctx and item.label == it.label for item in ref.items) != 1:
+            return ""
+        heading = word_keys(it.ctx)
+        prefix = [t.key for t in out.toks[c.first : o.end + 1]]
+        if not heading or not heading[0].isdigit() or not "".join(prefix).startswith("".join(heading)):
+            return ""
+        if any(used[o.end + 1 : c.last + 1]) or any(t.box for t in out.toks[o.end + 1 : c.last + 1]):
+            return ""
+        answer_keys = [t.key for t in out.toks[o.end + 1 : c.last + 1]]
+        for table in range(len(out.grids)):
+            if table == c.table or (cell := _grid_cell(out, table, c.row, c.col)) < 0:
+                continue
+            other = out.cells[cell]
+            end = other.first + len(prefix)
+            if end > other.last or any(used[end - (o.end - o.start + 1) : other.last + 1]):
+                continue
+            if [t.key for t in out.toks[other.first : end]] != prefix:
+                continue
+            tail = out.toks[end : other.last + 1]
+            if not any(t.box for t in tail) and [t.key for t in tail] != answer_keys:
+                return other.text[tail[0].start :].strip()
+        return ""
     if it.location or c.table >= 0 or c.first != o.start or o.q != 1:
         return ""
     if it.kind == "sig":
@@ -5085,6 +5116,52 @@ def _code_entry_tokens(out: Out, o: Occ, ref: Reference, used: list[bool]) -> li
     return entry(list(range(answer.first, answer.last + 1)))
 
 
+def _binary_details(ref: Reference, out: Out, occ: list[Occ | None]) -> dict[int, Reading]:
+    """A full-width question may include a follow-up prompt above one answer beside its two options."""
+    result = {}
+    if ref.source != "rules":
+        return {}
+    for x, it in enumerate(ref.items):
+        if x < 2 or it.kind != "text" or it.location or it.ctx or it.table >= 0 or not (o := occ[x]):
+            continue
+        first, second = ref.items[x - 2 : x]
+        if first.kind != "box" or second.kind != "box" or not first.ctx or first.ctx != second.ctx:
+            continue
+        heading = out.cells[out.tcell[o.start]]
+        if heading.table < 0 or heading.col or o.end != heading.last or _logical_cells(out, heading):
+            continue
+        title = word_keys(first.ctx) + word_keys(it.label)
+        keys = [t.key for t in out.toks[heading.first : heading.last + 1]]
+        if (" " + " ".join(t.key for t in out.toks) + " ").count(" " + " ".join(title) + " ") != 1:
+            continue
+        if (
+            len(word_keys(it.label)) < 2
+            or keys[-len(title) :] != title
+            or any(not w.isdigit() for w in keys[: -len(title)])
+        ):
+            continue
+        start = _grid_cell(out, heading.table, heading.row + 1, 0)
+        if start < 0:
+            continue
+        rest = _logical_cells(out, out.cells[start])
+        if len(rest) < 2 or any(out.cells[j].first <= out.cells[j].last for j in rest[2:]):
+            continue
+        row = out.toks[out.cells[start].first : out.cells[rest[0]].last + 1]
+        if (
+            len(row) != 4
+            or not row[0].box
+            or not row[2].box
+            or [row[1].key, row[3].key] != word_keys(first.label) + word_keys(second.label)
+        ):
+            continue
+        cell = rest[1]
+        if _cell_tokens(out, cell) and not any(
+            t.box for t in out.toks[out.cells[cell].first : out.cells[cell].last + 1]
+        ):
+            result[x] = Reading(_cell_tokens(out, cell), out.cells[cell].text.strip())
+    return result
+
+
 def _stacked_binary_marks(ref: Reference, out: Out, occ: list[Occ | None]) -> dict[int, int]:
     """Pair two mark-only lines with two answer-only lines under one printed question."""
     marks: dict[int, int] = {}
@@ -5455,14 +5532,33 @@ def _table_totals(ref: Reference, out: Out, occ: list[Occ | None]) -> dict[int, 
         if -1 in row or any(out.cells[j].text.strip() for j in row[: c.col]):
             continue
         rest = [i for i in row[c.col + 1 :] if not out.cells[i].colspanned]
-        if len(rest) < 2 or rest[0] == row[c.col + 1] or _cell_keys(out, rest[1]) != label[:1]:
+        if len(rest) < 2 or rest[0] == row[c.col + 1] or any(out.cells[j].rowspanned for j in rest):
             continue
-        if any(out.cells[j].text.strip() for j in rest[2:]) or any(out.cells[j].rowspanned for j in rest):
+        lines = ref.page_text.splitlines()
+        caption = word_keys(c.text)
+        if (
+            _cell_keys(out, rest[1]) == label[:1]
+            and not any(out.cells[j].text.strip() for j in rest[2:])
+            and sum(word_keys(line) == caption + label[:1] for line in lines) == 1
+        ):
+            totals[x] = rest[0]
             continue
-        # The complete printed instruction and trailing identifier
-        # must form one line, independent of the entered amount.
-        printed = word_keys(c.text) + label[:1]
-        if sum(word_keys(line) == printed for line in ref.page_text.splitlines()) == 1:
+        # A summary instruction may continue below the arrow and ID.
+        # Verify both printed lines and the numbered amount column before
+        # treating an intervening empty cell as spacing.
+        if len(rest) == 3 and not (out.cells[rest[0]].text.strip() or out.cells[rest[0]].blank_input):
+            rest = rest[1:]
+        if len(rest) != 2 or _cell_keys(out, rest[1]) != label[:1] or not label[-1].isdigit():
+            continue
+        head = _grid_cell(out, c.table, 0, out.cells[rest[0]].col)
+        if head < 0 or _cell_keys(out, head)[:1] != label[-1:]:
+            continue
+        matches = 0
+        for line, after in zip(lines, lines[1:], strict=False):
+            before, arrow, code = line.partition("►")
+            if arrow and word_keys(code) == label[:1] and word_keys(before + " " + after) == caption:
+                matches += 1
+        if matches == 1:
             totals[x] = rest[0]
     return totals
 
@@ -10810,6 +10906,7 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
                 grid_stubs.add(out.grids[answer.table][answer.row][0])
     copy_bounds = _copy_boundaries(ref, out) if ref.source == "rules" and ref.page_text else {}
     scoped_readings: dict[int, Reading | None] = dict(_captioned_pairs(ref, out, occ))
+    scoped_readings.update(_binary_details(ref, out, occ))
     scoped_readings.update(_unnumbered_subfields(ref, out, occ, used))
     scoped_readings.update(_scoped_line_readings(ref, out))
     scoped_readings.update(_interrupted_paragraphs(ref, out, occ, stop))
@@ -11120,7 +11217,7 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
                 if other is not best and other[1].cls == "critical" and best[1].cls != "critical":
                     ev(x, "contradicting copy", "critical", other[2].text)
         if o is not None and caption_count[x] > 1 and ref.source == "rules" and best[1].cls == "ok":
-            if conflict := _conflicting_local_copy(out, it, o, used):
+            if conflict := _conflicting_local_copy(ref, out, it, o, used):
                 ev(x, "contradicting copy", "major" if it.state or it.value else "critical", conflict)
         assert best is not None
         _, v, rd = best
@@ -12109,6 +12206,23 @@ def score_forms(ref: Reference, output_markdown: str) -> FormsResult:
             output_markdown = re.sub(
                 r"(?<![一-鿿ぁ-ヿ])([一-鿿ぁ-ヿ]+)(?:（○）|\(○\))",
                 lambda m: m[1] if m[1] in options else m[0],
+                output_markdown,
+            )
+    # A printed field-end dot can follow a leading checkbox and its
+    # option. Require the same literal separator on distinct text fields
+    # and keep any additional checkbox for the conflict check.
+    if "●:" in (output_markdown or ""):
+        captions = {tuple(word_keys(it.label)) for it in ref.items if it.kind == "text"}
+        dotted = {
+            tuple(word_keys(line.rstrip()[:-2]))
+            for line in output_markdown.splitlines()
+            if line.rstrip().endswith("●:")
+        }
+        if len(captions & dotted) >= 3:
+            options = {it.label.rsplit(": ", 1)[-1] for it in ref.items if it.kind == "box"}
+            output_markdown = re.sub(
+                r"(?m)^([ \t]*(?:- )?\[[xX ]\][ \t]+([\w-]+(?: [\w-]+){0,3})[ \t]+)●(?=[ \t]*(?:$|\[|[☐☑✓]))",
+                lambda m: m[1] if m[2] in options else m[0],
                 output_markdown,
             )
     inline_labels = _inline_control_labels(ref) if _TEXT_CONTROL.search(output_markdown or "") else None

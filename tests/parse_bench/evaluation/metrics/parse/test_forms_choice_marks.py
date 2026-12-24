@@ -245,3 +245,32 @@ def test_paired_input_labels_above_two_marks_identify_the_alternative() -> None:
         md + "\n[x] [ ] Unknown",
     ):
         assert score_forms(ref, bad).score < 1
+
+
+def test_superscript_tick_over_a_printed_outline_belongs_to_the_preceding_label() -> None:
+    options = [(["Status", "Full-time"], True), (["Status", "Part-time"], False)]
+    text = "Status\n☐ Full-time<sup>✓</sup> ☐ Part-time"
+    assert not errors(text, options)
+    assert errors(text.replace("☐ Part-time", "☒ Part-time"), options) == ["box state flipped"]
+    for bad in (
+        "[ ] Full-time<sup>✓</sup> ☐ Part-time",
+        "☐ Full-time<sup>2</sup> ☐ Part-time",
+        "☐ Full-time ☐ Part-time<sup>✓</sup>",
+    ):
+        assert errors("Status\n" + bad, options)
+
+
+def test_repeated_field_dots_are_not_a_second_selected_checkbox() -> None:
+    options: list[tuple[str | list[str], bool | str]] = [
+        ("Name", ""),
+        ("Phone", ""),
+        ("Email", ""),
+        (["Language", "French"], False),
+        (["Language", "German"], False),
+    ]
+    prompts = "Name ●:\nPhone ●:\nEmail ●:\n"
+    text = "Language\n[ ] French\n[ ] German ●"
+    assert not errors(prompts + text, options)
+    assert "unchecked state lost" in errors(text, options)
+    assert "unchecked state lost" in errors(prompts + text + " [x]", options)
+    assert "box state flipped" in errors(prompts + text.replace("[ ] German", "[x] German"), options)

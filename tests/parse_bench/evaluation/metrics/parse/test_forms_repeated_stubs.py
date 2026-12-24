@@ -40,3 +40,32 @@ def test_mark_at_end_of_first_cell_can_belong_to_second_binary_option() -> None:
     assert {e.label for e in flipped.events if e.charged and e.kind == "box state flipped"} == {"No", "Yes"}
     assert score_forms(ref, text.replace("No [x]", "No")).score < 1
     assert score_forms(ref, text.replace("Yes", "Yes [ ]")).score < 1
+
+
+def test_wrapped_subtotal_is_neither_a_detail_row_nor_its_footnote() -> None:
+    cols = ["1 Day", "2 Type", "3 Rate", "4 Tax", "5 Balance"]
+    table = {
+        "type": "table",
+        "columns": cols,
+        "rows": [[{"items": [{"type": "field", "field": "text", "isEmpty": True}]} for _ in cols]],
+    }
+    caption = "Total due for the year from column 4"
+    total = {"type": "field", "field": "text", "label": "ii " + caption, "value": "37.60"}
+    ref = reference_from_tree([{"page_number": 1, "items": [table, total]}])
+    ref.page_text = f"{caption} (enter here ► ii\nless any prior payments) 8"
+    head = "<table><tr>" + "".join(f"<th>{c}</th>" for c in cols) + "</tr>"
+    body = "<tr>" + "<td></td>" * len(cols) + "</tr>"
+    footer = (
+        f'<tr><td colspan="2">{caption} (enter here less any prior payments) <sup>8</sup></td>'
+        "<td></td><td>37.60</td><td>ii</td></tr></table>"
+    )
+    assert score_forms(ref, head + body + footer).score == 1
+    missing = score_forms(ref, head + footer).events
+    assert len(missing) == len(cols) and all(e.kind.startswith("empty field omitted") for e in missing)
+    for bad in (
+        footer.replace("37.60", "93.75"),
+        footer.replace("ii", "iii"),
+        footer.replace("<td></td>", "<td>13.00</td>"),
+        footer.replace("prior", "future"),
+    ):
+        assert score_forms(ref, head + body + bad).score < 1
