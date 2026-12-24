@@ -9,9 +9,12 @@ import pytest
 
 from parse_bench.evaluation.metrics.parse.forms_v2 import (
     FLOOR,
+    Item,
+    Reference,
     forms_reference,
     forms_v2_applies,
     forms_v2_metrics,
+    locate,
     read_output,
     reference_from_rules,
     reference_from_tree,
@@ -323,6 +326,23 @@ def test_value_found_elsewhere_does_not_count():
     assert len(lines) == len(md.split("\n"))
     assert kinds(md).count("value of another field") == len(values)
     assert score(md) < 0.75
+
+
+def test_repeated_captions_do_not_inherit_the_row_heading_constraint_or_owner() -> None:
+    ref = Reference(
+        [Item("anchor", "Employer", role="rowhead"), Item("text", "Employer"), Item("text", "Employer")], [], "rules"
+    )
+    out = read_output("Previous Employer: Alex\nCurrent Employer: Don")
+    placed, _ = locate(ref, out)
+    assert [o.item if o else None for o in placed] == [None, 1, 2]
+
+
+def test_one_fuzzy_word_can_keep_an_incomplete_caption_at_the_location_threshold() -> None:
+    ref = Reference([Item("text", "State code at HQ", "122")], [], "rules")
+    placed, _ = locate(ref, read_output("Stete code: 122"))
+    assert placed[0] is not None
+    missing, _ = locate(ref, read_output("Stte code: 122"))
+    assert missing == [None]
 
 
 def test_repeated_captions_follow_their_section():

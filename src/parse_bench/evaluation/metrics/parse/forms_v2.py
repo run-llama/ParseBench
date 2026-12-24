@@ -72,6 +72,7 @@ import unicodedata
 from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from functools import cached_property
 from typing import Any
 
 from parse_bench.schemas.evaluation import MetricValue
@@ -106,6 +107,7 @@ CAPTION_BONUS = 0.05  # chain preference for caption-like occurrences (cell star
 SHORT_CAPTION = 2.0  # captions lighter than this (one or two words) ...
 PROSE_TOKENS = 12  # ... found inside a line longer than this, not caption-like ...
 PROSE_FACTOR = 0.3  # ... weigh this much in the chain
+MIN_FUZZY_LENGTH = 5
 FUZZY_TOKEN = 0.5  # credit of a caption word found with one misread letter
 REORDER_GAIN = 2.0  # a form table's rows are taken as reordered when matching them out of order gains this much
 REORDER_RATIO = 1.5  # ... and this share over the order-preserving match
@@ -471,6 +473,20 @@ class Out:
     tcell: list[int]  # cell of each token
     cells: list[Cell]
     grids: list[list[list[int]]]  # per output table: rows of cell indices
+    # Captions are revisited during shielding, location and duplicate detection.
+    # Cache only coordinates and scores. Each item modifies its own occurrences.
+    candidates: dict[tuple[tuple[str, ...], bool], list[tuple[int, int, float]]] = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
+
+    @cached_property
+    def line_positions(self) -> dict[tuple[str, ...], list[int]]:
+        """Index non-table lines only when numbered subfields need a complete caption."""
+        positions: dict[tuple[str, ...], list[int]] = {}
+        for i, c in enumerate(self.cells):
+            if c.table < 0:
+                positions.setdefault(tuple(word_keys(c.text)), []).append(i)
+        return positions
 
 
 _HTML_TABLE = _rx(r"<table(?:[ \t\n][^>]*)?>([\s\S]*?)</table[ \t]*>", re.IGNORECASE)
@@ -1343,7 +1359,7 @@ def _tok_sim(a: str, b: str) -> float:
     """1 for equal words, FUZZY_TOKEN for long words one edit apart (a misread letter), else 0."""
     if a == b:
         return 1.0
-    if len(a) >= 5 and len(b) >= 5 and _one_edit(a, b):
+    if len(a) >= MIN_FUZZY_LENGTH and len(b) >= MIN_FUZZY_LENGTH and _one_edit(a, b):
         return FUZZY_TOKEN
     return 0.0
 
@@ -1378,18 +1394,18 @@ def _window_hits(p: Sequence[str], w: Sequence[float], h: Sequence[str]) -> tupl
     return best[0][0], hits
 
 
-def _window_bound(out: Out, cell: int) -> int:
+def _window_bound(out: Out, cell: int, limit: int) -> int:
     """End (exclusive) of the tokens a caption starting in ``cell`` may span: its cell, or for a text line
     the lines that follow it (captions wrap)."""
     c = out.cells[cell]
     if c.table >= 0:
-        return c.last + 1
+        return min(c.last + 1, limit)
     end = c.last + 1
     nxt = cell + 1
-    while nxt < len(out.cells) and out.cells[nxt].table < 0:
+    while end < limit and nxt < len(out.cells) and out.cells[nxt].table < 0:
         end = out.cells[nxt].last + 1
         nxt += 1
-    return end
+    return min(end, limit)
 
 
 def _starts_cell(out: Out, j: int) -> bool:
@@ -1403,6 +1419,9 @@ def _candidates(
     """Occurrences of a caption; ``at_start``: only where a cell or line starts (table row headers)."""
     if not phrase:
         return []
+    caption = tuple(phrase), at_start
+    if caption in out.candidates:
+        return [Occ(item_idx, start, end, q) for start, end, q in out.candidates[caption]]
     w = [_weight(k) for k in phrase]
     total = sum(w)
     strong = [a for a in range(len(phrase)) if w[a] == 1.0] or list(range(len(phrase)))
@@ -1422,10 +1441,20 @@ def _candidates(
     # Reusing their exact match result changes neither candidates nor scores.
     matches: dict[tuple[str, ...], tuple[float, int, int]] = {}
     for s in starts:
-        e = min(s + len(phrase) + WINDOW_SLACK, _window_bound(out, out.tcell[s]))
+        e = _window_bound(out, out.tcell[s], s + len(phrase) + WINDOW_SLACK)
         window = [out.toks[x].key if not out.toks[x].box else "\u0001" for x in range(s, e)]
         key = tuple(window)
         if key not in matches:
+            # Even without enforcing order, short missing tokens contribute
+            # nothing and longer ones can receive at most a fuzzy match.
+            present = set(window)
+            possible = sum(
+                weight if k in present else weight * FUZZY_TOKEN if len(k) >= MIN_FUZZY_LENGTH else 0.0
+                for k, weight in zip(phrase, w, strict=True)
+            )
+            if possible < total * (LOCATE_Q - 1e-9):
+                matches[key] = (0.0, -1, -1)
+                continue
             matches[key] = _window_match(phrase, w, window)
         got, first, last = matches[key]
         q = got / total if total else 0.0
@@ -1440,6 +1469,7 @@ def _candidates(
         if all(o.end < k.start or o.start > k.end for k in kept):
             kept.append(o)
     kept.sort(key=lambda o: (o.start, o.end))
+    out.candidates[caption] = [(o.start, o.end, o.q) for o in kept]
     return kept
 
 
@@ -6509,7 +6539,7 @@ def _rule_subfield_reading(it: Item, out: Out) -> tuple[bool, Reading | None]:
         return False, None
     code = bool(it.location and it.location.code_entry)
     heading = word_keys(f"{path[1]} {path[3]}")
-    heads = [i for i, c in enumerate(out.cells) if c.table < 0 and word_keys(c.text) == heading]
+    heads = out.line_positions.get(tuple(heading), [])
     if len(heads) != 1:
         return code and bool(heads), None
     numbered = False
