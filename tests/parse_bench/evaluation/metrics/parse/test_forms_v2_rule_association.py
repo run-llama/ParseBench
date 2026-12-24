@@ -730,3 +730,128 @@ def test_two_row_grid_cannot_override_a_conflicting_section(scope_kind: str) -> 
         "<tr><td></td><td>Italy</td></tr></table>"
     )
     assert score_forms(ref, output).score < 1
+
+
+def test_split_option_rules_cannot_swap_marks_between_abbreviated_questions() -> None:
+    questions = ["Warehouse access (during the day)", "Building occupancy", "Loading area where available"]
+    rules = [
+        field([question, option], i != 0 and option == "Open", "checkbox")
+        for i, question in enumerate(questions)
+        for option in ("Open", "Closed")
+    ]
+    rules += [field([questions[i], "Not applicable"], i == 0, "checkbox") for i in (0, 2)]
+    ref = reference_from_rules(rules)
+    assert ref is not None
+    text = (
+        "14 Warehouse access Open [ ] Closed [ ] ▶ Not applicable [x]\n"
+        "15 Building occupancy Open [x] Closed [ ]\n"
+        "16 Loading area Open [x] Closed [ ] ▶ Not applicable [ ]"
+    )
+    assert score_forms(ref, text).score == 1
+    swapped = text.replace("applicable [ ]", "applicable [x]").replace("applicable [x]", "applicable [ ]", 1)
+    assert [e.kind for e in score_forms(ref, swapped).events if e.charged] == ["box state flipped"] * 2
+    for missing in ("Not applicable", ""):
+        result = score_forms(ref, text.replace("Not applicable [x]", missing))
+        assert [ref.items[e.item].ctx for e in result.events if e.charged] == [questions[0]]
+        assert not any(e.kind == "box state flipped" for e in result.events)
+
+
+@pytest.mark.parametrize("layout", ["pipe", "plain"])
+def test_rating_headers_bind_marks_by_unique_column_and_caption(layout: str) -> None:
+    options = ["Excellent", "Very good", "Good", "Poor"]
+    rules = [
+        field([row, option], option == selected, "checkbox")
+        for row, selected in [("1. Find a seat", "Very good"), ("2. Open the door", "Good")]
+        for option in options
+    ]
+    ref = reference_from_rules(rules)
+    assert ref is not None
+    text = (
+        "| Task | Exc. | V. good | Good | Poor |\n"
+        "| Find a seat, such as a bench | [ ] | [x] | [ ] | [ ] |\n"
+        "| Open the door | [ ] | [ ] | [x] | [ ] |"
+    )
+    if layout == "plain":
+        text = text.replace("|", "")
+    assert score_forms(ref, text).score == 1
+    for wrong in (
+        text.replace("V. good", "Good"),
+        text.replace("Open the door", "1. Open the door"),
+        text.replace("[x]", "", 1),
+        text.replace("Find a seat, such as a bench", "Open the door"),
+        text.replace("[x]", "[ ]", 1),
+        text.replace("V. good", "TEMP").replace("Good", "V. good").replace("TEMP", "Good"),
+    ):
+        assert score_forms(ref, wrong).score < 1
+
+
+def test_wrapped_prompt_tail_does_not_make_final_option_missing() -> None:
+    rules = [
+        field([q, opt], False, "checkbox")
+        for q in ["Window locks (if installed)", "Door locks where available"]
+        for opt in ["Open", "Closed"]
+    ]
+    rules += [
+        field(["Window locks (if installed)", "Not fitted"], True, "checkbox"),
+        field(["Door locks where available", "Not fitted"], False, "checkbox"),
+    ]
+    ref = reference_from_rules(rules)
+    assert ref is not None
+    text = (
+        "Window locks Open [ ] Closed [ ]\n(if installed) Not fitted [x]\n"
+        "Door locks where Open [ ] Closed [ ]\navailable Not fitted [ ]"
+    )
+    assert score_forms(ref, text).score == 1
+
+
+def test_separate_rating_header_cannot_cross_an_intervening_heading() -> None:
+    ref = reference_from_rules(
+        [
+            field([q, option], option == "High", "checkbox")
+            for q in ("1. Transport costs", "2. Food costs")
+            for option in ("Low", "Medium", "High")
+        ]
+    )
+    assert ref is not None
+    header = "<table><tr><th>Low</th><th>Medium</th><th>High</th></tr></table>\n"
+    body = "| 1. Transport costs | ○ | ○ | ✓ |\n| 2. Food costs | ○ | ○ | ✓ |"
+    assert score_forms(ref, header + body).score == 1
+    assert score_forms(ref, header + body.replace("○", r"$\bigcirc$").replace("✓", "○ ✓")).score == 1
+    assert score_forms(ref, header + body.replace("✓", "[x] [ ]")).score < 1
+    assert score_forms(ref, header + "## Next form\n" + body).score < 1
+    assert score_forms(ref, header + body.replace("✓", "○", 1)).score < 1
+
+
+def test_scoped_dotted_fields_do_not_borrow_the_next_printed_number() -> None:
+    section = "Part 2. Shipment"
+    ref = reference_from_rules(
+        [
+            field([section, "3.c. Carton number"], "8"),
+            field([section, "4.a. Tracking number"], ""),
+            field([section, "4.d."], ""),
+        ]
+    )
+    assert ref is not None
+    text = (
+        "## Part 2. Shipment\n3.c. Carton number 6.a. Tracking number\n4.d.\n5.a. Tracking number\n4.a. Tracking number"
+    )
+    result = score_forms(ref, text)
+    assert [(e.label, e.kind) for e in result.events if e.charged] == [("3.c. Carton number", "value lost")]
+    bad = score_forms(ref, text.replace("4.d.", "4.d. 55"))
+    assert any(e.kind == "invented value" and e.label == "4.d." for e in bad.events)
+
+
+def test_scoped_dotted_fields_keep_compact_ids_distinct() -> None:
+    section = "Part 2. Shipment"
+    ref = reference_from_rules(
+        [
+            field([section, "3.a. Carton number"], "8"),
+            field([section, "4.a. Carton number"], ""),
+            field([section, "4.d."], ""),
+        ]
+    )
+    assert ref is not None
+    text = "Part 2. Shipment\n- **[3a] Carton number**: 8\n- **[4a] Carton number**:\n- **[4d]**:\n- **[5a] Notes**:"
+    assert score_forms(ref, text).score == 1
+    assert score_forms(ref, text.replace("[3a]", "[3b]")).score < 1
+    assert score_forms(ref, text.replace("[4d]**:", "[4d]**: 19")).score < 1

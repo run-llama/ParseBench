@@ -61,16 +61,16 @@ _Top 10 by Overall score. For the full sortable, filterable leaderboard, see [pa
 
 | Rank | Provider | Category | Overall | Text | Formatting | Tables | Charts | Visual Ground. | Forms | ¢ / Page |
 |---:|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| 1 | LlamaParse (Agentic Plus) | Document Parsers | 92.43 | 90.92 | 94.47 | 94.93 | 94.00 | 91.12 | 89.15 | 2.50¢ |
-| 2 | LlamaParse (Agentic) | Document Parsers | 90.26 | 90.60 | 94.24 | 92.40 | 83.60 | 91.33 | 89.39 | 1.00¢ |
-| 3 | Reducto (r-1) | Document Parsers | 88.53 | 88.88 | 92.69 | 91.11 | 78.65 | 92.82 | 87.05 | 1.00¢ |
-| 4 | LlamaParse (Cost Effective) | Document Parsers | 88.39 | 88.10 | 93.36 | 90.05 | 80.28 | 90.02 | 88.51 | 0.30¢ |
-| 5 | Claude Opus 5.5 | Vision Models | 87.74 | 92.95 | 89.40 | 94.29 | 74.24 | 88.86 | 86.72 | 6.49¢ |
-| 6 | Gemini 4 argon (low) | Vision Models | 86.23 | 89.87 | 89.24 | 92.93 | 68.22 | 91.22 | 85.88 | 2.68¢ |
-| 7 | OCRia-1 | Open Weight | 86.02 | 88.04 | 91.61 | 86.35 | 77.66 | 87.22 | 85.21 | — |
-| 8 | Reducto | Document Parsers | 85.66 | 81.83 | 82.55 | 85.14 | 89.47 | 86.66 | 88.30 | 3.00¢ |
-| 9 | Extend (Parse 2) | Document Parsers | 84.93 | 80.27 | 83.40 | 84.27 | 85.27 | 87.18 | 89.21 | 2.50¢ |
-| 10 | Pulse (Ultra 2) | Document Parsers | 84.64 | 86.17 | 88.70 | 84.85 | 86.89 | 77.05 | 84.19 | 1.50¢ |
+| 1 | LlamaParse (Agentic Plus) | Document Parsers | 92.49 | 90.92 | 94.47 | 95.24 | 94.00 | 91.12 | 89.17 | 2.50¢ |
+| 2 | LlamaParse (Agentic) | Document Parsers | 90.29 | 90.60 | 94.24 | 92.57 | 83.60 | 91.33 | 89.42 | 1.00¢ |
+| 3 | Reducto (r-1) | Document Parsers | 88.56 | 88.88 | 92.69 | 91.24 | 78.65 | 92.82 | 87.08 | 1.00¢ |
+| 4 | LlamaParse (Cost Effective) | Document Parsers | 88.41 | 88.10 | 93.36 | 90.17 | 80.28 | 90.02 | 88.54 | 0.30¢ |
+| 5 | Claude Opus 5.5 | Vision Models | 87.81 | 92.95 | 89.40 | 94.63 | 74.24 | 88.86 | 86.75 | 6.49¢ |
+| 6 | Gemini 4 argon (low) | Vision Models | 86.25 | 89.87 | 89.24 | 93.04 | 68.22 | 91.22 | 85.92 | 2.68¢ |
+| 7 | OCRia-1 | Open Weight | 86.06 | 88.04 | 91.61 | 86.57 | 77.66 | 87.22 | 85.25 | — |
+| 8 | Reducto | Document Parsers | 85.67 | 81.83 | 82.55 | 85.20 | 89.47 | 86.66 | 88.33 | 3.00¢ |
+| 9 | Extend (Parse 2) | Document Parsers | 85.00 | 80.27 | 83.40 | 84.55 | 85.27 | 87.18 | 89.31 | 2.50¢ |
+| 10 | Pulse (Ultra 2) | Document Parsers | 84.69 | 86.17 | 88.70 | 85.09 | 86.89 | 77.05 | 84.21 | 1.50¢ |
 <!-- LEADERBOARD-V2:END -->
 
 Verified rows are re-scored from their published outputs in [ParseBench-2-results](https://huggingface.co/datasets/llamaindex/ParseBench-2-results) whenever the scorers change (see [leaderboard/README.md](leaderboard/README.md)); rows marked † carry the scores reported in the ParseBench 2 paper until their outputs are published. Systems that do not score all six dimensions are not ranked. To add an open-weight model to the [Hugging Face leaderboard](https://huggingface.co/datasets/llamaindex/ParseBench-2), see [Submit Results to the Leaderboard](https://huggingface.co/datasets/llamaindex/ParseBench-2#submit-results-to-the-leaderboard).

@@ -16,6 +16,7 @@ from concurrent.futures import (
 from concurrent.futures import (
     wait as futures_wait,
 )
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -158,6 +159,14 @@ def _next_only_result(
     return result
 
 
+@dataclass(frozen=True)
+class _ResultFile:
+    """Keep enough identity to report a failed task even if the worker cannot reopen its input."""
+
+    path: Path
+    identity: dict[str, Any]
+
+
 # Module-level worker function for ProcessPoolExecutor (must be picklable)
 def _evaluate_single_worker(
     inference_result_dict: dict[str, Any],
@@ -172,6 +181,7 @@ def _evaluate_single_worker(
     grits_pair_workers: int = 1,
     next_metrics: bool = False,
     next_only: bool = False,
+    result_path: Path | None = None,
 ) -> dict[str, Any]:
     """
     Worker function for parallel evaluation using ProcessPoolExecutor.
@@ -181,7 +191,8 @@ def _evaluate_single_worker(
     2. Create evaluators locally (they can't be pickled)
     3. Return a dict (not Pydantic model)
 
-    :param inference_result_dict: Serialized InferenceResult
+    :param inference_result_dict: Serialized InferenceResult or just its identity when result_path is set
+    :param result_path: Validated result to load inside the worker for file-backed tasks
     :param test_case_dict: Serialized TestCase
     :param test_case_type: Type of test case ("parse", "layout_detection", etc.)
     :param eval_mode: "multi_task", True (cross_eval), or False (normal)
@@ -214,7 +225,17 @@ def _evaluate_single_worker(
 
     try:
         # Deserialize inputs
-        inference_result = InferenceResult.model_validate(inference_result_dict)
+        if result_path is not None:
+            with result_path.open(encoding="utf-8") as stream:
+                inference_result = InferenceResult.model_validate(json.load(stream))
+            if (
+                inference_result.request.example_id != inference_result_dict["request"]["example_id"]
+                or inference_result.pipeline_name != inference_result_dict["pipeline_name"]
+                or inference_result.product_type != inference_result_dict["product_type"]
+            ):
+                raise ValueError(f"Result identity changed during evaluation: {result_path}")
+        else:
+            inference_result = InferenceResult.model_validate(inference_result_dict)
 
         # Deserialize test case based on type
         test_case: ExtractTestCase | LayoutDetectionTestCase | ParseTestCase
@@ -849,7 +870,14 @@ class EvaluationRunner:
         qa_evaluation_tasks: list[tuple[InferenceResult, ParseTestCase, QAEvaluator]] = []
         # (inference_result, test_case, evaluator, eval_mode)
         # eval_mode: True = cross_eval, False = normal, "multi_task" = multi-task eval
-        non_qa_evaluations: list[tuple[InferenceResult, TestCase, Any, bool | str]] = []
+        non_qa_evaluations: list[tuple[InferenceResult | _ResultFile, TestCase, Any, bool | str]] = []
+
+        # Workers build their own default evaluators, so multi_task documents run in the pool only when this
+        # runner's evaluators are the defaults (an extension may have registered its own).
+        pool_multi_task = (
+            type(self._evaluators.get("parse")) is ParseEvaluator
+            and type(self._evaluators.get("layout_detection")) is LayoutDetectionEvaluator
+        )
 
         # First pass: collect all evaluations and separate QA from non-QA
         for result_file in result_files:
@@ -880,6 +908,20 @@ class EvaluationRunner:
                         )
                     continue
 
+            # PB2 results can contain gigabytes of nested provider data in one subset.
+            # Match with the validated result, then let each worker read its own file.
+            # QA and custom multi-task evaluators still use the in-process object.
+            queued: InferenceResult | _ResultFile = inference_result
+            if self.next_only:
+                queued = _ResultFile(
+                    result_file,
+                    {
+                        "request": {"example_id": inference_result.request.example_id},
+                        "pipeline_name": inference_result.pipeline_name,
+                        "product_type": inference_result.product_type,
+                    },
+                )
+
             # Check for cross-evaluation: PARSE result against LAYOUT_DETECTION tests
             is_cross_eval_candidate = is_cross_eval_allowed and inference_result.product_type == ProductType.PARSE
 
@@ -904,7 +946,7 @@ class EvaluationRunner:
 
                 # Add one evaluation task per matched test case (per page)
                 for test_case in matched_test_cases:
-                    non_qa_evaluations.append((inference_result, test_case, evaluator, True))  # True = is_cross_eval
+                    non_qa_evaluations.append((queued, test_case, evaluator, True))  # True = is_cross_eval
                 continue
 
             # Regular matching: one inference result may serve several rule groups.
@@ -943,7 +985,7 @@ class EvaluationRunner:
                         and parse_evaluator is not None
                         and parse_evaluator.can_evaluate(inference_result, test_case)
                     ):
-                        non_qa_evaluations.append((inference_result, test_case, parse_evaluator, False))
+                        non_qa_evaluations.append((queued, test_case, parse_evaluator, False))
                     continue
 
                 is_qa_test = isinstance(test_case, ParseTestCase) and test_case.qa_config is not None
@@ -983,7 +1025,9 @@ class EvaluationRunner:
                         # Multi-task evaluation: split rules and run both evaluators
                         # Use None evaluator as marker; actual evaluators called
                         # in _evaluate_multi_task
-                        non_qa_evaluations.append((inference_result, test_case, None, "multi_task"))
+                        non_qa_evaluations.append(
+                            (queued if pool_multi_task else inference_result, test_case, None, "multi_task")
+                        )
                         continue
 
                     # Check for cross-evaluation: PARSE result against LayoutDetectionTestCase
@@ -1003,9 +1047,7 @@ class EvaluationRunner:
                                 )
                             continue
                         # Mark this as cross-evaluation for special handling later
-                        non_qa_evaluations.append(
-                            (inference_result, test_case, evaluator, True)
-                        )  # True = is_cross_eval
+                        non_qa_evaluations.append((queued, test_case, evaluator, True))  # True = is_cross_eval
                     else:
                         result_product_type = inference_result.product_type.value
                         evaluator = self._evaluators.get(result_product_type)
@@ -1027,9 +1069,7 @@ class EvaluationRunner:
                                     f"example_id: {inference_result.request.example_id})"
                                 )
                             continue
-                        non_qa_evaluations.append(
-                            (inference_result, test_case, evaluator, False)
-                        )  # False = not cross-eval
+                        non_qa_evaluations.append((queued, test_case, evaluator, False))  # False = not cross-eval
 
         # Score test cases with no inference result as blank output (0.0).
         # Without this, tools that fail to parse hard documents have those
@@ -1186,12 +1226,6 @@ class EvaluationRunner:
             # Separate multi_task evaluations from parallelizable evaluations
             # Multi_task requires instance methods (_evaluate_multi_task, _evaluators)
             # that cannot be pickled and sent to worker processes
-            # Workers build their own default evaluators, so multi_task documents run in the pool only when this
-            # runner's evaluators are the defaults (an extension may have registered its own).
-            pool_multi_task = (
-                type(self._evaluators.get("parse")) is ParseEvaluator
-                and type(self._evaluators.get("layout_detection")) is LayoutDetectionEvaluator
-            )
             multi_task_evaluations = [
                 (inf, tc, ev, mode)
                 for inf, tc, ev, mode in non_qa_evaluations
@@ -1205,6 +1239,7 @@ class EvaluationRunner:
 
             # Process multi_task evaluations in main process (cannot be parallelized)
             for inf_result, tc, _, _ in multi_task_evaluations:
+                assert isinstance(inf_result, InferenceResult)
                 eval_result = self._evaluate_single(inf_result, tc, None, "multi_task")
                 evaluation_results.append(eval_result)
                 if eval_result.success:
@@ -1243,11 +1278,17 @@ class EvaluationRunner:
                         int,
                         bool,
                         bool,
+                        Path | None,
                     ]
                 ] = []
                 for inf_result, tc, _eval_obj, mode in parallelizable_evaluations:
                     # Serialize inference result and test case to dicts
-                    inf_dict = inf_result.model_dump()
+                    if isinstance(inf_result, _ResultFile):
+                        inf_dict = inf_result.identity
+                        result_path = inf_result.path
+                    else:
+                        inf_dict = inf_result.model_dump()
+                        result_path = None
                     tc_dict = tc.model_dump()
 
                     # Determine test case type
@@ -1264,7 +1305,7 @@ class EvaluationRunner:
                     if mode is True:  # cross_eval
                         eval_type = "layout_detection"
                     else:
-                        eval_type = inf_result.product_type.value
+                        eval_type = str(inf_dict["product_type"])
 
                     worker_tasks.append(
                         (
@@ -1280,6 +1321,7 @@ class EvaluationRunner:
                             grits_pair_workers,
                             self.next_metrics,
                             self.next_only,
+                            result_path,
                         )
                     )
 

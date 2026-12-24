@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import weakref
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
@@ -79,3 +80,38 @@ def test_pipeline_filter_ignores_ancestor_names(tmp_path: Path, monkeypatch: pyt
     # pipeline's absent page as blank instead of scoring beta's perfect output.
     assert {result.pipeline_name for result in summary.per_example_results} == {"alpha"}
     assert summary.aggregate_metrics["avg_text_next"] == 0.0
+
+
+def test_next_only_releases_provider_payloads_before_dispatch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A whole subset of parsed provider responses can exhaust the runner before workers start."""
+    cases = tmp_path / "cases" / "g"
+    cases.mkdir(parents=True)
+    (cases / "doc.pdf").write_bytes(b"%PDF-1.4 dummy")
+    (cases / "doc.test.json").write_text(
+        json.dumps({"expected_markdown": "Revenue rose by 20 percent."}), encoding="utf-8"
+    )
+    outputs = tmp_path / "outputs"
+    for pipeline in ("alpha", "beta", "gamma"):
+        _write_result(outputs / pipeline / "g" / "doc.result.json", pipeline)
+
+    runner = EvaluationRunner(outputs, tmp_path / "cases", next_only=True)
+    load = runner._load_inference_result
+    seen: list[weakref.ReferenceType[InferenceResult]] = []
+
+    def track(path: Path) -> InferenceResult:
+        result = load(path)
+        assert result is not None
+        seen.append(weakref.ref(result))
+        return result
+
+    def pool(max_workers: int) -> ThreadPoolExecutor:
+        # The loop may still hold its last document. Earlier documents belong on disk.
+        assert len(seen) == 3 and all(ref() is None for ref in seen[:-1])
+        return ThreadPoolExecutor(max_workers=max_workers)
+
+    monkeypatch.setattr(runner, "_load_inference_result", track)
+    monkeypatch.setattr(runner_mod, "ProcessPoolExecutor", pool)
+    summary = runner.run_evaluation(use_rich=False, max_workers=1)
+    assert summary.successful == 3
+    assert {r.pipeline_name for r in summary.per_example_results} == {"alpha", "beta", "gamma"}
+    assert summary.aggregate_metrics["avg_text_next"] == pytest.approx(1.0)
