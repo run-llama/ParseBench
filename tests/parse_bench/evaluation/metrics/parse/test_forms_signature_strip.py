@@ -12,15 +12,16 @@ def test_joint_strip_keeps_date_and_signature_inventions_separate() -> None:
     ]
     ref = forms_reference(
         {
-            "printed_text": title + " " + instruction,
+            "printed_text": title + " " + instruction + " End of form",
             "field_locations": {"d": {"shared_signature": True, "until": instruction}},
         },
         fields,
     )
     assert ref
-    output = f"**{title}** [___]\n{instruction}"
+    output = f"**{title}** [___]\n{instruction}\nEnd of form"
     assert score_forms(ref, render_reference(ref)).score == 1
     assert score_forms(ref, output).score == 1
+    assert score_forms(ref, output + "\nSignature: Not Signed").score == 1
     for replacement, bad in [
         ("03.04.2025", {0}),
         ("[signed]", {1}),
@@ -33,6 +34,16 @@ def test_joint_strip_keeps_date_and_signature_inventions_separate() -> None:
         output.replace("7 Date, signature(s)", "7 Date"),
         output.replace("7 Date", "8 Date"),
         output.replace("7 Date", "7 [signed] Date"),
+        output + "\n7 Date: 03.04.2025",
+        output + "\n7 Signature(s): Pat Green 03.04.2025",
+        output + "\nSignature(s): Pat Green 03.04.2025",
+    ]:
+        assert score_forms(ref, wrong).score < 1
+    for wrong in [
+        output + "\nSignature(s): Pat Green",
+        output + "\nSignature: Pat Green",
+        output + "\nSignature(s): [signed]",
+        output.removesuffix("\nEnd of form") + "\nSignature: [signature: Alex Doe]",
         output + "\n[signature: Pat Green]",
         "7 [signed]\n" + output,
         output + "\n7 Signature(s): Pat Green",
@@ -40,4 +51,5 @@ def test_joint_strip_keeps_date_and_signature_inventions_separate() -> None:
         output + "\n7\nSignature(s): Pat Green",
         "[signed]\n" + output,
     ]:
-        assert score_forms(ref, wrong).score < 1
+        result = score_forms(ref, wrong)
+        assert [(e.item, e.kind) for e in result.events if e.charged] == [(1, "signature invented")]

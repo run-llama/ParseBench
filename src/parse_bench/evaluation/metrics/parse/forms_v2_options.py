@@ -247,9 +247,9 @@ def _id_column_marks(out: Out, ids: dict[str, int]) -> dict[int, int]:
 
 
 def option_identifiers(ref: Reference, out: Out) -> tuple[dict[int, Reading | None], dict[int, int]]:
-    """Read leading marks and identifier slots within a single table answer."""
+    """Read leading marks and identifier slots under a printed set of choices."""
     groups: dict[str, list[int]] = {}
-    if ref.source != "rules" or not ref.page_text or not out.grids:
+    if ref.source != "rules" or not ref.page_text:
         return {}, {}
     for x, it in enumerate(ref.items):
         if it.kind == "box" and it.ctx and not it.location and it.table < 0:
@@ -276,6 +276,37 @@ def option_identifiers(ref: Reference, out: Out) -> tuple[dict[int, Reading | No
             rendered.count(s.casefold()) != 1 for s in [title, *choices[:-1]]
         ):
             continue
+        # On separate lines each leading mark owns the option. A second
+        # mark after its complete identifier caption belongs to that input.
+        starts = [i for i, c in enumerate(out.cells) if c.table < 0 and word_keys(c.text) == word_keys(title)]
+        if len(starts) == 1:
+            lines = out.cells[starts[0] + 1 : starts[0] + 1 + len(xs)]
+            headings = [word_keys(s) for s in captions]
+            if len(lines) == len(xs) and all(
+                c.table < 0
+                and c.last - c.first >= len(h)
+                and out.toks[c.first].box
+                and [t.key for t in out.toks[c.first + 1 : c.first + 1 + len(h)]] == h
+                for c, h in zip(lines, headings, strict=True)
+            ):
+                for x, c, h in zip(xs[:-1], lines[:-1], headings[:-1], strict=True):
+                    entry_tokens = list(range(c.first + 1 + len(h), c.last + 1))
+                    glyphs = [t for t in entry_tokens if out.toks[t].box]
+                    if not glyphs and not (
+                        len(entry_tokens) == 1 and any(ch.isdigit() for ch in out.toks[entry_tokens[0]].key)
+                    ):
+                        continue
+                    marks[x] = c.first
+                    text = c.text[out.toks[entry_tokens[0]].start :].strip()
+                    readings[x + 1] = Reading(
+                        entry_tokens,
+                        text,
+                        stacked_code=out.toks[entry_tokens[0]].box != 2,
+                        # Multiple empty outlines can represent an empty character grid.
+                        contradicted=bool(
+                            glyphs and len(entry_tokens) > 1 and any(out.toks[t].box != 2 for t in entry_tokens)
+                        ),
+                    )
         # An empty square between the caption and the next leading mark
         # can fill an identifier slot. A checked mark cannot.
         mark = rf"([{CHECKED_CHARS}{UNCHECKED_CHARS}])\s*"

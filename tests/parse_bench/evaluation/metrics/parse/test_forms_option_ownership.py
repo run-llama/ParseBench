@@ -224,3 +224,30 @@ def test_omitting_a_binary_pair_does_not_shift_the_other_column() -> None:
     assert lost("", "[ ] No") == {1, 2, 8}
     assert lost("[x] [ ] No [x] Yes", "") == {1, 8}
     assert lost("[ ] No [ ] [x] Yes", "") == {2, 8}
+
+
+def test_option_mark_is_separate_from_a_mark_after_the_identifier_caption() -> None:
+    title = "Owner type"
+    rules = []
+    for label, value in [("Local", ""), ("Foreign", "A3019"), ("Other", None)]:
+        rules.append(
+            {"type": "form_field", "label": [title, label], "value_type": "checkbox", "value": label == "Foreign"}
+        )
+        if value is not None:
+            rules.append({"type": "form_field", "label": label + " Licence No.", "value": value})
+    ref = reference_from_rules(rules)
+    assert ref
+    ref.page_text = title + "\nLocal Licence No.\nForeign Licence No.\nOther"
+    text = title + "\n[ ] Local **Licence No.** [x]\n[x] Foreign **Licence No.** A3019\n[ ] Other"
+
+    def charged(md: str) -> set[str]:
+        return {e.label for e in score_forms(ref, md).events if e.charged}
+
+    assert charged(text) == {"Local Licence No."}
+    assert charged(text.replace("[ ] Local", "[x] Local")) == {"Local", "Local Licence No."}
+    assert charged(text.replace("[x] Foreign", "[ ] Foreign")) == {"Foreign", "Local Licence No."}
+    assert charged(text.replace("A3019", "[x] A3019")) == {"Local Licence No.", "Foreign Licence No."}
+    assert not charged(text.replace("[x]", "[ ]", 1))
+    assert charged(text.replace("[x]", "00", 1)) == {"Local Licence No."}
+    assert not charged(text.replace("[x]", "[ ]" * 7, 1))
+    assert charged(text.replace("[x]", "[ ][x][ ]", 1)) == {"Local Licence No."}

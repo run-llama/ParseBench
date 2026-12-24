@@ -1108,6 +1108,40 @@ def _anchored_years(ref: Reference, out: Out) -> dict[int, Reading | None]:
     return result
 
 
+def _detached_signatures(out: Out, words: list[str], code: str, label: str) -> dict[int, list[int]] | None:
+    """A detached signature on a unique strip may include its own caption or margin code."""
+    name = label.partition(" ")[2]
+    labels = (word_keys(name), word_keys(re.sub(r"\(\w+\)$", "", name)))
+    marker = r"\[(?:signed|signature:\s*[^\]]*[^\W_][^\]]*)\]"
+    detached: dict[int, list[int]] = {}
+    for c in out.cells:
+        if c.first > c.last:
+            continue
+        key, _, body = c.text.partition(":")
+        cue = word_keys(key)
+        if re.fullmatch(rf"\s*(?:{code}\s+)?{marker}\s*", c.text, re.I):
+            first = c.first + int(words[c.first] == code)
+        elif (cue[1:] if cue[:1] == [code] else cue) in labels:
+            # A second date on this line could also contradict the date slot.
+            if any(ch.isdigit() for ch in body):
+                return None
+            if body.strip().casefold() in {"not signed", "no signature", "nicht unterschrieben"}:
+                continue
+            parts = body.split()
+            signed = len(parts) == 2 and all(w.isalpha() and w[0].isupper() for w in parts)
+            if not signed and not re.fullmatch(marker, body.strip(), re.I):
+                continue
+            first = c.first + len(cue)
+        else:
+            continue
+        begin = c.first
+        if begin and words[begin - 1] == code and out.cells[out.tcell[begin - 1]].first == begin - 1:
+            begin -= 1
+        if first <= c.last:
+            detached[begin] = list(range(first, c.last + 1))
+    return detached
+
+
 def _joint_signature_strips(ref: Reference, out: Out) -> dict[int, Reading | None]:
     """A blank numbered strip has a date, a signature and one shared signing instruction."""
     result: dict[int, Reading | None] = {}
@@ -1150,11 +1184,15 @@ def _joint_signature_strips(ref: Reference, out: Out) -> dict[int, Reading | Non
         head = owners[0]
         tail = head + len(printed)
         before = [j for j in range(max(0, start - 12), start) if words[j] == code]
-        # Standalone margin numbers can repeat. A second numbered answer,
-        # including a detached date or signature prompt, breaks ownership.
+        detached = (
+            _detached_signatures(out, words, code, sig.label) if sum(t.kind == "sig" for t in ref.items) == 1 else {}
+        )
+        if detached is None:
+            continue
         row = before[-1] if before else start
         if any(
             c.first != row
+            and c.first not in detached
             and c.first <= c.last
             and words[c.first] == code
             and (c.last > c.first or words[c.first + 1 : c.first + 2] in (left[1:2], right[1:2]))
@@ -1169,6 +1207,7 @@ def _joint_signature_strips(ref: Reference, out: Out) -> dict[int, Reading | Non
             end = ends[0] + len(stop)
             if (
                 end < len(words)
+                and not (end in detached and detached[end][-1] == len(words) - 1)
                 and words[end : end + 1] != following[:1]
                 and words[end : end + 2] != paper[tail : tail + 2]
             ):
@@ -1190,13 +1229,8 @@ def _joint_signature_strips(ref: Reference, out: Out) -> dict[int, Reading | Non
         if tokens and words[tokens[0]].isdigit():
             size = 3 if len(tokens) >= 3 and all(words[t].isdigit() for t in tokens[:3]) else 1
         signed = tokens[size:]
-        # A detached explicit signature still contradicts a blank when
-        # this strip is the only signature field on the page.
-        if not signed and sum(item.kind == "sig" for item in ref.items) == 1:
-            for c in out.cells:
-                if re.fullmatch(r"\s*\[(?:signed|signature:\s*[^\]]*[^\W_][^\]]*)\]\s*", c.text, re.I):
-                    signed = list(range(c.first, c.last + 1))
-                    break
+        if not signed and detached:
+            signed = next(iter(detached.values()))
         for y, span in ((x, tokens[:size]), (x + 1, signed)):
             result[y] = Reading(span, _span_text(out, span))
     return result

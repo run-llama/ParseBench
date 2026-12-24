@@ -1166,10 +1166,12 @@ def _partial_date(
     if not date or (not ordered and "_" not in body) or not re.search(r"\d", body):
         return []
     following = _next_cell(out, i)
-    if _following_fragment(out, i, ref) or (
-        following >= 0
-        and any(_date_unit(key) or (ordered and key in caption[-3:]) for key in _cell_keys(out, following)[:1])
-    ):
+    keys = _cell_keys(out, following) if following >= 0 else []
+    if ordered and caption[0].isdigit() and keys[:1] == [caption[0]]:
+        keys = keys[1:]
+        if keys and keys[0].isdigit():
+            return [None] * 3
+    if _following_fragment(out, i, ref) or (keys and (_date_unit(keys[0]) or (ordered and keys[0] in caption[-3:]))):
         return [None] * 3
     return [
         _explicit_slot(out, c, start + date.start(j), date[j]) if date[j].isdigit() else Reading([], "")
