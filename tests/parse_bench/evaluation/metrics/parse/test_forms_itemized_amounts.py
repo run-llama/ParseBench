@@ -516,6 +516,16 @@ def test_detached_lettered_pair_cannot_borrow_a_second_panels_caption_or_zero() 
         assert missing(changed) == missing(grid) | {0}
         assert score_forms(ref, changed).score < score_forms(ref, grid).score
         assert missing(grid.replace("Postal code | 12B", "Postal code [ ] | 12B")) == missing(grid)
+    span = (
+        '<table><tr><td></td><td></td><td rowspan="2">12 Rebates (specify) 12A</td><td></td></tr>'
+        "<tr><td></td><td></td><td>0.00</td></tr>"
+        "<tr><td>8 Street</td><td>8A Postal code</td><td>12B Travel</td><td>56.00</td></tr></table>"
+    )
+    assert not missing(span) & {0, 4}
+    omitted = span.replace("56.00", "")
+    assert missing(omitted) - missing(span) == {4}
+    for suffix in (" 9172", " [x]"):
+        assert missing(omitted.replace("Postal code", "Postal code" + suffix)) - missing(span) == {0, 4}
     assert 0 in missing(single + "\n8A Postal code: 1234")
     assert score_forms(ref, single.replace("Travel", "")).score < score_forms(ref, single).score
 

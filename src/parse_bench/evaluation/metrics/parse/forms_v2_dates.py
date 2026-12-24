@@ -797,11 +797,25 @@ def _numbered_date_block(ref: Reference, out: Out, x: int) -> dict[int, Reading 
         return {x + 2: None}
     if not " ".join(tail[1:]).startswith(tuple(bounds)):
         return {}
-    # A duplicate transcript is harmless only if it preserves the same
-    # question boundary and contains no intervening answer.
+    # A duplicate transcript can expand a single Date stub into all
+    # three units. Keep any answers between the exact printed prompts.
+    conflicts: dict[int, Reading | None] = {}
     for c in hits[1:]:
-        if c.table >= 0 or not c.text.strip().startswith(title + " Date " + boundary):
+        text = " ".join(c.text.split())
+        if c.table >= 0 or not text.startswith(title + " "):
             return {}
+        copy, stop, _ = text[len(title) + 1 :].partition(" " + boundary)
+        if not stop:
+            return {}
+        if copy == "Date":
+            continue
+        entry_pattern = rf"(?::? ([0-9{CHECKED_CHARS}]+(?: [0-9{CHECKED_CHARS}]+)*))?"
+        units = re.fullmatch(rf"Date{entry_pattern} Month{entry_pattern} Year{entry_pattern}", copy)
+        if not units or day[0] != "Date" or month[0] != "Month":
+            return {}
+        for j, value in enumerate(units.groups(), x):
+            if value:
+                conflicts[j] = Reading([], value, contradicted=True)
     if first.row + 1 < len(grid):
         below = grid[first.row + 1]
         # A repeated number and Date stub may span a single answer
@@ -820,10 +834,10 @@ def _numbered_date_block(ref: Reference, out: Out, x: int) -> dict[int, Reading 
             dates: dict[int, Reading | None] = {x + 2: Reading([answer.first], answer.text.strip())}
             if cells[2] == "Date":
                 dates[x] = Reading([], "")
-            return dates
+            return dates | conflicts
         if any(ci < 0 or out.cells[ci].text.strip() for ci in below[offset : offset + 3]):
             return {}
-    return {x + 2: Reading([], "")}
+    return {x + 2: Reading([], ""), **conflicts}
 
 
 def partial_date_answers(ref: Reference, out: Out) -> dict[int, Reading | None]:

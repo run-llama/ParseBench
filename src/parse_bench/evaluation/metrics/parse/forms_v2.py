@@ -11390,16 +11390,30 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
             continue
         row = out.grids[c.table][c.row]
         amount_cell = next((j for j in row[c.col + 1 :] if j >= 0 and not out.cells[j].colspanned), -1)
-        if amount_cell < 0 or not re.fullmatch(r"[-+−]?\d[\d,]*\.\d{2}", out.cells[amount_cell].text.strip()):
+        if amount_cell < 0:
+            continue
+        # A spanning title ending in the first ID and a matching second
+        # ID establish the boundary even when the amount cell is empty.
+        spanning = (
+            out.cells[prior].rowspanned
+            and row_id[1] is not None
+            and _cell_keys(out, ci)[:1] == [row_id[1] + "b"]
+            and (head := _grid_cell(out, c.table, c.row - 2, c.col)) >= 0
+            and _cell_keys(out, head)[-1:] == [row_id[1] + "a"]
+        )
+        if not spanning and not re.fullmatch(r"[-+−]?\d[\d,]*\.\d{2}", out.cells[amount_cell].text.strip()):
             continue
         left = row[c.col - 1]
-        if (stub := _lettered_stub(ref, out, left)) and not stub[1]:
-            side_prefix = [k for j in row[: c.col] if j >= 0 for k in _cell_keys(out, j)]
+        if (stub := _lettered_stub(ref, out, left)) and (spanning or not stub[1]):
+            side_prefix = [k for j in row[: c.col - 1] if j >= 0 for k in _cell_keys(out, j)]
+            side_prefix.extend(word_keys(items[stub[0]].label))
             if any(
                 " " + " ".join([n + "a", *side_prefix, n + "b"]) + " " in form for n in {prior_id[1], row_id[1]} if n
             ):
                 owned.add(ci)
                 grid_stubs.add(left)
+                if stub[1]:
+                    code_slots[stub[0]] = stub[1]
     side_entries: dict[int, Reading] = {}
     # Reserve the complete lettered subrow for its own answer. A
     # preceding caption can otherwise claim it on the first or a repeated reading.

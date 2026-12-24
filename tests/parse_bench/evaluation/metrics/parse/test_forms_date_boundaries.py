@@ -106,3 +106,15 @@ def test_repeated_date_stub_with_three_merged_units_owns_a_single_year() -> None
     assert {e.item for e in score_forms(ref, changed).events if e.charged} == {3}
     both = changed.replace("Date</td>", "Date 22</td>", 1)
     assert {e.item for e in score_forms(ref, both).events if e.charged} == {1, 3}
+    duplicate = f"{changed}\n\n{_TITLE} Date Month 11 Year 2.5 {_NEXT}"
+    assert {e.item for e in score_forms(ref, duplicate).events if e.charged} == {2, 3}
+
+
+def test_empty_grid_cannot_hide_a_contradictory_date_in_the_prose_copy() -> None:
+    ref = _ref()
+    grid = f"<table><tr><td>{_TITLE}</td><td>Date</td><td>Month</td><td>Year</td><td>2.5 {_NEXT}</td></tr></table>"
+    md = f"{grid}\n\n{_TITLE} Date Month Year 2.5 {_NEXT} 2025"
+    assert score_forms(ref, md).score == 1
+    for part, idx in (("Date 12 Month Year", 1), ("Date Month 11 Year", 2), ("Date Month Year 2025", 3)):
+        duplicate = md.replace("Date Month Year", part)
+        assert {e.item for e in score_forms(ref, duplicate).events if e.charged} == {idx}
