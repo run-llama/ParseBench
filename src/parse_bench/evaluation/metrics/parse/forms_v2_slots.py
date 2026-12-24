@@ -656,9 +656,10 @@ def _line_code_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
     for x, it in enumerate(ref.items):
         if it.kind != "text" or it.location or it.indexed_cell:
             continue
-        if m := re.fullmatch(r"(\d{1,2}) ([A-Za-z]{2,4}) (\d{3,5}) (.+)", _rule_path(it)):
-            fields.setdefault(m[2], []).append((x, m[1], m[3], word_keys(m[4])))
-    # A repeated prefix distinguishes a field code from a number in prose.
+        if m := re.fullmatch(r"(\d{1,2}) (?:([A-Za-z]{2,4}) )?(\d{3,5}) (.+)", _rule_path(it)):
+            fields.setdefault(m[2] or "", []).append((x, m[1], m[3], word_keys(m[4])))
+    # Some forms print only the row and code. Require recurring labels
+    # of the same form plus a separate numbered slot under its own row.
     rules = [entry for group in fields.values() if len(group) > 1 for entry in group]
     if not rules:
         return {}

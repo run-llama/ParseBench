@@ -102,3 +102,20 @@ def test_split_amount_row_requires_its_own_code_line_and_single_value(cells: str
         grid + "\nAdd lines 3 to 5. Tax due 12345 = 58.50 6",
     ):
         assert score_forms(ref, wrong).score < 1, wrong
+
+
+def test_detached_calculation_needs_complete_title_code_and_line() -> None:
+    label = "12345 (6) Add lines 3 to 5. Tax due"
+    ref = reference_from_rules([{"type": "form_field", "label": label, "value_type": "text", "value": "312.40"}])
+    assert ref
+    for line in (
+        "Tax due 12345 = 312.40 6",
+        "<table><tr><td>Tax due</td><td>12345 = 312.40</td><td>6</td></tr></table>",
+    ):
+        assert score_forms(ref, line).score == 1
+        for wrong in ("Tax paid", "Tax outstanding"):
+            assert score_forms(ref, line.replace("Tax due", wrong)).score < 1
+        assert score_forms(ref, line.replace("312.40", "312.41")).score < 1
+        assert score_forms(ref, line.replace("12345", "12344")).score < 1
+        assert score_forms(ref, line.replace("6", "7")).score < 1
+        assert score_forms(ref, line + "\nAdd lines 3 to 5. Tax due 12345 = 100.00 6").score < 1

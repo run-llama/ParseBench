@@ -45,3 +45,38 @@ def test_reporting_year_in_caption_can_differ_from_individual_source_years() -> 
     assert ref
     md = "Losses carried into 2026, from year:\n2021 **2AL** [___]\n2022 **2AM** 800"
     assert score_forms(ref, md).score == 1
+
+
+def test_row_and_field_codes_do_not_need_an_unprinted_separator() -> None:
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": "5 123 Salary", "value": "57"},
+            {"type": "form_field", "label": "6 124 Pension", "value": ""},
+        ]
+    )
+    assert ref
+    md = "**5** Salary\n123: 57\n**6** Pension\n124: [___]"
+    assert score_forms(ref, md).score == 1
+    assert score_forms(ref, md.replace("124: [___]", "124: 57")).score < 1
+    assert score_forms(ref, md.replace("123:", "124:")).score < 1
+    assert score_forms(ref, md.replace("**5**", "**7**")).score < 1
+    assert score_forms(ref, md.replace("123: 57", "123: 57\n123: 26")).score < 1
+
+
+def test_numbered_context_preserves_lettered_answers_after_a_shared_subheading() -> None:
+    part = "Part 7. Additional information"
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": [part, "3.A. Page"], "value": "4"},
+            {"type": "form_field", "label": ["Additional information", "B. Section"], "value": "7"},
+            {"type": "form_field", "label": [part, "3.C. Entry"], "value": "5"},
+            {"type": "form_field", "label": [part, "4.A. Page"], "value": "2"},
+            {"type": "form_field", "label": [part, "4.C. Entry"], "value": "1"},
+        ]
+    )
+    assert ref
+    md = f"## {part}\n**3.**\nA. Page: 4\nB. Section: 7\nC. Entry: 5\n**4.**\nA. Page: 2\nC. Entry: 1"
+    assert score_forms(ref, md).score == 1
+    assert score_forms(ref, md.replace("C. Entry: 5", "C. Entry: 1")).score < 1
+    assert score_forms(ref, md.replace("C. Entry: 5\n", "")).score < 1
+    assert score_forms(ref, md.replace("**3.**", "**4.**")).score < 1

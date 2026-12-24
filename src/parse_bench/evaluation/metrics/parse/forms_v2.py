@@ -1363,9 +1363,15 @@ def _section_field_captions(ref: Reference, out: Out) -> dict[int, Occ | None]:
     """Bind 'Part 2. 4.a. Name' to '4.a. Name' under its printed section heading."""
     labels: dict[tuple[str, ...], list[int]] = {}
     for x, it in enumerate(ref.items):
-        if it.kind not in ("text", "sig") or it.ctx or it.location or it.indexed_cell:
+        if it.kind not in ("text", "sig") or it.location or it.indexed_cell:
             continue
-        if re.match(r"(?:Part|Section)\s+\d+[.]?\s+\d+[.]", it.label, re.I):
+        if it.ctx:
+            # Hierarchical labels store the section in the parent and
+            # the numbered subfield in the leaf. Keep both identifiers.
+            section_id = re.match(r"(?:Part|Section)\s+\d+\.(?:\s|$)", it.ctx, re.I)
+            if section_id and " > " not in it.ctx and re.match(r"\d+\.[A-Za-z]\. ", it.label):
+                labels.setdefault(tuple(word_keys(section_id[0]) + word_keys(it.label)), []).append(x)
+        elif re.match(r"(?:Part|Section)\s+\d+[.]?\s+\d+[.]", it.label, re.I):
             labels.setdefault(tuple(word_keys(it.label)), []).append(x)
     if not labels or ref.source != "rules":
         return {}
@@ -4574,6 +4580,15 @@ def _inline_numbered_amounts(ref: Reference, out: Out, ids: Counter[str]) -> dic
             keys.append(code)
         slots.setdefault(keys[0], []).append((x, keys, line))
         if code and line:
+            # A calculation can appear separately from the bold total.
+            # Accept the complete local title only with both the field
+            # code and the right-margin line number on the answer row.
+            if local := re.fullmatch(r".*\d.*[.)] ([A-Z][^.()]+)", m[3]):
+                title = word_keys(local[1])
+                if len(title) >= 2 and all(k.isalpha() for k in title):
+                    short = (x, [*title, code], line)
+                    slots.setdefault(title[0], []).append(short)
+                    grid_slots.setdefault(title[0], []).append(short)
             grid_slots.setdefault(keys[0], []).append((x, keys, line))
             if len(keys) >= 3:
                 headings[tuple(keys[:-1])] = (x, code, line)
