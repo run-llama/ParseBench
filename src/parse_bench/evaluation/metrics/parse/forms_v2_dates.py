@@ -25,6 +25,7 @@ from .forms_v2 import (
     _merged_cell,
     _next_cell,
     _rule_path,
+    _span_text,
     word_keys,
 )
 from .forms_v2_fields import _explicit_slot, _following_fragment, _partial_date
@@ -1088,6 +1089,100 @@ def _anchored_years(ref: Reference, out: Out) -> dict[int, Reading | None]:
     return result
 
 
+def _joint_signature_strips(ref: Reference, out: Out) -> dict[int, Reading | None]:
+    """A blank numbered strip has a date, a signature and one shared signing instruction."""
+    result: dict[int, Reading | None] = {}
+    for x, it in enumerate(ref.items[:-1]):
+        loc = it.location
+        sig = ref.items[x + 1]
+        if (
+            it.kind != "text"
+            or not loc
+            or not loc.shared_signature
+            or not loc.until
+            or sig.kind != "sig"
+            or it.value
+            or sig.state
+        ):
+            continue
+        left, right, stop = word_keys(it.label), word_keys(sig.label), word_keys(loc.until)
+        if len(left) < 2 or len(right) < 2 or not _isdigits(left[0]) or left[0] != right[0] or len(stop) < 4:
+            continue
+        code = left[0]
+        title = left[1:] + right[1:]
+        paper = word_keys(ref.page_text)
+        printed = [code, *title, *stop]
+        owners = [i for i, w in enumerate(paper) if w == code and paper[i : i + len(printed)] == printed]
+        words = [t.key for t in out.toks]
+        hits = [i for i, w in enumerate(words) if w == title[0] and words[i : i + len(title)] == title]
+        if not hits or len(owners) != 1:
+            continue
+        result[x] = result[x + 1] = None
+        if len(hits) != 1:
+            continue
+        start = hits[0]
+        after = start + len(title)
+        # Either the printed instruction or the next numbered field
+        # can close the entry. Require the actual prompt after a number.
+        following = word_keys(ref.items[x + 2].label)[:4] if x + 2 < len(ref.items) else []
+        if not following or not _isdigits(following[0]):
+            following = []
+        ends = [j for j in range(after, min(after + 15, len(words))) if words[j : j + len(stop)] == stop]
+        head = owners[0]
+        tail = head + len(printed)
+        before = [j for j in range(max(0, start - 12), start) if words[j] == code]
+        # Standalone margin numbers can repeat. A second numbered answer,
+        # including a detached date or signature prompt, breaks ownership.
+        row = before[-1] if before else start
+        if any(
+            c.first != row
+            and c.first <= c.last
+            and words[c.first] == code
+            and (c.last > c.first or words[c.first + 1 : c.first + 2] in (left[1:2], right[1:2]))
+            for c in out.cells
+        ):
+            continue
+        if not before and start and (not head or words[start - 1] != paper[head - 1]):
+            continue
+        if not ends and len(following) == 4 and before:
+            ends = [j for j in range(after, min(after + 15, len(words))) if words[j : j + 4] == following]
+        elif len(ends) == 1:
+            end = ends[0] + len(stop)
+            if (
+                end < len(words)
+                and words[end : end + 1] != following[:1]
+                and words[end : end + 2] != paper[tail : tail + 2]
+            ):
+                continue
+        if len(ends) != 1:
+            continue
+        # A response above the caption can carry its own signature key.
+        tokens = list(range(after, ends[0]))
+        if before and before[-1] + 1 < start:
+            leading = list(range(before[-1] + 1, start))
+            if words[leading[0]] == right[1] and ":" in out.cells[out.tcell[leading[0]]].text:
+                leading = leading[1:]
+            if tokens and leading:
+                continue
+            tokens = leading or tokens
+        # A leading calendar date belongs to the first prompt. Signatures
+        # are presence-only, even for joint filers with two signed names.
+        size = 0
+        if tokens and words[tokens[0]].isdigit():
+            size = 3 if len(tokens) >= 3 and all(words[t].isdigit() for t in tokens[:3]) else 1
+        signed = tokens[size:]
+        # A detached explicit signature still contradicts a blank when
+        # this strip is the only signature field on the page.
+        if not signed and sum(item.kind == "sig" for item in ref.items) == 1:
+            for c in out.cells:
+                if re.fullmatch(r"\s*\[(?:signed|signature:\s*[^\]]*[^\W_][^\]]*)\]\s*", c.text, re.I):
+                    signed = list(range(c.first, c.last + 1))
+                    break
+        for y, span in ((x, tokens[:size]), (x + 1, signed)):
+            result[y] = Reading(span, _span_text(out, span))
+    return result
+
+
 def _signed_declarations(ref: Reference, out: Out) -> dict[int, Reading | None]:
     """A signed name may be inline between a complete declaration and the printed signature label."""
     result: dict[int, Reading | None] = {}
@@ -1623,6 +1718,7 @@ DATES_READERS = (
     _date_bands,
     _repeated_date_grids,
     _paired_date_endpoints,
+    _joint_signature_strips,
     _signed_declarations,
     _signature_conflicts,
     _anchored_years,

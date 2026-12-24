@@ -2281,7 +2281,10 @@ def _anchored_grid_fields(ref: Reference, out: Out) -> dict[int, Reading | None]
             continue
         # A missing answer or a second intervening prompt must not draw
         # the next amount into the preceding slot.
-        pattern = rf"\s*:?\s*(\[_{{2,}}\]|[-+−]?\d[\d., ]*)\s+{re.escape(loc.unit)}(?!\w)(?![\s,;:/|=]*[-+−\d\[])"
+        pattern = (
+            r"\s*:?\s*(\[_{2,}\]|_{3,}|[-+−]?\d[\d., ]*)"
+            rf"\s+{re.escape(loc.unit)}(?!\w)(?![\s,;:/|=]*[-+−\d\[])"
+        )
         if match := re.compile(pattern, re.I).match(c.text, anchors[0].end()):
             tokens = [j for j in range(c.first, c.last + 1) if match.start(1) <= out.toks[j].start < match.end(1)]
             result[x] = Reading(tokens, "" if not tokens else match[1].strip())

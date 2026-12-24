@@ -19,6 +19,7 @@ def test_numbered_subfields_do_not_borrow_earlier_values_or_neighbor_units() -> 
     assert ref
     table = "| Row | Payments |\n|---|---|\n| 2.7 | [x] Rent 100 USD [ ] Fuel [___] USD |\n| 2.8 | Fuel 25 USD |"
     assert score_forms(ref, table).score == 1
+    assert score_forms(ref, table.replace("[___]", "_______")).score == 1
     for wrong in (
         table.replace("Fuel [___]", "Fuel 25"),
         table.replace("Rent 100", "Rent 200"),
