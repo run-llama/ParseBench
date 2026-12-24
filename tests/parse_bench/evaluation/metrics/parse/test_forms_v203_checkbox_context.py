@@ -293,3 +293,29 @@ def test_unmarked_option_line_cannot_steal_a_later_questions_tick() -> None:
     assert all(e.kind.startswith("unchecked state lost") for e in result.events if e.charged)
     wrong = score_forms(ref(), text.replace("✓ No", "[ ] No"))
     assert any(e.item == 5 and e.kind == "box state flipped" for e in wrong.events)
+
+
+def test_missing_no_cannot_consume_the_next_questions_no() -> None:
+    rules = [
+        {
+            "type": "form_field",
+            "label": [question, option],
+            "value_type": "checkbox",
+            "value": (option == "Yes") == (j < 2),
+        }
+        for j, question in enumerate(QUESTIONS)
+        for option in (["No", "Yes"] if j == 0 else ["Yes", "No"])
+    ]
+    rules.insert(2, {"type": "form_field", "label": "Value in pounds", "value_type": "text", "value": "80"})
+    reference = reference_from_rules(rules)
+
+    def errors(first: str) -> set[tuple[int, str]]:
+        text = (
+            f"{QUESTIONS[0]}\n{first}\nValue in pounds: 80\n"
+            f"{QUESTIONS[1]}\n[ ] No\n[x] Yes\n{QUESTIONS[2]}\n[x] No\n[ ] Yes"
+        )
+        return {(e.item, e.kind) for e in score_forms(reference, text).events if e.charged}
+
+    assert errors("[x] Yes") == {(1, "unchecked option omitted")}
+    assert errors("") == {(1, "unchecked option omitted"), (2, "checked option missing")}
+    assert errors("[x] No\n[x] Yes") == {(1, "box state flipped")}

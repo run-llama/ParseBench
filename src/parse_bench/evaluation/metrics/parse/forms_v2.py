@@ -3065,18 +3065,44 @@ def _repair_question_options(
                 continue
             proposals[a] = chosen
             break
+    # A missing option may have been attached to the next question.
+    # Only a complete group below a unique prompt may displace a claim
+    # from an earlier question with no local copy of that label.
+    incomplete = {
+        x: h
+        for a, h in exact.items()
+        if a not in proposals and h == occ[a] and out.cells[out.tcell[h.end]].table < 0
+        for x in groups[a]
+    }
     # Remove proposals whose target is owned by a field that will not move away.
     # Iterate because removing one group may block another. Never partially apply.
     while proposals:
         moved = {x: q for group in proposals.values() for x, q in group.items()}
         blocked = set()
+        displaced = set()
         for a, group in proposals.items():
             for x, q in group.items():
                 for y, original in enumerate(occ):
                     p = moved.get(y, original)
                     if y != x and p is not None and p.start <= q.end and q.start <= p.end:
-                        blocked.add(a)
+                        earlier = incomplete.get(y)
+                        later = exact.get(a)
+                        if (
+                            earlier
+                            and later
+                            and later == occ[a]
+                            and earlier.end < later.start
+                            and q.q >= 1
+                            and (p.start, p.end) == (q.start, q.end)
+                            and out.cells[out.tcell[q.start]].table < 0
+                            and not any(earlier.end < opt.start < later.start for opt in per_item[y])
+                        ):
+                            displaced.add(y)
+                        else:
+                            blocked.add(a)
         if not blocked:
+            for y in displaced:
+                occ[y] = None
             for x, q in moved.items():
                 occ[x] = q
             break
@@ -5180,6 +5206,21 @@ def find_glyph(
         gl = _only_glyphs(out, nb)
         if gl:
             g = gl[-1] if is_before else gl[0]
+            # A lone tick between two unmarked option lines can lead
+            # or trail an answer. Keep both unresolved unless a second
+            # glyph establishes the direction of the pair.
+            if c.table < 0 and len(gl) == 1 and 0 < g < len(out.toks) - 1:
+                left, right = out.tcell[g - 1], out.tcell[g + 1]
+                before, after = out.cells[left], out.cells[right]
+                if (
+                    before.table < 0
+                    and after.table < 0
+                    and {out.toks[before.first].key, out.toks[after.first].key} in ({"yes", "no"}, {"ja", "nein"})
+                    and all(len(el.get(j, [])) == 1 and el[j][0][:2] == (out.cells[j].first, 1) for j in (left, right))
+                    and not (before.first and out.toks[before.first - 1].box)
+                    and not (after.last + 1 < len(out.toks) and out.toks[after.last + 1].box)
+                ):
+                    continue
             if not claimed[g]:
                 return g
     # one box written inside the label's own words (a wrapped consent label with its box at the line break),

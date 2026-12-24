@@ -205,3 +205,10 @@ def test_inline_option_does_not_ignore_a_second_conflicting_mark() -> None:
     assert not errors("[ ] Person A [ ] Person B", options)
     for conflict in ("[ ] Person A [x] [ ] Person B", "Person A [ ] [x] Person B [ ]"):
         assert errors(conflict, options) == ["unchecked state lost"]
+
+
+def test_detached_tick_between_two_bare_choices_has_no_owner() -> None:
+    options = [(["Receive a copy?", "No"], False), (["Receive a copy?", "Yes"], True)]
+    for order in ("No\n✓\nYes", "Yes\n✓\nNo", "No go to question 12\n✓\nYes"):
+        assert sorted(errors("Receive a copy?\n" + order, options)) == ["checked state lost", "unchecked state lost"]
+    assert not errors("Receive a copy?\nNo\n☐\nYes\n✓", options)
