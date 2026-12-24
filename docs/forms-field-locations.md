@@ -53,6 +53,7 @@ has an authoritative FormNode tree, the tree describes its structure.
 | Captions printed inside the first response row | Set `first_row_in_header` for layouts that share those cells. |
 | Empty rows at the end of a table | `blank_tail` counts verified empty final rows. An omission in the middle can still shift every later entry. |
 | Repeated text or checkbox option | Use the section's `anchor`, the exact `option`, and a closing `until` caption when it bounds the response. A row and column can also locate a repeated option. |
+| Multiple physical lines of one entry | Set `line_of` to the single shared caption and `until` to the next printed field. Use consecutive `body_row` indices, the same `body_rows` total, and an `anchor` when the caption repeats. Keep each widget separate. The scorer checks surviving breaks and the order of collapsed text. |
 | Inline write-ins between prompts | Set `inline`, the printed `anchor` and the closing `until` caption. For separate write-ins after a checkbox, include each `column` and the full `width` of the run. |
 | One numbered date and signature strip | Set `shared_signature` on the date and `until` to the printed signing instruction. Keep the date and signature presence as separate rules. A shared, unruled signature area on a blank page gives no evidence about the number or identity of signers. |
 | Components of one input | `part_of` names the full printed prompt, with `column` and `width` describing the components. A single visible blank can represent the complete undivided input. |

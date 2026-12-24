@@ -24,6 +24,7 @@ from .forms_v2 import (
     _merged_cell,
     _next_cell,
     _rule_path,
+    _span_text,
     _strip,
     word_keys,
 )
@@ -1340,6 +1341,113 @@ def _continuation_areas(ref: Reference, out: Out) -> dict[int, Reading | None]:
     return result
 
 
+def _continuation_sizes(values: list[str], rows: list[Reading]) -> list[int]:
+    """Recover lost breaks only at complete parts of an already bounded response."""
+    sizes = [len(word_keys(value)) for value in values]
+    if not all(sizes):
+        return []
+    actual = " ".join(row.text for row in rows).casefold()
+    expected = [value.casefold() for value in values]
+    count = sum(len(row.toks) for row in rows)
+    if actual not in (sep.join(expected) for sep in (" ", ", ", " / ")):
+        # Recover an error only in plain text. A misplaced separator
+        # or conflicting blank cannot disappear during tokenization.
+        if not all(word.isalnum() for word in actual.split()) or "".join(actual.split()) == "".join(
+            "".join(expected).split()
+        ):
+            return []
+
+        # If every other line survives verbatim at the two ends, the
+        # remaining text belongs to the single unresolved line. Overlap
+        # or more than one unknown boundary makes the split ambiguous.
+        def edge(text: str, parts: list[str]) -> int:
+            for j, part in enumerate(parts):
+                if not (text + " ").startswith(part + " "):
+                    return j
+                text = text[len(part) + 1 :]
+            return len(parts)
+
+        left = edge(actual, expected)
+        right = edge(actual[::-1], [part[::-1] for part in reversed(expected)])
+        if left + right != len(values) - 1:
+            return []
+        sizes[left] += count - sum(sizes)
+        if sizes[left] < 0:
+            return []
+    # Some, but not all, breaks were lost. A visible break inside a
+    # component still conflicts with its physical slot.
+    ends = {sum(sizes[:j]) for j in range(1, len(sizes))}
+    seen = 0
+    for row in rows[:-1]:
+        seen += len(row.toks)
+        if seen not in ends:
+            return []
+    return sizes if sum(sizes) == count else []
+
+
+def _joined_lines(ref: Reference, out: Out) -> dict[int, Reading]:
+    """Accept an entire ruled entry under one printed caption when line breaks disappear."""
+    groups: dict[tuple[str, str, str], list[tuple[int, int, int]]] = {}
+    for x, it in enumerate(ref.items):
+        loc = it.location
+        if it.kind == "text" and loc and loc.line_of and loc.until:
+            group = loc.line_of, loc.anchor, loc.until
+            groups.setdefault(group, []).append((x, loc.body_row, loc.body_rows))
+    result: dict[int, Reading] = {}
+    for (caption, owner, until), lines in groups.items():
+        size = len(lines)
+        if size < 2 or any((j, size) != (row, rows) for j, (_, row, rows) in enumerate(lines, 1)):
+            continue
+        members = [x for x, _, _ in lines]
+        if members != [x for x in range(members[0], members[-1] + 1) if ref.items[x].kind != "anchor"]:
+            continue
+        # A repeated prompt needs a unique owner heading. Only an
+        # adjacent printed caption can end the entry.
+        start, stop = word_keys(caption), word_keys(until)
+        labels = [ref.items[x].label.rsplit(" — ", 1)[-1].partition(" (")[0] for x in members]
+        if not start or not stop or any(word_keys(label) != start for label in labels):
+            continue
+        lo, hi = 0, len(out.cells)
+        if owner:
+            names = (word_keys(owner), word_keys(re.sub(r"^Section \d+ ", "", owner)))
+            heads = [i for i, c in enumerate(out.cells) if c.table < 0 and c.text.startswith("#")]
+            anchors = [i for i in heads if _cell_keys(out, i) in names]
+            if len(anchors) != 1:
+                continue
+            lo = anchors[0] + 1
+            hi = next((i for i in heads if i >= lo), hi)
+        hits = [i for i in range(lo, hi) if _cell_keys(out, i)[: len(start)] == start]
+        if len(hits) != 1:
+            continue
+        i = hits[0]
+        cell = out.cells[i]
+        offset = cell.first + len(start)
+        if cell.table >= 0 or any(t.box for t in out.toks[cell.first : offset]):
+            continue
+        first = cell.text[out.toks[offset - 1].end :].lstrip(" :*").rstrip("* ")
+        responses = [Reading(list(range(offset, cell.last + 1)), first)] if first else []
+        end = _next_cell(out, i)
+        while 0 <= end < hi and _cell_keys(out, end)[: len(stop)] != stop and len(responses) < size:
+            responses.append(_line_reading(out, out.cells[end], 0))
+            end = _next_cell(out, end)
+        if not 0 <= end < hi or _cell_keys(out, end)[: len(stop)] != stop:
+            continue
+        # A complete run of physical rows binds each answer independently,
+        # even if it is blank, wrong or moved from the neighbouring row.
+        if len(responses) == size:
+            result.update(zip(members, responses, strict=True))
+            continue
+        values = [ref.items[x].value or "" for x in members]
+        sizes = _continuation_sizes(values, responses)
+        if not sizes:
+            continue
+        for x, length in zip(members, sizes, strict=True):
+            tokens = list(range(offset, offset + length))
+            result[x] = Reading(tokens, _span_text(out, tokens))
+            offset += length
+    return result
+
+
 def _continuation_blanks(ref: Reference, out: Out) -> dict[int, Reading | None]:
     """A printed prompt can own consecutive answer lines labelled (line 2), (line 3), ..."""
     groups: dict[str, list[tuple[int, int]]] = {}
@@ -1717,6 +1825,7 @@ def _paired_row_captions(ref: Reference, out: Out) -> dict[int, Reading | None]:
 
 RECORDS_READERS = (
     _paired_row_captions,
+    _joined_lines,
     _inline_continuations,
     _numbered_cell_fields,
     _continuation_blanks,

@@ -773,6 +773,7 @@ class FieldLocation:
     unit: str = ""
     body_row: int = 0
     body_rows: int = 0
+    line_of: str = ""  # shared printed caption for consecutive unlabelled lines of one entry
     part_of: str = ""  # complete printed caption shared by the digit groups of one input
     shared_signature: bool = False  # a separately signed area shares this date caption
     exclusive_pair: str = ""  # two widget appearances of the same single-valued control
