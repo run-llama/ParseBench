@@ -246,6 +246,64 @@ def _id_column_marks(out: Out, ids: dict[str, int]) -> dict[int, int]:
     return {ids[code]: marks[0] for code, marks in hits.items() if ids[code] >= 0 and len(marks) == 1 and marks[0] >= 0}
 
 
+def option_identifiers(ref: Reference, out: Out) -> tuple[dict[int, Reading | None], dict[int, int]]:
+    """Read leading marks and identifier slots within a single table answer."""
+    groups: dict[str, list[int]] = {}
+    if ref.source != "rules" or not ref.page_text or not out.grids:
+        return {}, {}
+    for x, it in enumerate(ref.items):
+        if it.kind == "box" and it.ctx and not it.location and it.table < 0:
+            groups.setdefault(it.ctx, []).append(x)
+    readings: dict[int, Reading | None] = {}
+    marks: dict[int, int] = {}
+    for title, xs in groups.items():
+        if len(xs) < 3 or len(word_keys(title)) < 2:
+            continue
+        choices = [ref.items[x].label for x in xs]
+        labels = [ref.items[x + 1] for x in xs[:-1]]
+        suffix = labels[0].label.removeprefix(choices[0] + " ")
+        if len(word_keys(suffix)) < 2 or any(
+            t.kind != "text" or t.ctx or t.location or t.indexed_cell or t.table >= 0 or t.label != name + " " + suffix
+            for t, name in zip(labels, choices[:-1], strict=True)
+        ):
+            continue
+        # The printed list must have the same repeated write-in caption and
+        # terminal option. A duplicate owner could contradict either mark.
+        captions = [t.label for t in labels] + [choices[-1]]
+        paper = " ".join(ref.page_text.split())
+        rendered = " ".join(" ".join(c.text for c in out.cells).split()).casefold()
+        if paper.count(" ".join([title, *captions])) != 1 or any(
+            rendered.count(s.casefold()) != 1 for s in [title, *choices[:-1]]
+        ):
+            continue
+        # An empty square between the caption and the next leading mark
+        # can fill an identifier slot. A checked mark cannot.
+        mark = rf"([{CHECKED_CHARS}{UNCHECKED_CHARS}])\s*"
+        entry = rf"\s+([{UNCHECKED_CHARS}]|\[__+\]|[A-Za-z0-9]+(?:\s+[A-Za-z0-9]+)*)\s+"
+        pattern = entry.join(mark + re.escape(s) for s in captions)
+        for grid in out.grids:
+            for row in grid:
+                if len(row) != 2 or any(i < 0 or _merged_cell(out, i) for i in row):
+                    continue
+                left, right = (out.cells[i] for i in row)
+                if left.text.strip() != title or not (m := re.fullmatch(rf"\s*{pattern}\s*", right.text, re.I)):
+                    continue
+                if not any(ch.isdigit() for value in m.groups()[1::2] for ch in value):
+                    continue
+                tokens = range(right.first, right.last + 1)
+                positions = {out.toks[k].start: k for k in tokens if out.toks[k].box}
+                if any(m.start(2 * j + 1) not in positions for j in range(len(xs))):
+                    continue
+                for j, x in enumerate(xs):
+                    marks[x] = positions[m.start(2 * j + 1)]
+                    if j < len(labels):
+                        a, b = m.span(2 * j + 2)
+                        raw = right.text[a:b]
+                        words = [k for k in tokens if a <= out.toks[k].start < b and not out.toks[k].box]
+                        readings[x + 1] = Reading(words, raw if words else "", stacked_code=bool(words))
+    return readings, marks
+
+
 def abbreviated_option_lines(ref: Reference, out: Out) -> tuple[dict[int, Reading | None], dict[int, int]]:
     """Read a numbered list like '4.b. [ ] Apt. [x] Ste. [ ] Flr. 5A'.
 

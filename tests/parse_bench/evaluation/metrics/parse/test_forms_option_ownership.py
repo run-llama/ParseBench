@@ -163,3 +163,30 @@ def test_checklist_answer_spans_empty_text_cells_before_independent_marks() -> N
     assert not any(e.item == 0 for e in score_forms(ref, bullet).events)
     duplicate = bullet + "\n" + bullet + " Pass"
     assert any(e.item == 0 and e.kind == "contradicting copy" for e in score_forms(ref, duplicate).events)
+
+
+def test_inline_empty_identifier_does_not_cancel_next_checked_option() -> None:
+    title = "Type of registration"
+    rules = []
+    for option, identifier in (("Business", ""), ("Individual", "A1836P"), ("Other", None)):
+        rules.append(
+            {"type": "form_field", "label": [title, option], "value_type": "checkbox", "value": option == "Individual"}
+        )
+        if identifier is not None:
+            rules.append(
+                {"type": "form_field", "label": option + " Licence No.", "value_type": "text", "value": identifier}
+            )
+    ref = reference_from_rules(rules)
+    assert ref is not None
+    ref.page_text = title + "\nBusiness Licence No.\nIndividual Licence No.\nOther"
+    row = f"| {title} | [ ] Business Licence No. [ ] [x] Individual Licence No. A 1 8 3 6 P [ ] Other |"
+
+    def errors(text: str) -> set[str]:
+        return {e.label for e in score_forms(ref, text).events if e.charged}
+
+    assert not errors(row)
+    assert errors(row.replace("[x]", "[ ]")) == {"Individual"}
+    assert errors(row.replace("A 1 8 3 6 P", "A 1 8 3 9 P")) == {"Individual Licence No."}
+    assert errors(row.replace("[ ] [x]", "B3147R [x]")) == {"Business Licence No."}
+    assert errors(row.replace("[ ] [x]", "[x] [ ]"))
+    assert errors(row + "\n" + row.replace("[x]", "[ ]"))

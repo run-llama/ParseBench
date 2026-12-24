@@ -86,3 +86,19 @@ def test_partial_date_uses_the_printed_order_for_one_entered_day() -> None:
         assert score_forms(ref, f"{label}: {good}").score == 1
         shifted = score_forms(ref, f"{label}: {wrong}")
         assert {e.label for e in shifted.events if e.charged} == {"DD", "MM"}
+
+
+def test_numbered_year_first_date_keeps_partial_answers_under_the_printed_unit() -> None:
+    units = ("AAAA", "MM", "DD")
+    rules = [{"type": "form_field", "id": u, "label": "12. From: " + u, "value": ""} for u in units]
+    locs = {u: {"part_of": "12. From: AAAA MM DD", "column": i, "width": 3} for i, u in enumerate(units, 1)}
+    ref = reference_from_rules(rules, locations=locs)
+    assert ref
+    blank = "**12. From: AAAA MM DD** [___]"
+    partial = "12. From: AAAA [___] MM 11 DD [___]"
+    assert score_forms(ref, partial.replace("MM 11", "MM [___]")).score == 1
+    for line, unit in ((partial, "MM"), (blank + " / [___] / 18", "DD")):
+        result = score_forms(ref, line)
+        assert [(e.label, e.kind) for e in result.events if e.charged] == [("12. From: " + unit, "invented value")]
+    for invalid in (partial + "\n" + blank, blank + "\n" + partial, blank + "\nMM 11", blank + " 12"):
+        assert score_forms(ref, invalid).score < 1

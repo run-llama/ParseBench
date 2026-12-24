@@ -11025,11 +11025,14 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
 
     from .forms_v2_dates import month_year_answers, partial_date_answers
     from .forms_v2_grids import _positioned_cell, owner_grid_answers
-    from .forms_v2_options import abbreviated_option_lines
+    from .forms_v2_options import abbreviated_option_lines, option_identifiers
 
     grid_answers, grid_marks = owner_grid_answers(ref, out)
     line_answers, line_marks = abbreviated_option_lines(ref, out)
     grid_marks.update(line_marks)
+    details, detail_marks = option_identifiers(ref, out)
+    line_answers.update(details)
+    grid_marks.update(detail_marks)
     # A row already resolved under its own column headings is not
     # a duplicate of a similarly named field outside the table.
     grid_stubs = set()

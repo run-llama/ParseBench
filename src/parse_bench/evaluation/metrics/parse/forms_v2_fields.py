@@ -1088,6 +1088,43 @@ def _paired_leaders(ref: Reference, out: Out) -> dict[int, Reading | None]:
     return results
 
 
+def _year_first_slots(
+    ref: Reference, out: Out, keys: list[tuple[str, ...]], caption: tuple[str, ...], first: int
+) -> list[Reading | None]:
+    """A numbered date may place its three explicit answers after or between the printed units."""
+    owner, units = caption[:-3], caption[-3:]
+    if len(owner) < 2 or not owner[0].isdigit() or units not in {("aaaa", "mm", "dd"), ("yyyy", "mm", "dd")}:
+        return []
+    if any(tuple(word_keys(ref.items[first + j].label)) != (*owner, u) for j, u in enumerate(units)):
+        return []
+    rows = [i for i, words in enumerate(keys) if words[: len(owner)] == owner]
+    # Separate labelled lines remain independent. A complete mask plus
+    # another copy of this prompt gives two competing answers.
+    if not any(all(u in keys[i] for u in units) for i in rows):
+        return []
+    if len(rows) != 1:
+        return [None] * 3
+    i = rows[0]
+    c = out.cells[i]
+    if c.table >= 0:
+        return []
+    nxt = _next_cell(out, i)
+    if _following_fragment(out, i, ref) or (nxt >= 0 and keys[nxt][:1] and keys[nxt][0] in units):
+        return [None] * 3
+    start = out.toks[c.first + len(owner) - 1].end
+    if _BLANK_MARK.search(c.text[:start]):
+        return [None] * 3
+    year = r"(\[_{2,}\]|\d{4})"
+    short = r"(\[_{2,}\]|\d{1,2})"
+    labelled = rf"{units[0]}\s+{year}\s+mm\s+{short}\s+dd\s+{short}"
+    ordered = rf"{units[0]}\s+mm\s+dd[:*]*\s+{year}(?:\s+|\s*/\s*){short}(?:\s+|\s*/\s*){short}"
+    body = c.text[start:]
+    for pattern in (labelled, ordered):
+        if date := re.fullmatch(rf"[:*\s]*{pattern}[*\s]*", body, re.I):
+            return [_explicit_slot(out, c, start + date.start(j), date[j]) for j in (1, 2, 3)]
+    return []
+
+
 def _partial_date(ref: Reference, out: Out, i: int, caption: tuple[str, ...]) -> list[Reading | None]:
     """A slash-separated date can retain explicit blank units beside an entered number."""
     c = out.cells[i]
@@ -2021,6 +2058,9 @@ def _whole_input_blanks(ref: Reference, out: Out) -> dict[int, Reading | None]:
             and all((p := ref.items[x].location) and p.unit == "," for x, _, _ in members)
         ):
             amounts[caption] = (first, first + 1)
+            continue
+        if size == 3 and not header and (answers := _year_first_slots(ref, out, keys, caption, first)):
+            result.update(enumerate(answers, first))
             continue
         hits = [i for i, words in enumerate(keys) if words[: len(caption)] == caption]
         if size == 2 and not header and (loc := ref.items[first].location) and loc.until:
