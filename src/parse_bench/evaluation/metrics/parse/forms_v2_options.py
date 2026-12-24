@@ -625,7 +625,7 @@ def _circled_option_marks(ref: Reference, out: Out) -> dict[int, int]:
     keys = tuple(t.key for t in out.toks)
     assigned = Counter(label for group in groups.values() for label in group)
     result: dict[int, int] = {}
-    for owners in groups.values():
+    for owner, owners in groups.items():
         if len(owners) < 2 or any(assigned[label] > 1 or len(xs) != 1 for label, xs in owners.items()):
             continue
         hits = [row for row in rows if row[-1] in owners and all(row.count(option) == 1 for option in owners)]
@@ -644,10 +644,24 @@ def _circled_option_marks(ref: Reference, out: Out) -> dict[int, int]:
         separate = False
         marked = False
         heading = tuple(w for part in row[:first] for w in part)
+        title = tuple(word_keys(owner))
         for c in out.cells:
             words = tuple(word_keys(c.text.replace("·", "・")))
             prefix = words[: -len(names)]
             complete = words[-len(names) :] == names and (not prefix or prefix == heading[-len(prefix) :])
+            # A row can repeat the common heading before each option.
+            # Keep each copy with its label to test the direction of all marks.
+            if not complete and title and title[0] in words and len(owners) == len(labels):
+                tail = words
+                expanded = []
+                for label in labels:
+                    qualified = title + label if tail[: len(title)] == title else label
+                    if tail[: len(qualified)] != qualified:
+                        break
+                    expanded.append(qualified)
+                    tail = tail[len(qualified) :]
+                if not tail and len(expanded) == len(labels):
+                    shown, prefix, complete = expanded, (), True
             parts = re.split(rf"[{CHECKED_CHARS}{UNCHECKED_CHARS}]", c.text)
             if complete:
                 full.append((c, len(prefix)))

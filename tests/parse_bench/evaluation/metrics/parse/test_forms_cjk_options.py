@@ -137,6 +137,9 @@ def test_partial_circled_row_cannot_borrow_a_neighbors_mark() -> None:
     assert score_forms(ref, "[x] 本人 [ ] 世帯主·世帯員 [ ] 代理人").score == 1
     assert score_forms(ref, "本人 [x] 世帯主·世帯員 [ ] 代理人 [ ]").score == 1
     assert score_forms(ref, "[x] 本人\n世帯主·世帯員 [ ]\n[ ] 代理人").score == 1
+    repeated = "来庁者 本人 [x] 来庁者 世帯主・世帯員 [ ] 来庁者 代理人"
+    assert score_forms(ref, repeated + " [ ]").score == 1
+    assert {e.item for e in score_forms(ref, repeated).events if e.charged} == {0, 1, 2}
     for md in (
         "[ ] 本人 世帯主・世帯員 [x] 代理人",
         "[x] 本人 [ ] 世帯主・世帯員 [ ] 代理人\n[ ] 本人 [x] 世帯主・世帯員",
@@ -145,3 +148,23 @@ def test_partial_circled_row_cannot_borrow_a_neighbors_mark() -> None:
         "[x] 本人 [ ] 世帯主・世帯員 [ ] 代理人\n[ ] 本人 [x] 世帯主・世帯員 [ ] 代理人",
     ):
         assert any(e.item == 1 and e.charged for e in score_forms(ref, md).events)
+
+
+def test_printed_circle_hint_cannot_override_or_replace_the_option_mark() -> None:
+    labels = ["支払方法 現金（○）", "支払方法 振込（○）"]
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": label, "value_type": "checkbox", "value": j == 0}
+            for j, label in enumerate(labels)
+        ]
+    )
+    assert ref
+    first, second = labels
+    for sep in (" ", "\n"):
+        for good in (f"[x] {first}{sep}[ ] {second}", f"{first} [x]{sep}{second} [ ]"):
+            assert score_forms(ref, good).score == 1
+            assert score_forms(ref, good.replace("（○）", "(○)")).score == 1
+            for index, wrong in enumerate((good.replace("[x]", "[ ]"), good.replace("[ ]", "[x]"))):
+                assert [(e.item, e.cls) for e in score_forms(ref, wrong).events if e.charged] == [(index, "critical")]
+    assert score_forms(ref, f"[x] {first}\n{second}").score < 1
+    assert score_forms(ref, f"[ ] [x] {first}\n[ ] {second}").score < 1

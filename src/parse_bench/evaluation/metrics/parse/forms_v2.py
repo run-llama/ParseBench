@@ -10011,6 +10011,11 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
             if rd.stacked_code and it.value is None:
                 return SEV_ORDER["critical"], Verdict("critical", "invented value"), rd
             keys = word_keys(rd.text) if rd.token_fragment else [out.toks[t].key for t in words]
+            # A write-in bounded by a named checkbox and the next caption
+            # has a complete slot count. Even a repeated heading is an answer.
+            if it.value is None and (loc := it.location) and loc.inline and loc.width and scoped_readings.get(x) is rd:
+                verdict = compare_value(it.value, keys, others, rd.text)
+                return SEV_ORDER[verdict.cls], verdict, rd
             variants.append((rd, keys, rd.text))
             # A date can precede a signature on the same ruled line.
             # Read the complete suffix so a second number or correction
@@ -11719,6 +11724,20 @@ def score_forms(ref: Reference, output_markdown: str) -> FormsResult:
         for (_, width, depth), cols in lists.items()
         if cols.keys() == set(range(1, width + 1))
     )
+    # A parenthesized circle copied from an option caption is a printed
+    # hint. Leave actual answer glyphs to the usual conflict and ownership checks.
+    if "○" in (output_markdown or ""):
+        options = {
+            it.label.rsplit(" ", 1)[-1][:-3]
+            for it in ref.items
+            if it.kind == "box" and it.label.endswith(("（○）", "(○)"))
+        }
+        if options:
+            output_markdown = re.sub(
+                r"(?<![一-鿿ぁ-ヿ])([一-鿿ぁ-ヿ]+)(?:（○）|\(○\))",
+                lambda m: m[1] if m[1] in options else m[0],
+                output_markdown,
+            )
     inline_labels = _inline_control_labels(ref) if _TEXT_CONTROL.search(output_markdown or "") else None
     return score_reference(ref, read_output(output_markdown, shared, frozenset(heads), multiline, inline_labels))
 

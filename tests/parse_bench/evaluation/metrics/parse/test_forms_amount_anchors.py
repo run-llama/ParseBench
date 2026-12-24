@@ -395,6 +395,8 @@ def test_checkbox_writeins_require_every_slot_and_their_own_caption() -> None:
     assert score_forms(ref, line.replace("\n", " [ ] ")).score == 1
     wrong = line.replace("] [___] [", "] 7 [")
     assert {e.item for e in score_forms(ref, wrong).events if e.charged} == {2}
+    repeated = line.replace("] [___] [", "] Other [")
+    assert {e.item for e in score_forms(ref, repeated).events if e.charged} == {2}
     for bad in (line.replace("[___] ", "", 1), line + "\n" + wrong, line.replace("[___]\n", "[___]\nExtra\n")):
         assert score_forms(ref, bad).score < 1
 
