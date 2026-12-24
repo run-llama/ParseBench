@@ -9097,6 +9097,26 @@ def _signature_slot(out: Out, owner: str, header: str, ordinal: str) -> int | No
     return targets[0] if len(targets) == 1 else -1 if targets else None
 
 
+def _lettered_stub(ref: Reference, out: Out, ci: int) -> tuple[int, list[int]] | None:
+    """Identify a complete numbered side caption and its own trailing digits or boxes."""
+    if ci < 0 or _merged_cell(out, ci):
+        return None
+    cell = out.cells[ci]
+    tokens = list(range(cell.first, cell.last + 1))
+    keys = [out.toks[j].key for j in tokens]
+    fields = [
+        (x, tokens[len(label) :])
+        for x, it in enumerate(ref.items)
+        if it.kind == "text"
+        and it.table < 0
+        and re.match(r"^\d+[A-Z] ", it.label)
+        and (label := word_keys(it.label)) == keys[: len(label)]
+    ]
+    if len(fields) == 1 and all(out.toks[j].box or out.toks[j].key.isdigit() for j in fields[0][1]):
+        return fields[0]
+    return None
+
+
 def _line_reading(out: Out, c: Cell, offset: int) -> Reading:
     toks = [j for j in range(c.first, c.last + 1) if out.toks[j].start >= offset]
     return Reading(toks, _strip(c.text[offset:]))
@@ -11126,8 +11146,8 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
     scoped_readings.update(_binary_details(ref, out, occ))
     scoped_readings.update(_unnumbered_subfields(ref, out, occ, used))
     scoped_readings.update(_scoped_line_readings(ref, out))
-    # A copied caption in the preceding column cannot claim an
-    # entire subrow that starts with its own lettered ID.
+    # Reserve the complete lettered subrow for its own answer. A
+    # preceding caption can otherwise claim it on the first or a repeated reading.
     for y, reading in scoped_readings.items():
         if not reading or not reading.toks or not re.fullmatch(r"\d+B [^—]+ \([^)]+\)", items[y].label):
             continue
@@ -11142,7 +11162,26 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
         ):
             left = out.grids[c.table][c.row][c.col - 1]
             if left >= 0 and any(_cell_keys(out, left) == word_keys(i.label) for i in items if i.kind == "text"):
+                owned.add(ci)
                 grid_stubs.add(left)
+            # A second panel may repeat a side caption on both subrows.
+            # Keep its entries with that caption and out of its neighbors.
+            if side_stub := _lettered_stub(ref, out, left):
+                x, side_tail = side_stub
+                if c.row and len(side_prior := out.grids[c.table][c.row - 1]) > c.col:
+                    side_first = side_prior[c.col]
+                    if (
+                        side_first >= 0
+                        and _cell_keys(out, side_first) == [out.toks[c.first].key[:-1] + "a"]
+                        and (side_above := _lettered_stub(ref, out, side_prior[c.col - 1]))
+                        and side_above[0] == x
+                        and side_above[1]
+                    ):
+                        side_tail = side_above[1] + side_tail
+                        owned.add(side_prior[c.col - 1])
+                if side_tail:
+                    owned.update((ci, left))
+                    code_slots[x] = side_tail
     scoped_readings.update(_interrupted_paragraphs(ref, out, occ, stop))
     scoped_readings.update(_paragraph_amounts(ref, out))
     scoped_readings.update(grid_answers)

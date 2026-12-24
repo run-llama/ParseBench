@@ -18,6 +18,7 @@ from .forms_v2 import (
     Reference,
     _cell_keys,
     _cell_tokens,
+    _lettered_stub,
     _line_reading,
     _merged_cell,
     _next_cell,
@@ -584,6 +585,13 @@ def _lettered_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 and not any(re.match(rf"^\s*{code[:-1]}(?:\s|$)", cell.text) for cell in out.cells)
                 and (not tail or re.fullmatch(r"[^\W\d_][^\d\[\]]*", tail))
             ):
+
+                def panel(row_cells: list[int]) -> list[list[str]]:
+                    keys = [_cell_keys(out, j) for j in row_cells[:-3]]
+                    if stub := _lettered_stub(ref, out, row_cells[-4]):
+                        keys[-1] = word_keys(ref.items[stub[0]].label)
+                    return keys
+
                 first_row, second_row = previous[-1], grid[c.row]
                 if (
                     len(first_row) == len(second_row) == c.col + 3
@@ -591,12 +599,9 @@ def _lettered_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
                     and not any(_merged_cell(out, j) for j in first_row + second_row)
                     and out.cells[first_row[-3]].text.strip() == first
                     and not any(out.cells[j].text.strip() for j in [*first_row[-2:], second_row[-1]])
-                    and all(
-                        _cell_keys(out, v) == _cell_keys(out, w)
-                        for v, w in zip(first_row[:-3], second_row[:-3], strict=True)
-                    )
+                    and (captions := panel(first_row)) == panel(second_row)
                 ):
-                    left_caption = [k for j in first_row[:-3] for k in _cell_keys(out, j)]
+                    left_caption = [k for keys in captions for k in keys]
                     printed_group = [code[:-1], *labels[first][0][1], first.lower(), *left_caption, code.lower()]
                     if (
                         len(left_caption) >= 2

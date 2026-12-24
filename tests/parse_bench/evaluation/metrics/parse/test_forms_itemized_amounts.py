@@ -470,6 +470,23 @@ def test_detached_lettered_pair_cannot_borrow_a_second_panels_caption_or_zero() 
     ):
         assert 4 in missing(wrong)
 
+    # Where the printed heading survives, only the last row has
+    # a postcode caption. Its primary reading must also stop at 12B.
+    single = (
+        "| | | 12 Rebates (specify) | 0.00 |\n| | | 12A | 0.00 |\n| 8 Street | 8A Postal code | 12B Travel | 56.00 |"
+    )
+    assert not missing(single) & {0, 3, 4}
+    assert missing(single.replace("Travel", "Unknown")) - missing(single) == {3}
+    assert 0 in missing(single.replace("Postal code", "Postal code 1234"))
+    for grid in (single, text):
+        for suffix in (" 9172", " [x]"):
+            changed = grid.replace("Postal code | 12B", "Postal code" + suffix + " | 12B")
+            assert missing(changed) == missing(grid) | {0}
+            assert any(e.item == 0 and e.kind == "invented value" for e in score_forms(ref, changed).events)
+        assert missing(grid.replace("Postal code | 12B", "Postal code [ ] | 12B")) == missing(grid)
+    assert 0 in missing(single + "\n8A Postal code: 1234")
+    assert score_forms(ref, single.replace("Travel", "")).score < score_forms(ref, single).score
+
 
 def test_lone_subrow_decimal_is_not_an_invented_description() -> None:
     ref = reference_from_rules(
