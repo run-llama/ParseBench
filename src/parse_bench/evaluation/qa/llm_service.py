@@ -186,6 +186,8 @@ class QALLMService:
         question_type: str,
         options: str = "",
         unit: str = "",
+        *,
+        raw_response: bool = False,
     ) -> str:
         """
         Answer a question based on markdown content, following the official FinMME format.
@@ -196,7 +198,8 @@ class QALLMService:
         :param question_type: Type of question ("single_choice", "multiple_choice", or "numerical")
         :param options: Options string for choice questions (default: "")
         :param unit: Unit string for numerical questions (default: "")
-        :return: Predicted answer string (extracted and normalized)
+        :param raw_response: Preserve the full model response for format-sensitive grading.
+        :return: Raw response if requested, otherwise the extracted and normalized answer
         :raises RuntimeError: If API call fails after retries
         """
         # Get question-type-specific instruction template
@@ -224,6 +227,9 @@ class QALLMService:
                     raise ValueError(f"Unknown provider: {self.provider}")
 
                 if response_text:
+                    if raw_response:
+                        return response_text
+
                     # Extract and normalize answer
                     extracted = extract_result(response_text, question_type)
                     if extracted:

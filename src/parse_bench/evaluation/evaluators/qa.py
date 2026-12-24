@@ -120,9 +120,13 @@ class QAEvaluator(BaseEvaluator):
                 # Extract options and unit from metadata
                 options = ""
                 unit = ""
+                response_options = {}
                 if qa_config.metadata:
                     options = str(qa_config.metadata.get("options", ""))
                     unit = str(qa_config.metadata.get("unit", ""))
+                    if qa_config.metadata.get("grading_mode") == "exact_choice":
+                        # The grader needs the Answer: prefix and any trailing text.
+                        response_options["raw_response"] = True
 
                 if self._llm_service is None:
                     self._llm_service = QALLMService()
@@ -132,6 +136,7 @@ class QAEvaluator(BaseEvaluator):
                     question_type=qa_config.question_type,
                     options=options,
                     unit=unit,
+                    **response_options,
                 )
             except Exception as e:
                 logger.error(f"Failed to get answer from LLM for test {test_case.test_id}: {e}")
