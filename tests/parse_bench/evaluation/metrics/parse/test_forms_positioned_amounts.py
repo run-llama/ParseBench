@@ -212,6 +212,24 @@ def test_address_punctuation_cannot_move_a_message_to_another_mailbox() -> None:
         assert score_forms(ref, "Address: " + value).score < 1
 
 
+def test_only_dotted_fill_lines_at_the_printed_mail_separator_are_optional() -> None:
+    ref = reference_from_rules([{"type": "form_field", "label": "Address", "value": "a.b@example.net"}])
+    assert ref
+    output = "Address: a.b ..... @ ..... example.net"
+    ref.page_text = "Address\nOther field @"
+    assert score_forms(ref, output).score < 1
+    ref.page_text = "Address :  @"
+    assert score_forms(ref, output).score == 1
+    assert score_forms(ref, "Address: **a.b**........... **@** **example.net**").score == 1
+    for value in (
+        "a.b ..... @ example..net",
+        "a..b ..... @ example.net",
+        "a.b.....@example.net",
+        "a.b ..... example.net @",
+    ):
+        assert score_forms(ref, "Address: " + value).score < 1
+
+
 def test_second_mailbox_is_extra_only_inside_the_same_answer() -> None:
     ref = reference_from_rules([{"type": "form_field", "label": "Address", "value": "a.b@example.net"}])
     assert ref

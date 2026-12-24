@@ -346,7 +346,19 @@ def _printed_code_lines(ref: Reference, out: Out) -> dict[int, Reading | None]:
                     if scope and scope[0].isdigit():
                         scope = scope[1:]
                     if counts[label[-1]] == 1 and (not leading[x] or scope == leading[x]):
-                        result[x] = _explicit_slot(out, c, len(head) + 1, answer.replace("*", " "))
+                        # A second code on the same line starts another
+                        # answer under the shared printed caption.
+                        value = answer.replace("*", " ")
+                        if not leading[x] and leading.get(x + 1) == [] and ref.items[x + 1].ctx == ref.items[x].ctx:
+                            sibling = ref.items[x + 1].label
+                            boundary = re.search(rf"(?<!\S){re.escape(sibling)}(?=\s|:)", value)
+                            if boundary:
+                                if counts[sibling.casefold()] == 1:
+                                    following = value[boundary.end() :].lstrip(" :")
+                                    offset = len(c.text) - len(following)
+                                    result[x + 1] = _explicit_slot(out, c, offset, following)
+                                value = value[: boundary.start()]
+                        result[x] = _explicit_slot(out, c, len(head) + 1, value)
                     number = ""
                     continue
                 if label[0].isdigit() and word_keys(head)[0] != label[0] and number != label[0]:

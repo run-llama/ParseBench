@@ -4199,9 +4199,18 @@ def _parenthesis_frame(expected: str | None, got: str, printed_value_prefix: str
     return got
 
 
-def _mail_key(value: str) -> str:
+def _mail_key(value: str, label: str = "", page_text: str = "") -> str:
     """Preserve address separators when normalizing typography and accents."""
     raw = re.sub(r"_{3,}", "", value)
+    # Fill lines can flank the printed @. Require the exact caption on the
+    # form and separate runs in the output so internal dots stay significant.
+    if (
+        "...." in raw
+        and "@" in raw
+        and label
+        and any(line.endswith("@") and line[:-1].rstrip(" :") == label.rstrip(" :") for line in page_text.splitlines())
+    ):
+        raw = re.sub(r"(?<=\s)\.{4,}\s+@(?:\s+\.{4,}(?=\s))?", "@", raw.replace("**", " "))
     return re.sub(r"[^\w.+@-]", "", unicodedata.normalize("NFKD", raw).casefold())
 
 
@@ -8400,6 +8409,12 @@ def _printed_continuation(out: Out, o: Occ, rd: Reading, form: str) -> Reading |
     if len(keys) < 2 or keys[0] in DATE_UNITS or any(out.toks[j].box for j in rd.toks):
         return None
     context = " " + " ".join(t.key for t in out.toks[max(o.start, o.end - 5) : o.end + 1]) + " "
+    # When a long caption ends with a phrase repeated by its instruction,
+    # anchor on the full caption before looking for an inserted answer.
+    if o.end - o.start >= 6 and form.count(context) > 1:
+        full = " " + " ".join(t.key for t in out.toks[o.start : o.end + 1]) + " "
+        if form.count(full) == 1:
+            context = full
     # Some PDF text layers fuse spaces inside the caption or instruction.
     # Require the entire trailing clause immediately after a unique caption.
     if len(keys) >= 12 and len(context) >= 12 and rd.toks[-1] == cell.last:
@@ -8758,11 +8773,11 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
             ):
                 variants.append((part, [out.toks[j].key for j in part.toks], part.text))
                 # A merged cell can hold both the answer and a separate
-                # printed instruction. An entry isolated before a verbatim
-                # trailing clause overrides the empty colspan fallback.
+                # printed instruction. An entry isolated before or after a
+                # verbatim clause overrides the empty colspan fallback.
                 if (
                     part.toks
-                    and part.toks[0] == o.end + 1
+                    and (part.toks[0] == o.end + 1 or part.toks[-1] == rd.toks[-1])
                     and len(rd.toks) - len(part.toks) >= 6
                     and rd.toks[-1] == out.cells[out.tcell[o.end]].last
                 ):
@@ -8871,7 +8886,7 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
                             and ("@" in got_text or len({out.tcell[t] for t in rd.toks}) == 1)
                         )
                     )
-                    and _mail_key(it.value) != _mail_key(got_text)
+                    and _mail_key(it.value) != _mail_key(got_text, it.label, ref.page_text)
                 ):
                     v = Verdict("critical", "wrong value")
                 # A second unlabelled mailbox immediately below a complete
@@ -8890,7 +8905,7 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
                     and nxt not in owned
                     and re.fullmatch(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", extra := out.cells[nxt].text.strip())
                     and extra not in ref.page_text
-                    and _mail_key(extra) != _mail_key(got_text)
+                    and _mail_key(extra) != _mail_key(got_text, it.label, ref.page_text)
                 ):
                     v = Verdict("minor", "extra text in value")
                     rd = Reading(rd.toks + _cell_tokens(out, nxt), got_text + " / " + extra)

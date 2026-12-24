@@ -225,3 +225,17 @@ def test_empty_middle_address_row_cannot_borrow_the_last_line() -> None:
     assert score_forms(ref, table.replace("| | |", "| | Apt 5 |")).score < 1
     assert score_forms(ref, table.replace("| | |\n", "")).score < 1
     assert score_forms(ref, table.replace("| | |", "| Name | |")).score < 1
+
+
+def test_repeated_caption_suffix_in_instructions_is_not_an_inserted_entry() -> None:
+    caption = "9. Credit for an employee working outside the region"
+    instruction = "If an employee working outside the region needs a credit, enter the amount requested below."
+    ref = forms_reference(
+        {"printed_text": caption + " — " + instruction},
+        [{"type": "form_field", "id": "request", "label": caption, "value_type": "text", "value": ""}],
+    )
+    assert ref
+    md = f'<table><tr><td colspan="3">{caption} — {instruction}</td></tr></table>'
+    assert score_forms(ref, md).score == 1
+    for extra in ("175 " + instruction, instruction + " 175"):
+        assert score_forms(ref, md.replace(instruction, extra)).score < 1

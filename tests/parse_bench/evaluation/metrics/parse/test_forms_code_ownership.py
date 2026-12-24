@@ -119,3 +119,25 @@ def test_printed_code_after_its_caption_does_not_consume_the_amount() -> None:
         line + f"\n{caption} : 800",
     ):
         assert score_forms(ref, wrong).score < 1, wrong
+
+
+def test_two_codes_around_a_shared_caption_keep_separate_answers() -> None:
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": ["Taxable awards", "4AQ"], "value": "3 762"},
+            {"type": "form_field", "label": ["Taxable awards", "4BQ"], "value": ""},
+        ]
+    )
+    assert ref
+    text = "**4AQ** Taxable awards: 3 762 **4BQ** [___]"
+    assert score_forms(ref, text).score == 1
+    assert {e.item for e in score_forms(ref, text.replace("3 762", "7 623")).events} == {1}
+    assert {e.item for e in score_forms(ref, text.replace("[___]", "5")).events} == {2}
+    assert {e.item for e in score_forms(ref, text + "\n4BQ: 198").events} == {2}
+    for wrong in (
+        text.replace("3 762", "[___]").replace("4BQ** [___]", "4BQ** 3 762"),
+        text.replace("4BQ", "4CQ"),
+        text.replace("4BQ", "4AQ"),
+        text + "\n4AQ Taxable awards: 198",
+    ):
+        assert score_forms(ref, wrong).score < 1
