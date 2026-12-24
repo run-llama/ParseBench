@@ -69,3 +69,35 @@ def test_repeated_total_can_omit_its_line_number_but_cannot_change_its_amount() 
     assert score_forms(ref, full + "\n" + repeat).score == 1
     assert score_forms(ref, full + "\n" + repeat.replace("203.55", "321.22")).score < 1
     assert score_forms(ref, full + "\n" + repeat + " 52").score < 1
+
+
+def test_side_note_cannot_supply_or_hide_a_box_amount() -> None:
+    caption = "Interest received during the year"
+    next_question = "Q4 Is your address correct?"
+    note = "Carry the figure into box 17 for taxable income"
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": f"{caption} 3.2B Amount due", "value_type": "text", "value": ""},
+            {"type": "form_field", "label": next_question, "value_type": "text", "value": "No"},
+        ]
+    )
+    assert ref
+    ref.page_text = (
+        "Interest received  Amount due\n3.2B  Carry the figure into box 17\nduring the year  £  for taxable income"
+    )
+    table = f"<table><tr><th></th><th>Amount due</th></tr><tr><td>{caption}</td><td>3.2B £</td></tr></table>\n{note}"
+    for block in (table, f"{caption}\n3.2B Amount due [___] {note}"):
+        md = f"{block}\n{next_question}: No"
+        assert score_forms(ref, md).score == 1
+        for wrong in (
+            md.replace("£", "£ 45").replace("[___]", "45"),
+            md.replace("3.2B", "3.2B 90"),
+            "3.2B: £ 123\n" + md,
+            md + "\n3.2B £ 568",
+            md.replace("3.2B", "3.2B [x]"),
+            md.replace(note, f"{note} 500"),
+            md.replace(note, f"10 {note}"),
+            md.replace(next_question, f"£ 800\n{next_question}"),
+            md.replace(next_question, f"3.2B £909\n{next_question}"),
+        ):
+            assert any(e.charged and e.item == 0 for e in score_forms(ref, wrong).events)

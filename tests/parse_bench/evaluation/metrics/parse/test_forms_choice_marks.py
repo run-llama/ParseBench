@@ -30,6 +30,14 @@ def test_circled_cross_and_typeset_square_preserve_reversed_answers(line: str) -
     assert errors(line, [(labels[0], True), (labels[1], False)]).count("box state flipped") == 2
 
 
+def test_separate_typeset_binary_marks_belong_to_their_immediate_labels() -> None:
+    labels = [(["Receive a copy?", "Yes"], False), (["Receive a copy?", "No"], True)]
+    text = "Receive a copy?\nYes\n\n$\\square$\nNo\n$\\boxtimes$"
+    assert not errors(text, labels)
+    assert errors(text.replace("square", "boxtimes"), labels)
+    assert errors(text.replace("No\n", "No\nA different choice\n"), labels)
+
+
 @pytest.mark.parametrize("line", ["One Two Three: ☑ One ☐ Two ☐ Three", "One Two Three\n[x] One\n[ ] Two\n[ ] Three"])
 def test_triplet_heading_does_not_take_first_choice_mark(line: str) -> None:
     options = [(["Options", name], name == "One") for name in ("One", "Two", "Three")]
@@ -163,3 +171,17 @@ def test_corner_span_does_not_merge_lettered_answers_or_change_the_row_id() -> N
     )
     assert not errors(grid, labels)
     assert errors(grid.replace("3.2", "3/2"), labels)
+
+
+def test_binary_grid_uses_header_order_and_prompt_instead_of_position() -> None:
+    labels = [
+        (["Send paper notices?", "Yes"], False),
+        (["Send paper notices?", "No"], True),
+        (["Allow phone contact?", "Yes"], True),
+        (["Allow phone contact?", "No"], False),
+    ]
+    grid = "| Contact | No | Yes |\n| (b) Allow phone contact? | [ ] | [x] |\n| (a) Send paper notices? | [x] | [ ] |"
+    assert not errors(grid, labels)
+    assert errors(grid.replace("| No | Yes |", "| Yes | No |"), labels)
+    assert errors(grid.replace("Send paper notices?", "Send printed receipts?"), labels)
+    assert errors(grid + "\n| (a) Send paper notices? | [ ] | [x] |", labels)

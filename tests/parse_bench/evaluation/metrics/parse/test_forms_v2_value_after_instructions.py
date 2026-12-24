@@ -96,3 +96,27 @@ def test_multiline_value_cannot_consume_the_next_caption() -> None:
     organization = ("Employer", "Acorn Ltd\nOffice")
     ref = _ref(organization, ("Office", None))
     assert organization in _charged(ref, "Employer\n\nAcorn Ltd\n\nOffice")
+
+
+def test_interrupted_question_cannot_consume_the_final_line_of_a_multiline_field() -> None:
+    from parse_bench.evaluation.metrics.parse.forms_v2 import reference_from_rules
+
+    fields = (
+        ("12 Name", "Ana"),
+        ("13 Address", "21 Pine Street\nBristol"),
+        ("How often do you visit?", "Once a week"),
+        ("How do you travel?", "By bus"),
+    )
+    ref = reference_from_rules(
+        [{"type": "form_field", "label": k, "value_type": "text", "value": v} for k, v in fields]
+    )
+    assert ref
+    md = (
+        "How often do you visit?\n\n# Contact details\n\n## 12 Name\n\nAna\n\n## 13 Address\n\n"
+        "21 Pine Street\n\nBristol\n\nOnce a week\n\nHow do you travel?\n\nBy bus"
+    )
+    assert _charged(ref, md) == []
+    for wrong in ("Bath", "Bristol\n\nBath", "[___]", ""):
+        assert fields[1] in _charged(ref, md.replace("Bristol", wrong))
+    assert fields[2] in _charged(ref, md.replace("Once a week", "Once a year"))
+    assert fields[1] in _charged(ref, md.replace("# Contact details", "Extra answer"))

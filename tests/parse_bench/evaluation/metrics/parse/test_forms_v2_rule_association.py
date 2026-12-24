@@ -1214,3 +1214,36 @@ def test_percent_header_under_a_spanning_caption_is_distinct_from_a_bare_number(
     assert score_forms(ref, md).score == 1
     assert score_forms(ref, md.replace("[___]", "20")).score < 1
     assert score_forms(ref, md.replace("5 %", "5")).score < 1
+
+
+def test_precise_subsection_heading_can_precede_the_owners_general_heading() -> None:
+    ref = reference_from_rules(
+        [
+            field(["Full name of traveler 1", "4.a. Family name"], "Brown"),
+            field(["Full name of traveler 1", "4.b. Given name"], "Robin"),
+            field(["Traveler 1's Information", "5. Residence"], "Denver"),
+        ]
+    )
+    assert ref
+    output = (
+        "Full name of traveler 1\n4.a. Family name: Brown\n4.b. Given name: Robin\n"
+        "Traveler 1's Information\n5. Residence: Denver"
+    )
+    assert score_forms(ref, output).score == 1
+    assert score_forms(ref, output.replace("Brown", "Robin")).score < 1
+
+
+def test_reordered_bracketed_codes_preserve_letters_even_with_distinct_captions() -> None:
+    ref = reference_from_rules(
+        [
+            field(["Traveler", "4.a. Family Name (Last Name)"], "Brown"),
+            field(["Traveler", "4.b. Given Name (First Name)"], "Robin"),
+        ]
+    )
+    assert ref
+    output = "[4b] Given Name (First Name): Robin\n[4a] Family Name (Last Name): Brown"
+    assert score_forms(ref, output).score == 1
+    normal = "**4.a.** Family Name (Last Name): Brown\n4.b. Given Name (First Name): Robin"
+    assert score_forms(ref, normal).score == 1
+    assert score_forms(ref, normal.replace("4.a.", "4.c.")).score < 1
+    assert score_forms(ref, output.replace("4a", "4b")).score < 1

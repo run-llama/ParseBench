@@ -41,3 +41,21 @@ def test_parenthetical_note_before_option_number_keeps_the_final_box() -> None:
     assert score_forms(ref, md + "\n" + md.replace("[ ]", "[x]")).score < 1
     assert score_forms(ref, md.replace("4", "5")).score < 1
     assert score_forms(ref, md.replace("separate", "different")).score < 1
+
+
+def test_date_precedes_signer_and_printed_form_id_on_the_same_line() -> None:
+    title = "Date and signature of applicant"
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "id": "date", "label": title + " — Date", "value": "23032025"},
+            {"type": "form_field", "label": "Signature of applicant", "value_type": "signature", "value": True},
+        ],
+        locations={"date": {"anchor": title}},
+    )
+    assert ref
+    ref.page_text = f"AB-123  {title}"
+    text = f"{title}: 2 3 0 3 2 0 2 5 Marie Adams AB-123 Printed by Example"
+    assert 0 not in {e.item for e in score_forms(ref, text).events if e.charged}
+    for wrong in ("2 3 0 3 2 0 2 6", "2 3 0 3 2 0 2", "2 3 0 3 2 0 2 5 6"):
+        bad = text.replace("2 3 0 3 2 0 2 5", wrong)
+        assert 0 in {e.item for e in score_forms(ref, bad).events if e.charged}

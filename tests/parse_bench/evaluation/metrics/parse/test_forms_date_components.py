@@ -100,3 +100,41 @@ def test_repeated_flat_date_captions_keep_their_own_mask_and_digits() -> None:
     assert score_forms(ref, md.replace("Agent", "Other")).score < 1
     changed = score_forms(ref, md.replace("03/05", "03/06"))
     assert {e.item for e in changed.events if e.charged} == {4}
+
+
+def test_day_on_the_caption_line_cannot_drop_the_following_month_or_year() -> None:
+    ref = Reference([Item("text", "Entrance", value="29032017"), Item("text", "Last departure")], [], "rules")
+    full = "Entrance: Day: 2 9\nMonth: 0 3\nYear: 2 0 1 7"
+    blank = "Last departure: Day: <empty>\nMonth: <empty>\nYear: <empty>"
+    output = full + "\n" + blank
+    assert score_forms(ref, output).score == 1
+    for edit in ("0 3", "2 9", "2 0 1 7"):
+        assert score_forms(ref, output.replace(edit, "1 1")).score < 1
+    for part in ("Day", "Month", "Year"):
+        wrong = output.replace(f"{part}: <empty>", f"{part}: 11")
+        assert {e.item for e in score_forms(ref, wrong).events if e.charged} == {1}
+    assert score_forms(ref, output + "\n12").score < 1
+    assert score_forms(ref, output + "\nYear: 2020").score < 1
+
+
+def test_dates_stay_with_their_distinct_preceding_owner_captions() -> None:
+    fields = []
+    for i, (name, value, day) in enumerate([("Name or firm", "Ada", "12"), ("Name", "Sam", "18")], 1):
+        ctx = f"Owner {i}"
+        fields.extend([Item("text", name, value=value), Item("anchor", ctx)])
+        for label, part in zip(("Day", "Month", "Year"), (day, "03", "2000"), strict=True):
+            fields.append(Item("text", "Born — " + label, value=part, ctx=ctx))
+    ref = Reference(fields, [], "rules")
+    line = "Name or firm: Ada\nBorn: 12 / 03 / 2000\nName: Sam\nBorn: 18 / 03 / 2000 (Day / Month / Year)"
+    assert score_forms(ref, line).score == 1
+    assert {e.item for e in score_forms(ref, line.replace("18 /", "12 /")).events if e.charged} == {7}
+    for wrong in (line.replace("Name or firm", "Name"), line + "\nBorn: 18 / 03 / 2001"):
+        assert score_forms(ref, wrong).score < 1
+    grid = (
+        "<table><tr><td>{}</td></tr><tr><td>{}</td></tr></table>"
+        '<table><tr><td colspan="3">Born</td></tr><tr><td>{}</td><td>03</td><td>2000</td></tr>'
+        "<tr><td>Day</td><td>Month</td><td>Year</td></tr></table>"
+    )
+    tables = grid.format("Name or firm", "Ada", "12") + grid.format("Name", "Sam", "18")
+    assert score_forms(ref, tables).score == 1
+    assert score_forms(ref, tables.replace(">18<", ">16<")).score < 1

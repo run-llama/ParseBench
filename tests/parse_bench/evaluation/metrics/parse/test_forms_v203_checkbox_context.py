@@ -243,3 +243,23 @@ def test_extra_glyph_around_two_options_does_not_trigger_context_repair(monkeypa
     actual = forms.score_forms(reference, text)
     monkeypatch.setattr(forms, "_repair_question_options", lambda *args: None)
     assert actual == forms.score_forms(reference, text)
+
+
+def test_detached_no_in_a_numbered_prompt_is_not_a_checkbox_label() -> None:
+    rules = [
+        {"type": "form_field", "label": [question, option], "value_type": "checkbox", "value": option == "Yes"}
+        for question in ["8 Did you leave a will?", "9 Is the address current?"]
+        for option in ["Yes", "No"]
+    ]
+    label = "10 What changed? If there is no change give the date of the decision."
+    rules.append({"type": "form_field", "label": label, "value_type": "text", "value": ""})
+    ref = reference_from_rules(rules)
+    assert ref
+    text = (
+        "8 Did you leave a will?\n[ ] No go to question 12\n[x] Yes go to question 9\n"
+        "10 What changed?\nIf there is no change give the date of the decision.\n<empty>\n"
+        "9 Is the address current?\n[ ] No go to question 10\n[x] Yes go to question 11"
+    )
+    assert score_forms(ref, text).score == 1
+    assert score_forms(ref, text.replace("<empty>", "2024")).score < 1
+    assert score_forms(ref, text.replace("[ ] No go to question 12", "[x] No go to question 12")).score < 1

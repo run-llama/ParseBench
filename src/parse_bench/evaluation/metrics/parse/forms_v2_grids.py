@@ -9,8 +9,11 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from dataclasses import replace
+from itertools import pairwise
 
 from .forms_v2 import (
+    _BLANK_MARK,
     Cell,
     FieldLocation,
     Out,
@@ -19,6 +22,7 @@ from .forms_v2 import (
     _cell_keys,
     _cell_tokens,
     _date_unit,
+    _grid_cell,
     _header_path,
     _is_blank,
     _isdigits,
@@ -110,6 +114,261 @@ def legend_slots(ref: Reference, out: Out) -> dict[int, tuple[int, int]]:
     return results
 
 
+def _before_summary(out: Out, grid: list[list[int]], footer: list[str]) -> list[list[int]] | None:
+    """A printed subtotal closes a table either in its first column or on the next line."""
+    if not footer or any(not row or -1 in row for row in grid):
+        return None
+    # A summary code, caption and amount may occupy separate cells
+    # or share one cell. Require the exact caption before the amount.
+    ends = []
+    for i, row in enumerate(grid[1:], 1):
+        keys = [k for ci in row for k in _cell_keys(out, ci)]
+        if keys[: len(footer)] == footer and all(_isdigits(k) for k in keys[len(footer) :]):
+            ends.append(i)
+    if ends:
+        return grid[: ends[0]] if len(ends) == 1 else None
+    for cell in out.cells[grid[-1][-1] + 1 :]:
+        if cell.table >= 0:
+            # A separate totals table may start on the very next row.
+            if cell.row or cell.col:
+                break
+            first = out.grids[cell.table][0]
+            if -1 not in first:
+                keys = [k for ci in first for k in _cell_keys(out, ci)]
+                if keys[: len(footer)] == footer and all(_isdigits(k) for k in keys[len(footer) :]):
+                    return grid
+            break
+        if cell.text.strip():
+            keys = word_keys(cell.text)
+            if keys[: len(footer)] == footer and all(_isdigits(k) for k in keys[len(footer) :]):
+                return grid
+            break
+    return None
+
+
+def _compact_band_mark(out: Out, ci: int, loc: FieldLocation) -> int:
+    """Find a final option when the owner cell combines all printed answer lines."""
+    if not (loc.row and loc.body_row == loc.body_rows > 1 and loc.option):
+        return -1
+    cell = out.cells[ci]
+    marks = [i for i in range(cell.first, cell.last + 1) if out.toks[i].box]
+    # A parser may merge the first choice from the next row into
+    # this cell. Keep it separate only with its complete printed label.
+    if loc.until and len(marks) == loc.body_rows + 1:
+        tail = [t.key for t in out.toks[marks[-1] + 1 : cell.last + 1]]
+        if len(tail) < 2 or tail != word_keys(loc.until):
+            return -1
+        marks.pop()
+    if len(marks) != loc.body_rows or marks[0] != cell.first or any(b <= a + 1 for a, b in pairwise(marks)):
+        return -1
+    keys = [t.key for t in out.toks[cell.first : cell.last + 1]]
+    label = word_keys(loc.option)
+    hits = [i for i in range(len(keys)) if label and keys[i : i + len(label)] == label]
+    return marks[-1] if hits == [marks[-1] + 1 - cell.first] else -1
+
+
+def _band_cell(out: Out, stub: Cell, col: int, loc: FieldLocation) -> int:
+    """A vertical stub covers several answer lines or a list of options per owner."""
+    grid = out.grids[stub.table]
+    row = grid[stub.row]
+    if (
+        loc.body_row
+        and stub.col == 0
+        and 0 < col < len(row) == len(grid[0])
+        and all(ci >= 0 and not _merged_cell(out, ci) for ci in row)
+        and word_keys(stub.text) == word_keys(loc.row)
+        and _compact_band_mark(out, row[col], loc) >= 0
+    ):
+        return row[col]
+    rows = grid[stub.row : stub.row + loc.body_rows]
+    if len(rows) != loc.body_rows or not 1 <= (loc.body_row or 1) <= len(rows):
+        return -1
+    if not 0 < col < len(grid[0]) or any(len(row) != len(grid[0]) or -1 in row for row in rows):
+        return -1
+    if not all(out.cells[row[0]].rowspanned for row in rows[1:]):
+        return -1
+    if any(_merged_cell(out, row[col]) for row in rows):
+        return -1
+    after = stub.row + len(rows)
+    if after < len(grid) and grid[after] and grid[after][0] >= 0 and out.cells[grid[after][0]].rowspanned:
+        return -1
+    if not loc.body_row:
+        # A multiline blank requires empty continuation cells as well.
+        return rows[0][col] if all(not out.cells[row[col]].text.strip() for row in rows[1:]) else -1
+    ci = rows[loc.body_row - 1][col]
+    cell = out.cells[ci]
+    label = word_keys(loc.option)
+    # The physical row and exact caption still own a separate answer
+    # when the checkbox itself is omitted. Its state is scored independently.
+    if not label or _cell_keys(out, ci)[: len(label)] != label:
+        return -1
+    if any(t.box for t in out.toks[cell.first + 1 : cell.last + 1]):
+        return -1
+    return ci
+
+
+def _printed_grid_body(ref: Reference, out: Out, table: list[list[int]], loc: FieldLocation) -> list[list[int]]:
+    """Exclude merged titles or instructions that surround a complete body."""
+    if len(table) <= loc.body_rows + 1 or not ref.page_text or loc.width < 2:
+        return table
+
+    anchor = word_keys(loc.anchor)
+    if _cell_keys(out, table[0][0]) == anchor:
+        body, notes = table[: loc.body_rows + 1], table[loc.body_rows + 1 :]
+    elif len(table) == loc.body_rows + 2 and table[1] and table[1][0] >= 0 and _cell_keys(out, table[1][0]) == anchor:
+        body, notes = table[1:], table[:1]
+    else:
+        return table
+    for row in notes:
+        if len(row) != loc.width or -1 in row or not any(out.cells[c].colspanned for c in row):
+            return table
+        if not any(_cell_keys(out, c) for c in row) or any(out.cells[c].rowspanned for c in row):
+            return table
+    text = " ".join(out.cells[c].text for row in notes for c in row)
+    # A printed subtotal is the ownership boundary even when its amount is blank.
+    if loc.until and word_keys(text)[: len(word_keys(loc.until))] == word_keys(loc.until):
+        return table
+    keys = re.sub(r"[\W_]+", "", text.casefold())
+    if len(word_keys(text)) >= 6 and keys in re.sub(r"[\W_]+", "", ref.page_text.casefold()):
+        return body
+    return table
+
+
+def _grouped_grid_columns(
+    ref: Reference, out: Out, grid: list[list[int]], loc: FieldLocation, headers: dict[int, list[str]]
+) -> list[list[int]]:
+    """Fold subdivisions under one complete printed heading, retaining any entered answer."""
+    head = grid[0]
+    if -1 in head or any(out.cells[c].rowspanned for c in head):
+        return grid
+    starts = [i for i, c in enumerate(head) if not out.cells[c].colspanned]
+    if len(starts) != len(headers) or any(
+        not headers.get(j) or _cell_keys(out, head[i]) != headers[j] for j, i in enumerate(starts, 1)
+    ):
+        return grid
+    body = _printed_grid_body(ref, out, grid, replace(loc, width=len(head)))
+    # When every row repeats the entire header span pattern, each
+    # logical answer occupies precisely one original table cell.
+    if all(
+        len(row) == len(head)
+        and all(c >= 0 and not out.cells[c].rowspanned for c in row)
+        and [i for i, c in enumerate(row) if not out.cells[c].colspanned] == starts
+        for row in body[1:]
+    ):
+        return [[row[i] for i in starts] for row in body]
+    grouped = [[head[i] for i in starts]]
+    separators = set()
+    bands = list(zip(starts, [*starts[1:], len(head)], strict=True))
+    for row in body[1:]:
+        if len(row) != len(head) or any(c < 0 or _merged_cell(out, c) for c in row):
+            return grid
+        cells = []
+        for left, right in bands:
+            if right == left + 1:
+                cells.append(row[left])
+                continue
+            # A number mask may be segmented into one cell per printed
+            # decimal or grouping separator. Two answers have no unique owner.
+            parts = [c for c in row[left:right] if out.cells[c].text.strip()]
+            entries = [c for c in parts if out.cells[c].text.strip(" .·,\t\n")]
+            if len(entries) < len(parts):
+                separators.add(left)
+            if len(entries) > 1:
+                return grid
+            cells.append(entries[0] if entries else row[left])
+        grouped.append(cells)
+    return grouped if all(b == a + 1 or a in separators for a, b in bands) else grid
+
+
+def _aligned_total(ref: Reference, out: Out, loc: FieldLocation) -> int | None:
+    """A total may span several initial columns. Match the entire answer band at its right edge."""
+    band = {
+        p.column: word_keys(p.header)
+        for it in ref.items
+        if (p := it.location) and (p.row, p.anchor, p.width) == (loc.row, loc.anchor, loc.width)
+    }
+    first = min(band)
+    columns = list(range(first, loc.width + 1))
+    if len(band) < 2 or sorted(band) != columns or band[first] != word_keys(loc.anchor):
+        return None
+    headers = [band[j] for j in columns]
+    if len({tuple(h) for h in headers}) != len(headers):
+        return None
+    label = word_keys(loc.row)
+    totals: list[tuple[list[list[int]], list[int], int, bool]] = []
+    for grid in out.grids:
+        for row in grid:
+            if not row or row[0] < 0:
+                continue
+            if _cell_keys(out, row[0]) == label:
+                totals.append((grid, row, 1, True))
+                continue
+            # A total caption can occupy several cells. Keep all of its
+            # printed numbers and require a complete final header band.
+            offset = len(row) - len(headers)
+            if offset < 2 or -1 in row or not _cell_keys(out, row[offset - 1]):
+                continue
+            title = [k for c in row[:offset] for k in _cell_keys(out, c)]
+            if title[:-1] == label[:-1] and (title == label or title[-1].isdigit() and label[-1].isdigit()):
+                totals.append((grid, row, offset, title == label))
+    if not totals:
+        return None
+    grid, row, offset, exact = totals[0]
+    if len(totals) != 1 or row is not grid[-1] or any(c < 0 or out.cells[c].rowspanned for c in row):
+        return -1
+    # Extra physical columns are safe only if each logical answer
+    # occupies the exact same span as its heading.
+    starts = [i for i, c in enumerate(row) if i >= offset and not out.cells[c].colspanned]
+    if len(starts) != len(headers):
+        return None
+    heads = [
+        h
+        for h in grid[:-1]
+        if len(h) == len(row)
+        and all(c >= 0 and not out.cells[c].rowspanned for c in h)
+        and [i for i in range(starts[0], len(h)) if not out.cells[h[i]].colspanned] == starts
+        and [_cell_keys(out, h[i]) for i in starts] == headers
+    ]
+    if not heads:
+        return None
+    return row[starts[loc.column - first]] if exact and len(heads) == 1 else -1
+
+
+def _coded_total_slot(ref: Reference, out: Out, loc: FieldLocation, above: list[list[int]], body: list[int]) -> int:
+    """A split-off subtotal may inherit the last numbered heading from the main grid."""
+    code = re.fullmatch(r"([A-Z]+)([0-9]+)", loc.row)
+    header = word_keys(loc.header)
+    if not code or len(header) < 2 or not header[0].isdigit() or len(above) < 2 or len(body) < 4:
+        return -1
+    base, adjustment = above[-2:]
+    if len(base) != len(body) or not adjustment or -1 in base + adjustment:
+        return -1
+    prior = [code[1].casefold() + str(int(code[2]) - j) for j in (2, 1)]
+    if _cell_keys(out, base[0]) != prior[:1] or _cell_keys(out, adjustment[0]) != prior[1:]:
+        return -1
+    caption = _cell_keys(out, body[0]) + _cell_keys(out, body[1])
+    if caption[-2:] != prior or not any(it.location is loc and word_keys(it.label) == caption for it in ref.items):
+        return -1
+    # The complete equation and its two consecutive source rows fix the
+    # section. Require the registered heading at the right edge too.
+    for grid in reversed(out.grids[: out.cells[body[0]].table + 1]):
+        if not grid or not grid[0] or -1 in grid[0]:
+            return -1
+        if _cell_keys(out, grid[0][-1]) in (header, header[1:]):
+            break
+        if not re.fullmatch(code[1] + r"[0-9]+", out.cells[grid[0][0]].text.strip().strip("*"), re.IGNORECASE):
+            return -1
+    else:
+        return -1
+    split = out.cells[base[-1]].text.strip() in (",00", ".00")
+    if split and out.cells[body[-1]].text.strip() != out.cells[base[-1]].text.strip():
+        return -1
+    col = len(body) - 1 - int(split)
+    if any(out.cells[c].text.strip() for c in body[2:col]) or any(_merged_cell(out, row[col]) for row in (base, body)):
+        return -1
+    return body[col]
+
+
 def _positioned_cell(ref: Reference, out: Out, loc: FieldLocation) -> int | None:
     """Resolve a named row or a one-based body row in a rectangular table.
 
@@ -117,91 +376,658 @@ def _positioned_cell(ref: Reference, out: Out, loc: FieldLocation) -> int | None
     An omitted row shifts every ordinal below it. Only a fully annotated
     empty last row can be dropped while keeping all populated rows in order.
     """
+    if loc.row and loc.body_rows and 1 <= loc.body_row <= loc.body_rows and 1 <= loc.column <= loc.width:
+        return _body_code_cell(out, loc)
+    if loc.row and loc.anchor and not loc.unit and not loc.column and not loc.number:
+        match = _stub_header_cell(out, loc)
+        if match is not None:
+            return match
+    if loc.row and loc.anchor and 1 < loc.column <= loc.width:
+        return _horizontal_band_cell(ref, out, loc)
+    if loc.body_span < 1 or (loc.body_span > 1 and (loc.row or loc.body_row + loc.body_span - 1 > loc.body_rows)):
+        return -1
     if loc.row:
-        # Printed stubs stay attached to their rows even after reordering.
-        label = word_keys(loc.row)
-        rows = [
-            (grid[0], row)
-            for grid in out.grids
-            for row in grid[1:]
-            if row and row[0] >= 0 and _cell_keys(out, row[0]) == label
+        return _named_row_cell(ref, out, loc)
+    return _ordinal_body_cell(ref, out, loc)
+
+
+def _body_code_cell(out: Out, loc: FieldLocation) -> int | None:
+    """Match a printed code elsewhere on the same row under the full column path."""
+    # A printed code in a different column anchors an unnumbered field.
+    # Require the full row count and header path, including any colspans.
+    marker, header = word_keys(loc.row), word_keys(loc.header)
+    col = loc.column - 1
+    found: list[int] = []
+    for grid in out.grids:
+        start = len(grid) - loc.body_rows
+        if start not in (1, 2) or any(len(row) != loc.width or -1 in row for row in grid):
+            continue
+        cells = [ci for row in grid[start:] for ci in row if _cell_keys(out, ci) == marker]
+        if [key for group in _header_path(out, grid, start, col) for key in group] != header:
+            if cells:
+                return -1
+            continue
+        row = grid[start + loc.body_row - 1]
+        if len(cells) != 1 or cells[0] not in row[:col] or _merged_cell(out, row[col]):
+            return -1
+        found.append(row[col])
+    return found[0] if len(found) == 1 else -1 if out.grids else None
+
+
+def _stub_header_cell(out: Out, loc: FieldLocation) -> int | None:
+    """Resolve a named column within a repeated stub header band."""
+    # A printed stub header can recur in sibling tables. Find the
+    # named column in its header band before resolving the row.
+    stub, title, label = map(word_keys, (loc.anchor, loc.header, loc.row))
+    matches = []
+    interrupted = False
+    for grid in out.grids:
+        for i, head in enumerate(grid):
+            if not head or head[0] < 0 or _cell_keys(out, head[0]) != stub:
+                continue
+            end = i + 1
+            while end < len(grid) and grid[end] and grid[end][0] >= 0 and out.cells[grid[end][0]].rowspanned:
+                end += 1
+            # A blank corner can stand in for the stub's rowspan, but
+            # only beneath a merged heading with an explicit subcaption.
+            if end == i + 1 and end < len(grid) and (lower := grid[end]):
+                if (
+                    lower[0] >= 0
+                    and not out.cells[lower[0]].text.strip()
+                    and any(ci >= 0 and out.cells[ci].colspanned for ci in head)
+                    and any(ci >= 0 and _cell_keys(out, ci) == title for ci in lower[1:])
+                ):
+                    end += 1
+            if any(len(line) != len(head) or -1 in line for line in grid[i:end]):
+                continue
+            # A rowspan sentinel hides the horizontal span of the
+            # original header. Compare the body to each visible leaf.
+            leaves = [
+                next((ci for ci in reversed(band) if not out.cells[ci].rowspanned), band[-1])
+                for band in zip(*grid[i:end], strict=True)
+            ]
+            for j, leaf in enumerate(leaves[1:], 1):
+                if out.cells[leaf].rowspanned or _cell_keys(out, leaf) != title:
+                    continue
+                for row in grid[end:]:
+                    if not row or row[0] < 0 or _cell_keys(out, row[0]) == stub:
+                        break
+                    if _cell_keys(out, row[0]) != label:
+                        # A new stub with the same column labels starts
+                        # a sibling table, even inside one output grid.
+                        if (
+                            len(row) == len(head)
+                            and -1 not in row
+                            and _cell_keys(out, row[0])
+                            and all(
+                                _cell_keys(out, a) == _cell_keys(out, b)
+                                for a, b in zip(row[1:], leaves[1:], strict=True)
+                            )
+                        ):
+                            interrupted = True
+                            break
+                        continue
+                    # A single logical cell can occupy two physical
+                    # columns only when the header has the same span.
+                    if len(row) != len(head) or -1 in row or any(out.cells[ci].rowspanned for ci in row):
+                        return -1
+                    # A separately titled final cell stays anchored to the
+                    # right edge when earlier columns have different spans.
+                    final = j == len(head) - 1 and not out.cells[leaf].colspanned and not _merged_cell(out, row[j])
+                    if not final and any(
+                        out.cells[a].colspanned != out.cells[b].colspanned for a, b in zip(leaves, row, strict=True)
+                    ):
+                        return -1
+                    matches.append(row[j])
+    if matches:
+        return matches[0] if len(matches) == 1 else -1
+    if interrupted:
+        return -1
+    return None
+
+
+def _horizontal_band_cell(ref: Reference, out: Out, loc: FieldLocation) -> int | None:
+    """Resolve repeated horizontal groups against the nearest printed header."""
+    if loc.header and len(word_keys(loc.row)) > 1:
+        total = _aligned_total(ref, out, loc)
+        if total is not None:
+            return total
+    # A printed ID shares a merged header with the first answer.
+    # Repeated horizontal groups belong to their nearest such header.
+    col = loc.column - 1
+    matches: list[int] = []
+    scoped = False
+    for grid in out.grids:
+        if not grid or -1 in grid[0]:
+            continue
+        head = grid[0]
+        if len(head) != loc.width:
+            # A horizontally repeated group can lose the blank after
+            # each ID while retaining all other named cells. Account
+            # for the missing slot when checking each column number.
+            anchors = [j for j, ci in enumerate(head) if _cell_keys(out, ci) == word_keys(loc.anchor)]
+            if (
+                not anchors
+                or anchors[0]
+                or len(head) + len(anchors) != loc.width
+                or any(_merged_cell(out, ci) for ci in head)
+            ):
+                continue
+            for n, start in enumerate(anchors, 1):
+                end = anchors[n] if n < len(anchors) else len(head)
+                j = col - n
+                if not start < j < end or _cell_keys(out, head[j]) != word_keys(loc.header):
+                    continue
+                for row in grid[1:]:
+                    if len(row) == len(head) and all(ci >= 0 and not _merged_cell(out, ci) for ci in row):
+                        if _cell_keys(out, row[start]) == word_keys(loc.row):
+                            matches.append(row[j])
+                            scoped = True
+            continue
+        markers = [j for j in range(col) if not out.cells[head[j]].colspanned and out.cells[head[j + 1]].colspanned]
+        if not markers or _cell_keys(out, head[markers[-1]]) != word_keys(loc.anchor):
+            continue
+        scoped = True
+        start = markers[-1]
+        title = start if col == start + 1 else col
+        if _cell_keys(out, head[title]) != word_keys(loc.header) or (title != start and _merged_cell(out, head[title])):
+            continue
+        for row in grid[1:]:
+            if len(row) != loc.width or -1 in row:
+                continue
+            merged_stub = start > 0 and all(out.cells[ci].colspanned for ci in row[1 : start + 1])
+            stub_col = 0 if merged_stub else start
+            if _cell_keys(out, row[stub_col]) != word_keys(loc.row):
+                continue
+            if any(_merged_cell(out, ci) for ci in row[start + 1 :]) or any(out.cells[ci].rowspanned for ci in row):
+                return -1
+            matches.append(row[col])
+    return matches[0] if len(matches) == 1 else -1 if scoped else None
+
+
+def _named_header_band(ref: Reference, out: Out, loc: FieldLocation, above: list[list[int]], body: list[int]) -> int:
+    """Require the reference column and any sibling headers to stay in order."""
+    if not 1 <= loc.column <= loc.width or _merged_cell(out, body[0]):
+        return -1
+    header = word_keys(loc.header)
+    col = loc.column - 1
+    # A parser may combine a caption and code, or add an empty
+    # gutter. Require the complete ordered set of answer headers
+    # to survive beside the exact row ID, with no gaps.
+    band: dict[int, list[str]] = {}
+    shift = len(body) - loc.width
+    if shift:
+        if abs(shift) != 1 or len(body) < 3 or loc.width < 4:
+            return -1
+        if shift > 0 and (out.cells[body[2]].text.strip() or _merged_cell(out, body[2])):
+            return -1
+        for it in ref.items:
+            p = it.location
+            if p and p.row and p.header and p.width == loc.width and p.column:
+                if band.setdefault(p.column, word_keys(p.header)) != word_keys(p.header):
+                    return -1
+        if sorted(band) != list(range(3, loc.width + 1)):
+            return -1
+        col += shift
+    matches = [
+        row
+        for row in above[:2]
+        if len(row) == len(body)
+        and -1 not in row
+        and (shift <= 0 or out.cells[row[2]].colspanned)
+        and [_cell_keys(out, ci) for ci in row].count(header) == 1
+        and _cell_keys(out, row[col]) == header
+        and all(
+            _cell_keys(out, row[j - 1 + shift]) == title and not _merged_cell(out, row[j - 1 + shift])
+            for j, title in band.items()
+        )
+    ]
+    if len(matches) != 1 or _merged_cell(out, matches[0][col]) or _merged_cell(out, body[col]):
+        return -1
+    # Some summaries have a single writable amount per printed
+    # row. Both column headings survive but the body collapses
+    # to ID, printed instruction and amount, in that order.
+    if shift == -1 and loc.width == 4 and loc.row.isdigit() and not any(_merged_cell(out, ci) for ci in body):
+        owners = [it for it in ref.items if it.kind == "text" and word_keys(it.label)[:1] == [loc.row]]
+        if len(owners) == 1 and owners[0].location is loc:
+            title = word_keys(owners[0].label)[1:]
+            caption = _cell_keys(out, body[1])
+            if len(title) >= 2 and len(caption) >= 2 and any(k.isalpha() for k in caption):
+                if caption[: len(title)] != title:
+                    return -1
+                if caption != title:
+                    paper = " " + " ".join(word_keys(ref.page_text)) + " "
+                    if " " + " ".join(caption) + " " not in paper:
+                        return -1
+                return body[2]
+    return body[col]
+
+
+def _named_row_cell(ref: Reference, out: Out, loc: FieldLocation) -> int | None:
+    """Use a row label and the headers from its own table, even when rows move."""
+    # Printed stubs stay attached to their rows even after reordering.
+    label = word_keys(loc.row)
+    anchor = word_keys(loc.anchor)
+
+    def row_matches(ci: int) -> bool:
+        # A checkbox can end the row caption before notes, dates or
+        # follow-up answers in the same cell. Require the table heading
+        # and the full caption through that first mark.
+        if _cell_keys(out, ci) == label:
+            return True
+        cell = out.cells[ci]
+        j = cell.first + len(label)
+        return bool(
+            anchor
+            and label
+            and j <= cell.last
+            and out.toks[j].box
+            and [t.key for t in out.toks[cell.first : j]] == label
+        )
+
+    if loc.number and loc.anchor:
+        # A banded grid may repeat the row number immediately before
+        # the amounts. Require both copies and the full header path.
+        path = [word_keys(loc.anchor), word_keys(loc.header)]
+        # A matching field for the stub itself can own a description
+        # after its caption, before the second copy of the number.
+        description = any(it.kind == "text" and _rule_path(it) == f"{loc.number} — {loc.row}" for it in ref.items)
+        hits = []
+        for grid in out.grids:
+            if len(grid) < 3 or len(grid[0]) < 4:
+                continue
+            cols = [i for i in range(3, len(grid[0])) if _header_path(out, grid, 2, i) == path]
+            for body in grid[2:]:
+                if not cols or len(body) < 3 or -1 in body[:3] or _cell_keys(out, body[0]) != [loc.number]:
+                    continue
+                if len(cols) != 1 or len(body) != len(grid[0]) or -1 in body:
+                    return -1
+                stub = _cell_keys(out, body[1])
+                if (stub[: len(label)] if description else stub) != label or _cell_keys(out, body[2]) != [loc.number]:
+                    return -1
+                if any(_merged_cell(out, ci) for ci in body):
+                    return -1
+                hits.append(body[cols[0]])
+        return hits[0] if len(hits) == 1 else -1 if hits else None
+    rows = [
+        (grid[:i], row)
+        for grid in out.grids
+        if not anchor or (grid and grid[0] and grid[0][0] >= 0 and _cell_keys(out, grid[0][0]) == anchor)
+        for i, row in enumerate(grid[1:], 1)
+        if row and row[0] >= 0 and row_matches(row[0])
+    ]
+    if not rows:
+        return None
+    if len(rows) != 1:
+        return -1
+    above, body = rows[0]
+    if -1 in body or out.cells[body[0]].rowspanned:
+        return -1
+    # A table title may span both value columns above their actual
+    # headers. An unrelated span over the stub is harmless.
+    if loc.width and loc.column:
+        return _named_header_band(ref, out, loc, above, body)
+    if not anchor and not loc.body_rows and (total := _coded_total_slot(ref, out, loc, above, body)) >= 0:
+        return total
+    head = above[0]
+    if loc.body_rows:
+        # A single title spanning the table may precede the owner headings.
+        if (
+            loc.body_row
+            and len(above) > 1
+            and len(head) == len(body)
+            and all(ci >= 0 and out.cells[ci].colspanned for ci in head[1:])
+        ):
+            head = above[1]
+        if len(head) != len(body) or any(ci < 0 or _merged_cell(out, ci) for ci in head + body[1:]):
+            return -1
+        targets = [i for i, ci in enumerate(head) if i and _cell_keys(out, ci) == word_keys(loc.header)]
+        return _band_cell(out, out.cells[body[0]], targets[0], loc) if len(targets) == 1 else -1
+    if len(head) != len(body) or any(ci < 0 or out.cells[ci].rowspanned for ci in head + body):
+        return -1
+    # A uniformly tall header may cover an entire empty continuation
+    # row. Partial coverage could shift the answer band.
+    for band in above[1:]:
+        spans = sum(ci >= 0 and out.cells[ci].rowspanned for ci in band)
+        if not spans:
+            break
+        if len(band) != len(head) or spans != len(head):
+            return -1
+    for ci in body:
+        cell = out.cells[ci]
+        below = _grid_cell(out, cell.table, cell.row + 1, cell.col)
+        if below >= 0 and out.cells[below].rowspanned:
+            return -1
+    # A summary label can span the initial columns. For the answer
+    # band, require matching header and body spans throughout.
+    first = 1
+    while first < len(body) and out.cells[body[first]].colspanned:
+        first += 1
+    if any(out.cells[h].colspanned != out.cells[b].colspanned for h, b in zip(head[first:], body[first:], strict=True)):
+        # A final summary can leave the detail columns empty, with
+        # different spans there. Require its entire registered band
+        # to align at the right edge, including all sibling headings.
+        headings = [
+            word_keys(p.header)
+            for item in ref.items
+            if (p := item.location) and p.row == loc.row and p.anchor == loc.anchor and p.header
         ]
-        if not rows:
-            return None
-        if len(rows) != 1:
+        first = len(body) - len(headings)
+        summary_stub = out.cells[body[0]]
+        if (
+            len(headings) < 2
+            or first < 1
+            or summary_stub.row + 1 != len(out.grids[summary_stub.table])
+            or any(out.cells[ci].text.strip() for ci in body[1:first])
+            or any(_merged_cell(out, ci) for ci in head[first:] + body[first:])
+            or [_cell_keys(out, ci) for ci in head[first:]] != headings
+        ):
             return -1
-        head, body = rows[0]
-        if len(head) != len(body) or any(ci < 0 or _merged_cell(out, ci) for ci in head + body):
-            return -1
-        columns = [i for i, ci in enumerate(head) if i and _cell_keys(out, ci) == word_keys(loc.header)]
-        return body[columns[0]] if len(columns) == 1 else -1
+    columns = [i for i, ci in enumerate(head) if i and _cell_keys(out, ci) == word_keys(loc.header)]
+    return body[columns[0]] if len(columns) == 1 and columns[0] >= first else -1
+
+
+def _compatible_row_count(ref: Reference, out: Out, loc: FieldLocation, grid: list[list[int]]) -> bool:
+    """Only physically present rows with a provable position can survive a row-count difference."""
+    if loc.body_span > 1 or loc.body_row >= len(grid):
+        return False
+    # A sparse reference can leave columns unscored. Require positive
+    # evidence for every preceding row and every cell of the blank tail.
+    filled = set()
+    blanks: dict[int, set[int]] = {}
+    for it in ref.items:
+        p = it.location
+        if not p or (p.anchor, p.width, p.body_rows, p.until) != (loc.anchor, loc.width, loc.body_rows, loc.until):
+            continue
+        if (
+            it.kind != "text"
+            or not 1 <= p.column <= loc.width
+            or p.blank_tail != loc.blank_tail
+            or not 1 <= p.body_row <= p.body_rows
+        ):
+            return False
+        if _cell_keys(out, grid[0][p.column - 1]) != word_keys(p.header):
+            return False
+        if it.value is not None:
+            filled.add(p.body_row)
+        else:
+            blanks.setdefault(p.body_row, set()).add(p.column)
+    empty = {r for r, cols in blanks.items() if len(cols) == loc.width}
+    # In a fully annotated empty grid, all rows have the same
+    # fields. Count only the rows physically present and reject
+    # extra rows containing any data, even beyond the scored area.
+    if not filled and len(empty) == loc.body_rows:
+        if any(
+            any(t.box != 2 for t in out.toks[out.cells[ci].first : out.cells[ci].last + 1])
+            for row in grid[loc.body_rows + 1 :]
+            for ci in row
+        ):
+            return False
+        return True
+    # A surplus blank before the identified subtotal preserves all
+    # records only when the complete filled prefix is still in place.
+    if loc.until and len(grid) == loc.body_rows + 2 and filled and empty:
+        if (
+            any(
+                text != out.cells[above].text.strip() or not re.fullmatch(r"[$£€¥]?(?:\s*☐)*", text)
+                for ci, above in zip(grid[-1], grid[-2], strict=True)
+                if (text := out.cells[ci].text.strip())
+            )
+            or empty != set(range(max(filled) + 1, loc.body_rows + 1))
+            or filled != set(range(1, max(filled) + 1))
+        ):
+            return False
+        grid = grid[:-1]
+    elif len(grid) != loc.body_rows:
+        return False
+    elif loc.blank_tail:
+        # The last populated row can be unscored. Require complete
+        # evidence for every preceding row and exact occupancy after
+        # removing one trailing blank, independent of the answers.
+        last = loc.body_rows - loc.blank_tail
+        if last <= 0 or filled & empty or any(r > last for r in filled) or last in empty:
+            return False
+        if not set(range(1, last)) <= filled | empty:
+            return False
+        empty.update(range(last + 1, loc.body_rows + 1))
+    elif filled != set(range(1, loc.body_rows)) or loc.body_rows not in empty:
+        return False
+    for r, row in enumerate(grid[1:], 1):
+        if (r in empty) != all(_is_blank(_cell_keys(out, ci), out.cells[ci].text) for ci in row):
+            return False
+    return True
+
+
+def _ordinal_body_cell(ref: Reference, out: Out, loc: FieldLocation) -> int | None:
+    """Use a complete header signature to select the table before indexing the body."""
     if not (1 <= loc.body_row <= loc.body_rows and 1 <= loc.column <= loc.width and loc.anchor and loc.header):
         return None
     anchor = word_keys(loc.anchor)
     # Some outputs stack sibling tables in one grid. A shared column
     # name alone cannot start a second table. Match every printed header.
-    headers: dict[str, dict[int, list[str]]] = {}
+    headers: dict[tuple[str, int], dict[int, list[str]]] = {}
     for it in ref.items:
         p = it.location
         if p and p.body_rows and p.width == loc.width and p.anchor and p.header:
-            headers.setdefault(p.anchor, {})[p.column] = word_keys(p.header)
+            if (
+                p is not loc
+                and (loc.body_span > 1 or p.body_span > 1)
+                and p.column == loc.column
+                and p.anchor == loc.anchor
+                and max(p.body_row, loc.body_row) < min(p.body_row + p.body_span, loc.body_row + loc.body_span)
+            ):
+                return -1
+            headers.setdefault((p.anchor, p.body_rows), {})[p.column] = word_keys(p.header)
     signatures = [
         [cols[j] for j in range(1, loc.width + 1)]
-        for name, cols in headers.items()
+        for (name, _), cols in headers.items()
         if cols.keys() == set(range(1, loc.width + 1)) and cols[1] == word_keys(name)
     ]
     grids = []
+    validated_spans: set[int] = set()
     for table in out.grids:
         if not table or not table[0] or table[0][0] < 0:
             continue
+        table = _printed_grid_body(ref, out, table, loc)
+        cols = headers.get((loc.anchor, loc.body_rows), {})
+        if len(table[0]) > loc.width == len(cols) and not loc.until and not loc.first_row_in_header:
+            table = _grouped_grid_columns(ref, out, table, loc, cols)
+            if len(table[0]) == loc.width:
+                validated_spans.update(c for row in table for c in row)
         first = _cell_keys(out, table[0][0])
+        if loc.first_row_in_header and len(table) == loc.body_rows and first[: len(anchor)] == anchor:
+            grids.append(table)
+            continue
         if first != anchor and not any(first == head[0] for head in signatures):
             continue
+        # Identical side-by-side headers can be transcribed as two
+        # complete blocks stacked vertically in the same table.
+        if (
+            len(table) % 2 == 0
+            and 2 * len(table[0]) == loc.width
+            and all(len(row) == len(table[0]) and -1 not in row for row in table)
+        ):
+            mid = len(table) // 2
+            half_header = [_cell_keys(out, c) for c in table[0]]
+            if half_header + half_header in signatures and [
+                i for i, row in enumerate(table) if [_cell_keys(out, c) for c in row] == half_header
+            ] == [0, mid]:
+                table = [a + b for a, b in zip(table[:mid], table[mid:], strict=True)]
         start = 0
         for i, row in enumerate(table[1:], 1):
             if len(row) != loc.width or any(ci < 0 or _merged_cell(out, ci) for ci in row):
                 continue
-            if [_cell_keys(out, ci) for ci in row] in signatures:
+            keys = [_cell_keys(out, ci) for ci in row]
+            if keys in signatures or (
+                loc.until and -1 not in table[0] and keys == [_cell_keys(out, ci) for ci in table[0]]
+            ):
                 if _cell_keys(out, table[start][0]) == anchor:
                     grids.append(table[start:i])
                 start = i
         if _cell_keys(out, table[start][0]) == anchor:
             grids.append(table[start:])
+    if loc.until and loc.number:
+        # Distinguish tables with matching headers by their labelled subtotal
+        # and printed routing code. The subtotal is outside the data rectangle.
+        grids = [
+            g[:-1]
+            for g in grids
+            if len(g) > 1
+            and g[-1]
+            and -1 not in g[-1]
+            and _cell_keys(out, g[-1][0]) == word_keys(loc.until)
+            and _cell_keys(out, g[-1][-1]) == word_keys(loc.number)
+        ]
+    elif len(grids) > 1 and any(len(g[0]) == loc.width for g in grids):
+        grids = [g for g in grids if len(g[0]) == loc.width]
     if not grids:
         return None
+    if loc.until and not loc.number:
+        # Sibling sections can repeat every column heading. Only a
+        # complete, distinct closing caption identifies the body.
+        footer = word_keys(loc.until)
+        closed = [body for g in grids if (body := _before_summary(out, g, footer))]
+        if loc.prefix and not closed:
+            # In a free-entry list the printed section title can locate
+            # the table independently of an omitted or damaged subtotal.
+            headings = [
+                i for i, c in enumerate(out.cells) if c.table < 0 and _cell_keys(out, i) == word_keys(loc.prefix)
+            ]
+            if len(headings) == 1:
+                other = [
+                    word_keys(p.prefix)
+                    for it in ref.items
+                    if (p := it.location) and p.prefix and p.until and p.body_rows
+                ]
+                table_id = -1
+                for i in range(headings[0] + 1, len(out.cells)):
+                    if out.cells[i].table >= 0:
+                        table_id = out.cells[i].table
+                        break
+                    if _cell_keys(out, i) in other:
+                        break
+                for g in grids:
+                    if (
+                        out.cells[g[0][0]].table != table_id
+                        or -1 in g[0]
+                        or [_cell_keys(out, c) for c in g[0]] not in signatures
+                    ):
+                        continue
+                    tail = g[loc.body_rows + 1 :]
+                    if len(tail) == 1 and len(tail[0]) == loc.width and -1 not in tail[0]:
+                        label = _cell_keys(out, tail[0][0])
+                        if (
+                            len(label) >= 2
+                            and out.cells[tail[0][0]].text.strip().isupper()
+                            and len(label[-1]) >= 4
+                            and label[-1] in footer
+                            and re.fullmatch(r"\s*[£$€]?\s*\d[\d,.]*\s*", out.cells[tail[0][-1]].text)
+                        ):
+                            g = g[:-1]
+                    closed.append(g)
+        grids = closed
+    # A shared first caption can introduce different tables, including
+    # tables of the same width. Only full headers resolve this collision.
+    if not loc.until and sum(name == loc.anchor for name, _ in headers) > 1:
+        cols = headers[(loc.anchor, loc.body_rows)]
+        grids = [
+            g
+            for g in grids
+            if len(g[0]) == len(cols) == loc.width
+            and -1 not in g[0]
+            and all(_cell_keys(out, ci) == cols.get(j) for j, ci in enumerate(g[0], 1))
+        ]
     if len(grids) != 1:
         return -1
     grid = grids[0]
     if any(len(row) != loc.width for row in grid):
         return -1
-    if any(ci < 0 or _merged_cell(out, ci) for row in grid for ci in row):
-        return -1
-    if len(grid) != loc.body_rows + 1:
-        if len(grid) != loc.body_rows or loc.body_row >= len(grid):
-            return -1
-        # A sparse reference can leave columns unscored. Require positive
-        # evidence for every preceding row and every cell of the blank tail.
-        filled = set()
-        blank = set()
-        for it in ref.items:
-            p = it.location
-            if not p or (p.anchor, p.width, p.body_rows) != (loc.anchor, loc.width, loc.body_rows):
+    if loc.prefix and loc.until:
+        # Extra whitespace in a multiline area is not a numbered slot.
+        while len(grid) > loc.body_rows + 1 and all(ci >= 0 and not out.cells[ci].text.strip() for ci in grid[-1]):
+            grid = grid[:-1]
+    inline_header = loc.first_row_in_header and len(grid) == loc.body_rows
+    for ri, row in enumerate(grid):
+        for col, ci in enumerate(row, 1):
+            if ci < 0:
+                return -1
+            # A checked mark is not an empty text cell. The generic cell reader
+            # only returns words, so reject it before that distinction is lost.
+            if ri == loc.body_row - int(inline_header) and col == loc.column:
+                c = out.cells[ci]
+                if any(t.box == 1 for t in out.toks[c.first : c.last + 1]):
+                    return -1
+            # A blank, unrelated spanning cell leaves other column
+            # positions intact. A merged target remains ambiguous.
+            if ci in validated_spans:
                 continue
-            if it.kind != "text" or not 1 <= p.column <= loc.width:
+            if _merged_cell(out, ci) and (not loc.until or not ri or col == loc.column or out.cells[ci].text.strip()):
                 return -1
-            if _cell_keys(out, grid[0][p.column - 1]) != word_keys(p.header):
-                return -1
-            if it.value is not None:
-                filled.add(p.body_row)
-            elif p.body_row == loc.body_rows:
-                blank.add(p.column)
-        if filled != set(range(1, loc.body_rows)) or len(blank) != loc.width:
+    if inline_header:
+        # Some forms put the column titles inside the first pair of boxes.
+        # Require the full heading and count it exactly once in this layout.
+        titles = [_cell_keys(out, ci) for ci in grid[0]]
+        if not any(
+            all(title[: len(label)] == label for title, label in zip(titles, signature, strict=True))
+            for signature in signatures
+            if signature[0] == anchor
+        ):
             return -1
-        if any(all(_is_blank(_cell_keys(out, ci), out.cells[ci].text) for ci in row) for row in grid[1:]):
+        return grid[loc.body_row - 1][loc.column - 1]
+    # A numbered, single-record header can be followed directly by the
+    # next numbered instruction if the whole blank record was dropped.
+    if loc.body_rows == 1 and re.fullmatch(r"[0-9]{1,6}", loc.anchor) and len(grid) > 1:
+        stub = _cell_keys(out, grid[1][0])
+        if stub == [str(int(loc.anchor) + 1)]:
             return -1
-    col = loc.column - 1
-    if _cell_keys(out, grid[0][col]) != word_keys(loc.header):
+    if len(grid) != loc.body_rows + 1 and not _compatible_row_count(ref, out, loc, grid):
         return -1
+    col = loc.column - 1
+    if not word_keys(loc.header) and out.cells[grid[0][col]].text.strip() != loc.header.strip():
+        # A pair of adjacent, equally ruled tables may print a repeated symbol
+        # only once in the transcription. Require the complete sibling header
+        # and both named owners before using its unit for the empty heading.
+        if (
+            loc.width != 2
+            or col != 1
+            or out.cells[grid[0][col]].text.strip()
+            or len(grid) != loc.body_rows + 1
+            or grid[0][0] <= 0
+            or headers.get((loc.anchor, loc.body_rows), {}).get(1) != anchor
+        ):
+            return -1
+        peers = {
+            p.anchor
+            for it in ref.items
+            if (p := it.location)
+            and p.anchor != loc.anchor
+            and p.header == loc.header
+            and (p.column, p.width, p.body_rows) == (loc.column, loc.width, loc.body_rows)
+            and headers.get((p.anchor, p.body_rows), {}).get(1) == word_keys(p.anchor)
+        }
+        sibling = [
+            t
+            for t in out.grids
+            if t and t[0] and t[0][0] >= 0 and any(_cell_keys(out, t[0][0]) == word_keys(name) for name in peers)
+        ]
+        if len(sibling) != 1:
+            return -1
+        previous = sibling[0]
+        if (
+            len(previous) != len(grid)
+            or any(len(row) != 2 or any(ci < 0 or _merged_cell(out, ci) for ci in row) for row in previous)
+            or out.cells[previous[0][1]].text.strip() != loc.header.strip()
+            or previous[-1][-1] >= grid[0][0]
+            or any(c.text.strip() for c in out.cells[previous[-1][-1] + 1 : grid[0][0]])
+        ):
+            return -1
+    if "".join(_cell_keys(out, grid[0][col])) != "".join(word_keys(loc.header)):
+        return -1
+    if loc.body_span > 1:
+        for row in grid[loc.body_row : loc.body_row + loc.body_span]:
+            cell = out.cells[row[col]]
+            if any(t.box for t in out.toks[cell.first : cell.last + 1]):
+                return -1
     return grid[loc.body_row][col]
 
 
@@ -364,6 +1190,45 @@ def _section_row_slots(ref: Reference, out: Out) -> dict[int, int]:
     return slots
 
 
+def _repeated_line_slots(ref: Reference, out: Out) -> dict[int, int]:
+    """Bind the final amount of rows like 'b | Wages earned | 12b | 345'."""
+    fields: dict[tuple[str, ...], list[int]] = {}
+    for x, it in enumerate(ref.items):
+        if it.kind != "text" or it.table >= 0 or it.ctx or it.location or it.indexed_cell:
+            continue
+        if re.fullmatch(r"\d{1,3}[a-z]? [^—]+", it.label):
+            fields.setdefault(tuple(word_keys(it.label)), []).append(x)
+    slots: dict[int, int] = {}
+    if not fields:
+        return slots
+    counts = Counter(tuple(_cell_keys(out, i)) for i in range(len(out.cells)))
+    for grid in out.grids:
+        for row in grid:
+            if len(row) < 6 or -1 in row:
+                continue
+            # A wide caption and trailing gutters can obscure a numbered
+            # amount column. Keep the stub, caption, repeated ID and value
+            # adjacent, ignoring only slots covered by a colspan.
+            cells = [i for i in row if not out.cells[i].colspanned]
+            if not cells or out.cells[cells[-1]].text.strip():
+                continue
+            while cells and not out.cells[cells[-1]].text.strip():
+                cells.pop()
+            if len(cells) < 4:
+                continue
+            first, label, code, target = cells[-4:]
+            ident, caption = _cell_keys(out, code), tuple(_cell_keys(out, label))
+            if code == label + 1 or len(ident) != 1 or counts[caption] != 1:
+                continue
+            matches = fields.get((*ident, *caption), [])
+            if len(matches) != 1 or not re.fullmatch(r"[-+−]?\d+(?:[,.]\d+)*", out.cells[target].text.strip()):
+                continue
+            short = ident[0][-1] if ident[0][-1].isalpha() else ident[0]
+            if _cell_keys(out, first) in (ident, [short]):
+                slots[matches[0]] = target
+    return slots
+
+
 def _paired_id_slot(out: Out, path: str) -> int | None:
     """A two-column header band can group a printed ID and its entry cell."""
     rule = re.fullmatch(r"(\d{2,4})\.? ([^—]+?)(?: — (.+))?", path)
@@ -422,6 +1287,97 @@ def _paired_id_slot(out: Out, path: str) -> int | None:
                         return -1
                     targets.append(row[col + 1])
     return targets[0] if len(targets) == 1 else -1 if targets else None
+
+
+def _tiered_single_row(ref: Reference, out: Out) -> dict[int, Reading | None]:
+    """Resolve two header levels above a single answer row, optionally under numbered headings."""
+    grouped: dict[tuple[str, ...], list[tuple[int, list[str], list[str]]]] = {}
+    for x, it in enumerate(ref.items):
+        if it.kind != "text" or it.table >= 0 or it.location or it.indexed_cell:
+            continue
+        path = _rule_path(it)
+        if m := re.fullmatch(r"\d+ ([^—]+ \d+) — ([^()—]+) \(([^()]+)\)", path):
+            grouped.setdefault(tuple(word_keys(m[1])), []).append((x, word_keys(m[2]), word_keys(m[3])))
+        elif m := re.fullmatch(r"([^—:]+): ([^—:]+)", path):
+            grouped.setdefault((), []).append((x, word_keys(m[1]), word_keys(m[2])))
+    result: dict[int, Reading | None] = {}
+    for grid in out.grids:
+        if len(grid) != 3 or not grid[0] or any(len(row) != len(grid[0]) or -1 in row for row in grid):
+            continue
+        before = next((c for c in reversed(out.cells[: grid[0][0]]) if c.text.strip()), None)
+        owner = tuple(word_keys(before.text)) if before and before.table < 0 else ()
+        fields = grouped.get((), []) + (grouped.get(owner, []) if owner else [])
+        for x, title, sub in fields:
+            if not title or not sub:
+                continue
+            for j, ci in enumerate(grid[2]):
+                if _header_path(out, grid, 2, j) != [title, sub]:
+                    continue
+                c = out.cells[ci]
+                if x in result or _merged_cell(out, ci) or any(t.box for t in out.toks[c.first : c.last + 1]):
+                    result[x] = None
+                else:
+                    result[x] = Reading(_cell_tokens(out, ci), c.text)
+    return result
+
+
+def _split_record_rows(ref: Reference, out: Out) -> dict[int, Reading | None]:
+    """Pair rows using the spanning stub, two distinct unit labels and a shared final field."""
+    groups: dict[str, dict[int, list[tuple[int, tuple[str, ...]]]]] = {}
+    for x, it in enumerate(ref.items):
+        if it.kind != "text" or it.table >= 0 or it.location or it.indexed_cell:
+            continue
+        if m := re.fullmatch(r"(\d{1,3}) ([1-9]\d?)\. (.+)", _rule_path(it)):
+            groups.setdefault(m[1], {}).setdefault(int(m[2]), []).append((x, tuple(word_keys(m[3]))))
+    result: dict[int, Reading | None] = {}
+    for grid in out.grids:
+        if len(grid) < 6 or any(len(row) != 4 or -1 in row for row in grid):
+            continue
+        fields = groups.get(_question_grid_id(out, grid[0][0]), {})
+        if len(grid) != 2 * len(fields) + 2 or set(fields) != set(range(1, len(fields) + 1)):
+            continue
+        head, units = grid[:2]
+        if not (out.cells[units[0]].rowspanned and out.cells[units[3]].rowspanned and out.cells[head[2]].colspanned):
+            continue
+        if any(
+            out.cells[ci].colspanned or out.cells[ci].rowspanned != (i % 2 == 1 and j == 0)
+            for i, row in enumerate(grid[2:])
+            for j, ci in enumerate(row)
+        ):
+            continue
+        # The two subrow labels must stay in the same order within every
+        # record. A missing or shifted cell invalidates ordinal matching.
+        labels = [_cell_keys(out, row[1]) for row in grid[2:]]
+        if not all(labels) or labels[0] == labels[1] or labels != labels[:2] * len(fields):
+            continue
+        mask = _cell_keys(out, units[2])
+        captions = [
+            tuple(_cell_keys(out, head[0])),
+            *(tuple(label + mask) for label in labels[:2]),
+            tuple(_cell_keys(out, head[3])),
+        ]
+        if (
+            not mask
+            or not all(captions)
+            or len(set(captions)) != 4
+            or {k for fs in fields.values() for _, k in fs} != set(captions)
+        ):
+            continue
+        for n, names in fields.items():
+            top, bottom = grid[2 * n : 2 * n + 2]
+            slots = [[top[0]], [top[2]], [bottom[2]], [top[3], bottom[3]]]
+            counts = Counter(k for _, k in names)
+            for x, k in names:
+                if x in result or counts[k] != 1:
+                    result[x] = None
+                    continue
+                cells = slots[captions.index(k)]
+                if any(t.box for ci in cells for t in out.toks[out.cells[ci].first : out.cells[ci].last + 1]):
+                    result[x] = None
+                    continue
+                tokens = [t for ci in cells for t in _cell_tokens(out, ci)]
+                result[x] = Reading(tokens, " ".join(out.cells[ci].text.strip() for ci in cells).strip())
+    return result
 
 
 def _ordinal_table_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
@@ -1306,10 +2262,203 @@ def part_answers(ref: Reference, out: Out) -> tuple[dict[int, Reading | None], d
     return values, marks
 
 
+def _anchored_grid_fields(ref: Reference, out: Out) -> dict[int, Reading | None]:
+    """A named cell can hold multiple amounts, each between a printed caption and unit."""
+    result: dict[int, Reading | None] = {}
+    for x, it in enumerate(ref.items):
+        loc = it.location
+        if it.kind != "text" or not loc or not (loc.row and loc.header and loc.prefix and loc.unit):
+            continue
+        ci = _positioned_cell(ref, out, loc)
+        if ci is None:
+            continue
+        result[x] = None
+        if ci < 0:
+            continue
+        c = out.cells[ci]
+        anchors = list(re.finditer(rf"(?<!\w){re.escape(loc.prefix)}(?!\w)", c.text, re.I))
+        if len(anchors) != 1:
+            continue
+        # A missing answer or a second intervening prompt must not draw
+        # the next amount into the preceding slot.
+        pattern = rf"\s*:?\s*(\[_{{2,}}\]|[-+−]?\d[\d., ]*)\s+{re.escape(loc.unit)}(?!\w)(?![\s,;:/|=]*[-+−\d\[])"
+        if match := re.compile(pattern, re.I).match(c.text, anchors[0].end()):
+            tokens = [j for j in range(c.first, c.last + 1) if match.start(1) <= out.toks[j].start < match.end(1)]
+            result[x] = Reading(tokens, "" if not tokens else match[1].strip())
+    return result
+
+
+def _repeated_owner_columns(ref: Reference, out: Out) -> dict[int, Reading | None]:
+    """A name field can also introduce a record of related fields below it."""
+    owners: dict[str, dict[str, list[int]]] = {}
+    names: dict[str, list[int]] = {}
+    for x, it in enumerate(ref.items):
+        if it.kind not in ("text", "sig") or it.table >= 0 or it.location or it.indexed_cell:
+            continue
+        label = " ".join(word_keys(it.label))
+        if it.ctx:
+            owners.setdefault(" ".join(word_keys(it.ctx)), {}).setdefault(label, []).append(x)
+        else:
+            names.setdefault(label, []).append(x)
+    parents = owners.keys() & names.keys()
+    shared = {k for k, n in Counter(k for p in parents for k in owners[p]).items() if n >= 2}
+    if not shared:
+        return {}
+    # Use the same records for columns and for consecutive captioned lines.
+    lines = [[i] if c.table < 0 else [] for i, c in enumerate(out.cells) if c.text.strip()]
+    titles = shared | owners.keys()
+    readings: dict[int, Reading | None] = {}
+    seen: set[str] = set()
+    for grid in [*out.grids, lines]:
+        columns: list[str] = []
+        width = 0
+        pending = False
+        depth = 0
+        for row in grid:
+            if not row or (
+                grid is not lines and (len(row) not in (2, 4) or any(ci < 0 or _merged_cell(out, ci) for ci in row))
+            ):
+                columns = []
+                continue
+            # A record occupies one column ("Caption: value") or a pair
+            # of columns. Keep this width constant across related fields.
+            step = 2 if len(row) == 4 else 1
+            # A repeated value may omit the colon or repeat in only one
+            # column. Check each owner before requiring a full paired row.
+            text = out.cells[row[0]].text
+            indent = len(text) - len(text.lstrip()) if grid is lines else 0
+            if columns and len(row) == width and indent >= depth:
+                for owner, ci in zip(columns, row[::step], strict=True):
+                    line = " ".join(_cell_keys(out, ci))
+                    for title, xs in [(owner, names.get(owner, [])), *owners[owner].items()]:
+                        if line.startswith(title + " ") or (step == 2 and line == title):
+                            for x in xs:
+                                if x in readings:
+                                    readings[x] = None
+            if grid is lines and ":" not in out.cells[row[0]].text:
+                columns = []
+                continue
+            labels = []
+            values = []
+            for col in range(0, len(row), step):
+                ci = row[col]
+                cell = out.cells[ci]
+                text = " ".join(_cell_keys(out, ci))
+                heads = [t for t in titles if t == text or (step == 1 and text.startswith(t + " "))]
+                if len(heads) != 1:
+                    break
+                label = heads[0]
+                labels.append(label)
+                if step == 1:
+                    last = _cell_tokens(out, ci)[len(label.split()) - 1]
+                    values.append(_line_reading(out, cell, out.toks[last].end))
+                else:
+                    values.append(_line_reading(out, out.cells[row[col + 1]], 0))
+            if columns and pending and not labels and len(row) == 2:
+                # A row of bare owner headers can precede the name values.
+                for title, ci in zip(columns, row, strict=True):
+                    if len(xs := names.get(title, [])) == 1 and readings.get(xs[0]) is not None:
+                        readings[xs[0]] = _line_reading(out, out.cells[ci], 0)
+                pending = False
+                continue
+            if len(labels) != len(row) // step:
+                columns = []
+                continue
+            if len(set(labels)) == len(labels) and all(t in owners for t in labels):
+                # Immediately restating the name caption as a bare section
+                # title does not introduce another name answer.
+                if (
+                    grid is lines
+                    and columns == labels
+                    and not values[0].toks
+                    and not _BLANK_MARK.search(text)
+                    and not any(t.box for t in out.toks[cell.first : cell.last + 1])
+                    and all(len(names.get(k, [])) == 1 and readings.get(names[k][0]) for k in labels)
+                ):
+                    depth = indent
+                    continue
+                depth = indent
+                seen.update(labels)
+                columns = labels
+                width = len(row)
+                matches = [names.get(label, []) for label in columns]
+                pending = width == 2 and all(not v.toks and not _BLANK_MARK.search(v.text) for v in values)
+            elif columns and indent >= depth and len(set(labels)) == 1 and len(row) == width and labels[0] in shared:
+                matches = [owners[c].get(labels[0], []) for c in columns]
+                pending = False
+            else:
+                columns = []
+                continue
+            if matches and all(len(xs) == 1 for xs in matches):
+                for (x,), rd in zip(matches, values, strict=True):
+                    checked = ref.items[x].kind == "text" and any(out.toks[j].box == 1 for j in rd.toks)
+                    readings[x] = rd if x not in readings and not checked else None
+    # Require two complete records under headings which are themselves fields.
+    if any(x not in readings for key in parents for xs in owners[key].values() for x in xs):
+        return {}
+    for key in owners.keys() - seen:
+        for title in shared:
+            for x in owners[key].get(title, []):
+                readings[x] = None
+    return readings
+
+
+def _list_line_pairs(ref: Reference, out: Out) -> dict[int, Reading | None]:
+    """Bind alternating description/amount lines under both headings and before the unique subtotal."""
+    blocks: dict[tuple[str, str, int], dict[tuple[int, int], int]] = {}
+    for x, it in enumerate(ref.items):
+        p = it.location
+        if it.kind != "text" or not p or not p.prefix or not p.until or not p.header:
+            continue
+        if p.width != 2 or p.body_rows < 2 or p.column not in (1, 2):
+            continue
+        fields = blocks.setdefault((p.prefix, p.until, p.body_rows), {})
+        slot = p.body_row, p.column
+        fields[slot] = x if slot not in fields else -1
+    result: dict[int, Reading | None] = {}
+    if not blocks:
+        return result
+    lines = [i for i, c in enumerate(out.cells) if c.text.strip()]
+    words = [_cell_keys(out, i) for i in lines]
+    sections = [word_keys(p.prefix) for it in ref.items if (p := it.location) and p.prefix]
+    for (title, footer, count), fields in blocks.items():
+        if len(fields) != count * 2 or -1 in fields.values():
+            continue
+        start, stop = word_keys(title), word_keys(footer)
+        if words.count(start) != 1 or words.count(stop) != 1:
+            continue
+        a, b = words.index(start), words.index(stop)
+        first = b - count * 2
+        if first < a + 3 or any(
+            out.cells[lines[i]].text.startswith("#") or words[i] in sections for i in range(a + 1, b)
+        ):
+            continue
+        if any(words[j : j + 2] == words[first - 2 : first] for j in range(a + 1, first - 2)):
+            continue
+        for (row, col), x in fields.items():
+            p = ref.items[x].location
+            if not p or words[first - 2] != word_keys(p.anchor) or words[first - 3 + col] != word_keys(p.header):
+                break
+            if not 1 <= row <= count:
+                break
+        else:
+            body = lines[first:b]
+            if not all(any(ch.isalpha() for ch in out.cells[i].text) for i in body[::2]):
+                continue
+            if not all(re.fullmatch(r"\s*[$£€]?\s*-?\d[\d,.]*\s*", out.cells[i].text) for i in body[1::2]):
+                continue
+            for (row, col), x in fields.items():
+                result[x] = _line_reading(out, out.cells[body[2 * (row - 1) + col - 1]], 0)
+    return result
+
+
 def owner_grid_answers(ref: Reference, out: Out) -> tuple[dict[int, Reading | None], dict[int, int]]:
     """Read repeated records and numbered sections across a complete set of owners."""
     if not out.grids:
         left, right = owner_line_answers(ref, out)
+        if ref.source == "rules":
+            left.update(_repeated_owner_columns(ref, out))
+            left.update(_list_line_pairs(ref, out))
         values, marks = part_answers(ref, out)
         left.update(values)
         right.update(marks)
@@ -1328,6 +2477,10 @@ def owner_grid_answers(ref: Reference, out: Out) -> tuple[dict[int, Reading | No
             questions.setdefault((m[1], m[2].split(" — ")[-1]), {}).setdefault(m[3], []).append(x)
 
     indexed = _indexed_records(ref, out)
+    indexed[0].update(_repeated_owner_columns(ref, out))
+    indexed[0].update(_anchored_grid_fields(ref, out))
+    indexed[0].update(_split_record_rows(ref, out))
+    indexed[0].update(_tiered_single_row(ref, out))
     paired, paired_marks = paired_record_answers(ref, out)
     indexed[0].update(paired)
     indexed[1].update(paired_marks)

@@ -80,3 +80,24 @@ def test_numbered_context_preserves_lettered_answers_after_a_shared_subheading()
     assert score_forms(ref, md.replace("C. Entry: 5", "C. Entry: 1")).score < 1
     assert score_forms(ref, md.replace("C. Entry: 5\n", "")).score < 1
     assert score_forms(ref, md.replace("**3.**", "**4.**")).score < 1
+
+
+def test_leading_codes_keep_distinct_answers_after_their_captions() -> None:
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": ["Business income", "3AX"], "value": ""},
+            {"type": "form_field", "label": ["Business income", "3BY"], "value": "450"},
+            {"type": "form_field", "label": ["Applicant details", "Occupation : J5"], "value": "Architect"},
+        ]
+    )
+    assert ref
+    text = "3AX Business income: ___\n3BY Business income: 450\n## 2 Applicant details\n\n**J5** Occupation: Architect"
+    assert score_forms(ref, text).score == 1
+    for wrong in (
+        text.replace("450", "990"),
+        text.replace("___", "450"),
+        text.replace("Architect", "Teacher"),
+        text.replace("Applicant details", "Partner details"),
+        text + "\n3AX Business income: 250",
+    ):
+        assert score_forms(ref, wrong).score < 1

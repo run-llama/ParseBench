@@ -40,3 +40,18 @@ def test_a_caption_split_by_a_value_over_two_lines_is_no_copy():
         [{"page_number": 1, "items": [{"type": "field", "field": "text", "label": "Full name", "value": "Alice"}]}]
     )
     assert _charged(ref, "Full name: Alice\n\nFull: Alice\nName: Smith\n") == []
+
+
+def test_sparse_reference_does_not_take_a_duplicate_from_another_section() -> None:
+    from parse_bench.evaluation.metrics.parse.forms_v2 import reference_from_rules
+
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": ["Main contact", "Name"], "value_type": "text", "value": "Sam"},
+            {"type": "form_field", "label": ["Other contact", "Reference"], "value_type": "text", "value": ""},
+        ]
+    )
+    md = "Main contact\nName: Sam\nReference: 125\nOther contact\nReference: [___]"
+    assert _charged(ref, md) == []
+    assert _charged(ref, md.replace("[___]", "912"))
+    assert _charged(ref, md + "\nReference: 443")

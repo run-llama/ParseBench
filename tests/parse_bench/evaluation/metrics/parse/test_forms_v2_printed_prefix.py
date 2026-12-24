@@ -80,3 +80,56 @@ def test_merged_caption_can_contain_an_unentered_instruction() -> None:
     )
     html = f'<table><tr><td colspan="3">Former address: {instructions}</td></tr></table>'
     assert score_forms(ref, html).score == 1
+
+
+def test_typeset_quotes_in_an_instruction_cannot_hide_a_contradictory_entry() -> None:
+    ref = reference_from_rules(
+        [
+            {
+                "type": "form_field",
+                "label": "18 Contact name",
+                "value": "",
+                "printed_value_prefix": "If it’s different from the ‘owner’",
+            }
+        ]
+    )
+    assert ref
+    line = "18 Contact name If it's different from the 'owner' [___]"
+    assert score_forms(ref, line).score == 1
+    assert score_forms(ref, "18 Contact name: [___]").score == 1
+    for extra in (" Kim", "\nKim", "\n18 Contact name: Kim"):
+        assert score_forms(ref, line + extra).score < 1
+
+
+def test_detached_question_number_and_note_cannot_absorb_the_answer_row() -> None:
+    ref = reference_from_rules(
+        [
+            {
+                "type": "form_field",
+                "label": "18 Contact name",
+                "value": "",
+                "printed_value_prefix": "If different from box 7",
+            }
+        ]
+    )
+    assert ref
+    output = "<table><tr><td>18</td><td>Contact name<br>If different from box 7</td></tr><tr><td></td></tr></table>"
+    assert score_forms(ref, output).score == 1
+    assert score_forms(ref, output.replace("<td></td>", "<td>Alex</td>")).score < 1
+
+
+def test_detached_note_does_not_hide_entries_in_later_ruled_lines() -> None:
+    ref = reference_from_rules(
+        [
+            {
+                "type": "form_field",
+                "label": "18 Contact name",
+                "value": "",
+                "printed_value_prefix": "If different from box 7",
+            }
+        ]
+    )
+    assert ref
+    output = "18 Contact name\nIf different from box 7\n<empty>\n<empty>\n<empty>"
+    assert score_forms(ref, output).score == 1
+    assert score_forms(ref, output.replace("<empty>\n<empty>", "<empty>\nAlex")).score < 1

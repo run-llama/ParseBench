@@ -75,3 +75,17 @@ def test_short_amount_label_cannot_borrow_the_next_rows_blank() -> None:
     assert score_forms(ref, md.replace(first, first.replace("[___]", "50"))).score < 1
     assert score_forms(ref, md.replace("21", "22")).score < 1
     assert score_forms(ref, md.replace(first, first + first)).score < 1
+
+
+def test_repeated_instruction_does_not_hide_a_short_code_with_the_opposite_mark() -> None:
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": "4AB Resident", "value_type": "checkbox", "value": True},
+            {"type": "form_field", "label": "4AC Dependant", "value_type": "checkbox", "value": False},
+        ]
+    )
+    assert ref
+    lines = "4AB tick [x]\n4AC tick [ ]"
+    assert score_forms(ref, lines).score == 1
+    for extra in ("4AB [ ]", "[x] 4AC", "4AB tick [ ]"):
+        assert score_forms(ref, lines + "\n" + extra).score < 1

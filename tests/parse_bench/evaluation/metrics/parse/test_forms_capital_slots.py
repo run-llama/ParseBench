@@ -188,3 +188,21 @@ def test_repeated_record_headers_do_not_erase_answers_but_conflicting_copies_do(
     assert score_forms(ref, response + "Agent 1  Agent 2\n412 Amounts").score == 1
     assert score_forms(ref, response + headers).score == 1
     assert score_forms(ref, response + headers.replace("Agent 1", "Agent 1: Robin, Lane")).score < 1
+
+
+def test_grouped_amount_between_plus_signs_keeps_the_adjacent_blank_columns() -> None:
+    rules = [{"type": "form_field", "id": x, "label": "Interest " + x, "value": ""} for x in "ABC"]
+    locs = {
+        x: {"row": "Interest from line 24", "number": "27", "column": i, "width": 3} for i, x in enumerate("ABC", 1)
+    }
+    ref = reference_from_rules(rules, locations=locs)
+    assert ref
+    caption = "Interest from line 24: "
+    for i, unit in enumerate("ABC"):
+        pieces = ["[___]"] * 3
+        pieces[i] = "12 345,60"
+        result = score_forms(ref, caption + " + ".join(pieces))
+        assert [e.label for e in result.events if e.charged] == ["Interest " + unit]
+    for ambiguous in ("[___] + 12 345,60 + [___] + [___]", "[___] + 12 34 + [___]", "[___] 12 345 [___]"):
+        result = score_forms(ref, caption + ambiguous)
+        assert len({e.label for e in result.events if e.item >= 0}) == 3

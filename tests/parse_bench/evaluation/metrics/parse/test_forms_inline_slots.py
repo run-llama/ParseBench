@@ -32,3 +32,57 @@ def test_inline_date_parts_need_individual_slots_and_follow_unit_labels() -> Non
     assert score_forms(ref, line.replace("MM", "DD")).score < 1
     assert score_forms(ref, line.replace("DD [___] ", "")).score < 1
     assert score_forms(ref, "12. From: YYYY MM DD [___]").score < 1
+
+
+def test_partial_date_mask_charges_only_the_entered_unit_under_its_own_caption() -> None:
+    ref = reference_from_rules(
+        [{"type": "form_field", "label": "Witness", "value": ""}]
+        + [{"type": "form_field", "label": ["Date", unit], "value": ""} for unit in ("DD", "MM", "YYYY")]
+    )
+    assert ref
+    start = "Witness: [___]\nDate: [___] ("
+    end = ")\nOffice use only\nDate: [___] (__ __ / __ __ / __ __ __ __)"
+    for date, label in (
+        ("21 / __ __ / __ __ __ __", "DD"),
+        ("__ __ / 08 / __ __ __ __", "MM"),
+        ("__ __ / __ __ / 2019", "YYYY"),
+    ):
+        result = score_forms(ref, start + date + end)
+        assert [(e.label, e.kind) for e in result.events if e.charged] == [(label, "invented value")]
+    for invalid in (
+        start + "08 / __ __" + end,
+        start + "__ __ / 10 / __ __ / 2019" + end,
+        start + "__ __ / 10 / __ __ __ __)\n21/10/2019" + end[1:],
+        "Witness: [___]\nOffice use only\nDate: [___] (__ __ / 10 / __ __ __ __)",
+    ):
+        result = score_forms(ref, invalid)
+        assert {e.label for e in result.events if e.charged} == {"DD", "MM", "YYYY"}
+
+
+def test_wrong_date_part_cannot_hide_behind_another_blank_or_duplicate() -> None:
+    labels = ["Day", "Month", "Year"]
+    rules = [{"type": "form_field", "id": u, "label": "Transfer date " + u, "value": ""} for u in labels]
+    locs = {u: {"part_of": "Transfer DD/MM/YYYY", "column": i, "width": 3} for i, u in enumerate(labels, 1)}
+    ref = reference_from_rules(rules, locations=locs)
+    assert ref
+    line = "Transfer DD/MM/YYYY: [___]/07/[___]"
+    assert [e.label for e in score_forms(ref, line).events if e.charged] == ["Transfer date Month"]
+    for duplicate in ("21/10/2019", "Transfer DD/MM/YYYY: 21/10/2019"):
+        assert len({e.label for e in score_forms(ref, line + "\n" + duplicate).events if e.item >= 0}) == 3
+
+
+def test_partial_date_uses_the_printed_order_for_one_entered_day() -> None:
+    for label, good, wrong in (
+        ("Date", "10/__/____", "__/10/____"),
+        ("Date (MM/DD/YYYY)", "__/10/____", "10/__/____"),
+    ):
+        ref = reference_from_rules(
+            [
+                {"type": "form_field", "label": [label, unit], "value": val}
+                for unit, val in (("DD", "10"), ("MM", ""), ("YYYY", ""))
+            ]
+        )
+        assert ref
+        assert score_forms(ref, f"{label}: {good}").score == 1
+        shifted = score_forms(ref, f"{label}: {wrong}")
+        assert {e.label for e in shifted.events if e.charged} == {"DD", "MM"}

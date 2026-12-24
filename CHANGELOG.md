@@ -11,6 +11,8 @@ All notable changes to `parse-bench` are recorded here. The format follows
 - Use printed section numbers, field codes, table headings and row spans to distinguish repeated fields, signatures and checkbox options. A numbered question above a grid can identify the row. Explicit blanks preserve position when a row becomes a list.
 - Separate printed examples, column numbers and units from entered amounts. Use printed date masks to resolve day and month order. Keep each period with the year and amount in its column.
 - Distinguish an entered decimal zero from an empty amount with printed cents. Require literal zero-padded identifiers when the form specifies them.
+- Resolve [field locations](docs/forms-field-locations.md) across repeated captions, ruled lines and shared prompts. Keep explicit text blanks separate from unchecked states, and preserve the punctuation in email addresses.
+- Check for conflicting copies of dates and signatures. Keep an option with its own question when a table or paragraph contains several choices.
 
 ## [2.3.0] - 2026-12-18
 

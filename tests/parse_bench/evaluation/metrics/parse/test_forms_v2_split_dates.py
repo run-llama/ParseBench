@@ -6,7 +6,12 @@ from typing import Any
 
 import pytest
 
-from parse_bench.evaluation.metrics.parse.forms_v2 import FormsResult, reference_from_tree, score_forms
+from parse_bench.evaluation.metrics.parse.forms_v2 import (
+    FormsResult,
+    reference_from_rules,
+    reference_from_tree,
+    score_forms,
+)
 
 
 def _field(label: str | None, value: str | None) -> dict[str, Any]:
@@ -135,3 +140,58 @@ def test_four_digit_year_before_its_label_is_not_owned_by_a_month() -> None:
     md = "Name: Ana Lopez\nExpiry Month 2027 Year"
     assert {label for _, label in _charged(score_forms(ref, md))} == {"Month"}
     assert "Year" in {label for _, label in _charged(score_forms(ref, md.replace("2027", "2026")))}
+
+
+def test_blank_month_and_year_cannot_erase_an_entered_day() -> None:
+    from parse_bench.evaluation.metrics.parse.forms_v2 import reference_from_rules, score_forms
+
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": ["Additional event", caption], "value_type": "text", "value": ""}
+            for caption in ("Date", "Month", "Year")
+        ]
+    )
+    md = "Additional event\nDate: 25\nMonth: [___]\nYear: [___]"
+    assert any(e.charged and e.label == "Date" for e in score_forms(ref, md).events)
+
+
+def test_complete_blank_date_lines_allow_a_printed_box_identifier() -> None:
+    from parse_bench.evaluation.metrics.parse.forms_v2 import reference_from_rules
+
+    ref = reference_from_rules(
+        [{"type": "form_field", "label": "Date of first visit", "value_type": "text", "value": ""}]
+    )
+    assert ref
+    md = "Date of first visit 4.7:\nDD: [___]\nMM: [___]\nYYYY: [___]"
+    assert score_forms(ref, md).score == 1
+    assert score_forms(ref, md.replace("DD: [___]", "DD: 03")).score < 1
+
+
+def test_blank_date_parts_do_not_erase_a_month_written_in_words() -> None:
+    ref = _parts_ref("Application date", ("DD", "MM", "YYYY"), (None, None, None))
+    heading = "- **Name**: Ana Lopez\n- **Application date**: "
+    assert not _charged(score_forms(ref, heading + "[___]\n## General notes"))
+    for wrong in ("July", "\nJune", "DD [___]\nMM July\nYYYY [___]", "DD [___]\nMM [___] July\nYYYY [___]"):
+        assert _charged(score_forms(ref, heading + wrong))
+
+
+def test_units_of_previous_date_do_not_supply_a_blank_for_the_next_date() -> None:
+    labels = [["Registration", "Office"], *[["Application date", unit] for unit in ("DD", "MM", "YYYY")], "Record"]
+    ref = reference_from_rules([{"type": "form_field", "label": v, "value": ""} for v in labels])
+    assert ref
+    start = "Registration\nPublication date\nDD [___]\nMM [___]\nYYYY [___]\nOffice [___]\nApplication date\n"
+    end = "\nRecord [___]"
+    assert score_forms(ref, start + "[___]" + end).score == 1
+    assert score_forms(ref, start + "11/12/2030" + end).score < 1
+    assert score_forms(ref, start + "DD [___]\nMM 05\nYYYY [___]" + end).score < 1
+
+
+def test_mask_after_the_date_can_carry_a_printed_footnote_but_no_answer() -> None:
+    labels = [["Application date", unit] for unit in ("DD", "MM", "YYYY")]
+    ref = reference_from_rules([{"type": "form_field", "label": v, "value": ""} for v in labels])
+    assert ref
+    ref.page_text = "Application date DD MM YYYY (*) Optional details"
+    md = "<table><tr><th>Application date</th></tr><tr><td>/ / DD MM YYYY (*) Optional details</td></tr></table>"
+    assert score_forms(ref, md).score == 1
+    assert score_forms(ref, md.replace("Optional details", "4 July")).score < 1
+    assert score_forms(ref, md.replace("Optional details", "Other answer")).score < 1

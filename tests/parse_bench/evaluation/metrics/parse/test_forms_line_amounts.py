@@ -119,3 +119,185 @@ def test_detached_calculation_needs_complete_title_code_and_line() -> None:
         assert score_forms(ref, line.replace("12345", "12344")).score < 1
         assert score_forms(ref, line.replace("6", "7")).score < 1
         assert score_forms(ref, line + "\nAdd lines 3 to 5. Tax due 12345 = 100.00 6").score < 1
+
+
+def test_repeated_printed_cents_can_precede_one_whole_amount_only() -> None:
+    from parse_bench.evaluation.metrics.parse.forms_v2 import forms_reference
+
+    rules = [{"type": "form_field", "label": "15 Trading income", "value_type": "text", "value": "3125"}]
+    meta = {"printed_text": "15 Trading income £ • 0 0\n16 Expenses £ • 0 0"}
+    ref = forms_reference(meta, rules)
+    assert ref
+    output = "15 Trading income £ .00 3125\n16 Expenses £ .00 [___]"
+    assert score_forms(ref, output).score == 1
+    for wrong in ("", "318", "-3125", "3125 .00", "3125 3125", "3125.09", "3125 0"):
+        assert score_forms(ref, output.replace("3125", wrong)).score < 1
+    assert score_forms(ref, output.replace(".00 3125", ".17 3125")).score < 1
+    assert score_forms(ref, output + "\n15 Trading income £ .00 510").score < 1
+    no_mask = forms_reference({}, rules)
+    assert no_mask
+    assert score_forms(no_mask, output).score < 1
+
+
+def test_boxed_amount_with_spaced_cents_keeps_first_digit() -> None:
+    def score(value: str, amount: str) -> float:
+        ref = reference_from_rules([{"type": "form_field", "label": "Income", "value_type": "text", "value": value}])
+        assert ref
+        return score_forms(ref, "Income: £ " + amount).score
+
+    assert score("4826", "4 8 2 6 · 0 0") == 1
+    assert score("826", "4 8 2 6 · 0 0") < 1
+    assert score("4826", "4 8 2 6 · 0 1") < 1
+
+
+def test_printed_code_can_precede_a_colon_but_cannot_replace_the_answer() -> None:
+    ref = reference_from_rules(
+        [
+            {
+                "type": "form_field",
+                "label": "Start",
+                "value_type": "text",
+                "value": "03092016",
+                "printed_value_prefix": "4.4",
+            }
+        ]
+    )
+    assert ref
+    assert score_forms(ref, "Start: 4.4: 03/09/2016").score == 1
+    for wrong in ("4.4:", "4.4: 03/09/2017", "4.3: 03/09/2016"):
+        assert score_forms(ref, "Start: " + wrong).score < 1
+
+
+def test_dotted_code_before_the_caption_preserves_contradictions() -> None:
+    ref = reference_from_rules(
+        [{"type": "form_field", "label": "Registration number 6.10", "value_type": "text", "value": "ABC"}]
+    )
+    assert ref
+    line = "6.10 Registration number: ABC"
+    assert score_forms(ref, line).score == 1
+    for wrong in (line.replace("6.10", "6.11"), line.replace("ABC", "BAD"), line + "\n" + line.replace("ABC", "BAD")):
+        assert score_forms(ref, wrong).score < 1
+
+
+def test_boxed_currency_preserves_leading_digit_and_sign() -> None:
+    ref = reference_from_rules(
+        [{"type": "form_field", "label": "15 Trading income", "value_type": "text", "value": "3125"}]
+    )
+    assert ref
+    for boxes in ("[3][1][2][5] • 0 0", "[  ] [3] [1] [2] [5] • [0] [0]"):
+        md = "15 Trading income £ " + boxes
+        assert score_forms(ref, md).score == 1
+        for wrong in ("-" + boxes, "[7]" + boxes, boxes.replace("0", "1"), boxes.replace("5", "9"), boxes + " 9"):
+            assert score_forms(ref, "15 Trading income £ " + wrong).score < 1, wrong
+
+
+def test_dotted_calculation_requires_complete_formula_and_id_before_the_amount() -> None:
+    ref = reference_from_rules(
+        [{"type": "form_field", "label": "5.6 Boxes 5.2 to 5.4", "value_type": "text", "value": "120"}]
+    )
+    assert ref
+    row = "<tr><td>Boxes 5.2 to 5.4</td><td>5.6</td><td>£ 120</td></tr>"
+    md = "<table>" + row + "</table>"
+    assert score_forms(ref, md).score == 1
+    for wrong in (
+        md.replace("120", "-120"),
+        md.replace("5.6", "5.5"),
+        md.replace("5.4", "5.3"),
+        md.replace("120", "120 7"),
+        md.replace(row, row + row.replace("120", "500")),
+    ):
+        assert score_forms(ref, wrong).score < 1, wrong
+
+
+def test_joint_heading_amount_cannot_consume_the_second_named_amount() -> None:
+    heading = "2.3 Enter opening and closing balance for this year"
+    suffix = "balance for this year"
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": [heading, f"opening {suffix}"], "value_type": "text", "value": "3,250"},
+            {"type": "form_field", "label": f"closing {suffix}", "value_type": "text", "value": "2,100"},
+        ]
+    )
+    assert ref
+    text = f"{heading} £ 3,250\nclosing {suffix} £ 2,100"
+    assert score_forms(ref, text).score == 1
+    assert score_forms(ref, text.replace("3,250", "2,100")).score < 1
+    assert score_forms(ref, text.replace("2,100", "3,250")).score < 1
+    assert score_forms(ref, text + "\n£ 5,400").score < 1
+    assert score_forms(ref, text + f"\nclosing {suffix} £ 5,400").score < 1
+
+
+def test_split_currency_frames_require_both_printed_masks_and_one_amount() -> None:
+    from parse_bench.evaluation.metrics.parse.forms_v2 import forms_reference
+
+    rules = [{"type": "form_field", "label": "7 Net sale proceeds", "value_type": "text", "value": "3972"}]
+    meta = {"printed_text": "7 Net sale proceeds £ • 0 0\n£ • 0 0\n8 Dividend income"}
+    ref = forms_reference(meta, rules)
+    assert ref
+    output = "7\nNet sale proceeds\n£\n. 00\n£ 3972 . 00\n8\nDividend income"
+    assert score_forms(ref, output).score == 1
+    assert score_forms(ref, output.replace("£ 3972", "£\n3972")).score == 1
+    for bad in ("-3972", "397", "", "3972 0", "3972 3972", "3972 . 01"):
+        assert score_forms(ref, output.replace("3972", bad)).score < 1
+    for wrong in (
+        output.replace(". 00", ". 02", 1),
+        output.replace("3972 . 00", "3972 . 01"),
+        output.replace("3972 . 00", "3972 . 00\n£ 831 . 00"),
+        output + "\n7 Net sale proceeds £ 9812 . 00",
+    ):
+        assert score_forms(ref, wrong).score < 1
+    plain = forms_reference({}, rules)
+    assert plain and score_forms(plain, output).score < 1
+
+
+def test_detached_formula_requires_one_complete_box_and_one_amount() -> None:
+    ref = reference_from_rules(
+        [{"type": "form_field", "label": "5.6 Boxes 5.2 to 5.4", "value_type": "text", "value": "120"}]
+    )
+    assert ref
+    for md in (
+        "Boxes 5.2 to 5.4\n**5.6** £ 120",
+        "Boxes 5.2 to 5.4\n<table><tr><td>5.6</td><td>£</td><td>120</td></tr></table>",
+        "<table><tr><td>5.6</td><td>Boxes 5.2 to 5.4 total</td><td>£ 120</td></tr></table>",
+    ):
+        assert score_forms(ref, md).score == 1
+        for wrong in (md.replace("120", "-120"), md.replace("5.6", "5.5"), md + "\n5.6 £ 99"):
+            assert score_forms(ref, wrong).score < 1
+
+
+def test_paired_dates_exclude_only_their_own_printed_codes() -> None:
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": name, "value_type": "text", "value": date, "printed_value_prefix": code}
+            for name, code, date in (("Start", "5.2", "07 04 2023"), ("End", "5.3", "06 04 2024"))
+        ]
+    )
+    assert ref
+    text = "Start 5.2 07 / 04 / 2023  End 5.3 06 / 04 / 2024"
+    assert score_forms(ref, text).score == 1
+    for wrong in (text.replace("07", "08"), text.replace("5.3", "5.4"), text + "\nStart 5.2 07/03/2024"):
+        assert score_forms(ref, wrong).score < 1
+
+
+def test_paired_numbered_captions_bind_both_amounts_and_keep_their_own_blank_masks() -> None:
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": "5 Benefit from meals", "value": ""},
+            {"type": "form_field", "label": "8 Benefit from transport", "value": ""},
+        ]
+    )
+    assert ref
+    ref.page_text = "5  Benefit from meals  8  Benefit from transport\n£  •  0  0  £  •  0  0"
+    labels = "5\nBenefit from meals\n8\nBenefit from transport\n"
+    blank = "£\n. 00\n"
+
+    def charged(slots: str) -> set[int]:
+        return {e.item for e in score_forms(ref, labels + slots).events if e.charged}
+
+    assert not charged(blank * 2)
+    assert charged("£\n34 . 00\n" + blank) == {0}
+    assert charged(blank + "£\n34 . 00\n") == {1}
+    assert charged(blank + "£\n. 09\n") == {1}
+    assert charged(blank)
+    assert charged(blank * 2 + "77")
+    assert charged(blank * 2 + "8 Benefit from transport £120.00")
