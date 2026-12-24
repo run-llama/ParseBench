@@ -270,6 +270,16 @@ def test_nullable_numeric_zero_matches_null_with_schema() -> None:
     )
 
 
+def test_nullable_numeric_list_pairing_is_order_invariant() -> None:
+    expected = {"rows": [{"id": "A", "fee": 0}, {"id": "B", "fee": None}]}
+    rows = [{"id": "B", "fee": 0.0}, {"id": "A", "fee": None}]
+
+    # Both fees match after normalization, so the IDs should decide the pairing.
+    for order in (rows, rows[::-1]):
+        assert json_subset_match_score(expected, {"rows": order}, data_schema=_NULLABLE_NUMBER_SCHEMA) == 1.0
+    assert json_subset_match_score(expected, {"rows": rows}) == 0.5
+
+
 def test_nullable_numeric_collapse_requires_schema() -> None:
     assert json_subset_match_score({"amount": 0}, {"amount": None}) == 0.0
     assert json_subset_match_score({"amount": None}, {"amount": 0}) == 0.0
