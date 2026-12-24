@@ -102,3 +102,22 @@ def test_numbered_year_first_date_keeps_partial_answers_under_the_printed_unit()
         assert [(e.label, e.kind) for e in result.events if e.charged] == [("12. From: " + unit, "invented value")]
     for invalid in (partial + "\n" + blank, blank + "\n" + partial, blank + "\nMM 11", blank + " 12"):
         assert score_forms(ref, invalid).score < 1
+
+
+def test_named_date_units_keep_the_wrong_number_in_its_own_slot() -> None:
+    units = ("giorno", "mese", "anno")
+    title = "Data di nascita " + " ".join(units)
+    rules = [{"type": "form_field", "id": u, "label": u, "value": ""} for u in units]
+    locs = {u: {"part_of": title, "column": i, "width": 3} for i, u in enumerate(units, 1)}
+    ref = reference_from_rules(rules, locations=locs)
+    assert ref
+    for value, wrong in (
+        ("[___] 10 [___]", [("mese", "10")]),
+        ("[___] [___] 1992", [("anno", "1992")]),
+        ("17/10/1992", [("giorno", "17"), ("mese", "10"), ("anno", "1992")]),
+    ):
+        result = score_forms(ref, f"{title}: {value}")
+        assert [(e.label, e.got) for e in result.events if e.charged] == wrong
+    for extra in ("anno: 1992", "17/10/1992", f"{title}: [___]"):
+        result = score_forms(ref, f"{title}: [___] 10 [___]\n{extra}")
+        assert {e.label for e in result.events if e.item >= 0} == set(units)

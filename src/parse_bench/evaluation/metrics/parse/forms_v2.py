@@ -473,6 +473,7 @@ class Cell:
     blank_tag: bool = False  # standalone empty tag before markup cleanup
     blank_input: bool = False  # explicit HTML text control after its caption
     image_stub: bool = False  # standalone Markdown crop with a generic alternative text
+    span_gap: tuple[int, int] | None = None  # character bounds between two separately styled entries
     line_break: int = -1  # offset of a single HTML line break in the cleaned table cell
 
 
@@ -802,6 +803,17 @@ def read_output(
         elif cell.table < 0 and "<" in raw and re.fullmatch(r"[^<>]+\s[a-z]\d+\s+<empty\s*/?>\s*", raw, re.I):
             cell.blank_parts = 1
         cell.text = clean_text(raw)
+        if (
+            cell.table < 0
+            and "<span" in raw
+            and (
+                pair := re.fullmatch(r"[^<>:]+:\s*<span(\s+[^<>]+)>[^<>]*</span>([^<>]+)<span\1>[^<>]*</span>\s*", raw)
+            )
+        ):
+            left = clean_text(raw[: pair.start(2)])
+            middle = clean_text(pair[2])
+            if cell.text.startswith(left + middle):
+                cell.span_gap = len(left), len(left) + len(middle)
         if cell.table >= 0 and "<" in raw and re.fullmatch(r"\s*\d+[A-Z]\s*", cell.text):
             if re.search(r"\s<empty>(?:</empty>)?\s*$", raw, re.I) and raw.lower().count("<empty>") == 1:
                 cell.blank_parts = 1
@@ -10672,6 +10684,7 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
             # Individually transcribed characters inside a code belong to the
             # answer even when their concatenation resembles a cents mask.
             if rd.stacked_code and it.value is None:
+                code_marks.update(t for t in rd.toks if out.toks[t].box)
                 return SEV_ORDER["critical"], Verdict("critical", "invented value"), rd
             keys = word_keys(rd.text) if rd.token_fragment else [out.toks[t].key for t in words]
             # A write-in bounded by a named checkbox and the next caption

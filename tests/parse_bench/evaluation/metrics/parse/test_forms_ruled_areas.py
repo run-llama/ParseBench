@@ -495,3 +495,52 @@ def test_swapped_postcode_and_next_question_cannot_extend_multiline_answer() -> 
         "7 Relationship to the applicant extra",
     ):
         assert any(e.item == 0 and e.charged for e in score_forms(ref, start + extra + "\n" + right).events)
+
+
+def test_outer_spans_keep_postcode_out_of_the_missing_or_filled_middle_line() -> None:
+    rules = [
+        {"type": "form_field", "label": f"Street (line {j})", "id": str(j), "value": part}
+        for j, part in enumerate(["24 Hill Road", "", "00100 South"], 1)
+    ]
+    ref = reference_from_rules(
+        rules, locations={str(j): {"anchor": "Street", "column": j, "width": 3} for j in (1, 2, 3)}
+    )
+    assert ref
+    text = 'Street: <span class="entry">24 Hill Road</span> [___] <span class="entry">00100 South</span>'
+
+    def errors(s: str) -> set[int]:
+        return {e.item for e in score_forms(ref, s).events if e.charged}
+
+    assert not errors(text)
+    assert errors(text.replace("24 Hill Road", "")) == {0}
+    assert errors(text.replace("00100 South", "")) == {2}
+    for answer in ("", "Unit 9", "ZZ", "00", "[x]"):
+        assert errors(text.replace("[___]", answer)) == {1}
+    swapped = text.replace("00100 South", "24 Hill Road").replace("24 Hill Road", "00100 South", 1)
+    assert errors(swapped) == {0, 2}
+
+
+def test_a_mark_after_the_shared_details_blank_does_not_uncheck_the_last_option() -> None:
+    loc = FieldLocation(anchor="7 Site access", choices="Pass Fail", until="Attach photos", body_span=5)
+    paper = "7 Site access Pass Fail\nand signs\n8 Equipment Pass Fail\nAttach photos"
+    ref = Reference(
+        [
+            Item("box", "Pass", ctx="Site access and signs", state=True),
+            Item("box", "Fail", ctx="Site access and signs", state=False),
+            Item("text", "7/8 Explanations", location=loc),
+            Item("box", "Pass", ctx="Equipment", state=True),
+            Item("box", "Fail", ctx="Equipment", state=False),
+        ],
+        [],
+        "rules",
+        page_text=paper,
+    )
+    text = "7 Site access and signs Pass [x] Fail [ ] ▶ [___][x]\n8 Equipment Pass [x] Fail [ ]\nAttach photos"
+
+    def charged(output: str) -> set[tuple[int, str]]:
+        return {(e.item, e.kind) for e in score_forms(ref, output).events if e.charged}
+
+    assert charged(text) == {(2, "invented value")}
+    assert not charged(text.replace("[___][x]", "[___]"))
+    assert charged(text.replace("Fail [ ]", "Fail [x]", 1)) == {(1, "box state flipped"), (2, "invented value")}
+    assert charged(text.replace("Fail [ ] ▶", "Fail ▶"))

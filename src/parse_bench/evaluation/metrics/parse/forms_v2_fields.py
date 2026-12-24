@@ -211,6 +211,22 @@ def _anchored_line_columns(ref: Reference, out: Out) -> dict[int, Reading | None
                             continue
                     if len(hits) == 1 and hits[0][1][2].strip():
                         ci, (lead, _, tail) = hits[0]
+                        # Two independently styled outer entries preserve
+                        # the middle slot even if an answer is missing.
+                        cell = out.cells[ci]
+                        if width == 3 and cell.span_gap:
+                            a, b = cell.span_gap
+                            bounds = [(len(lead) + 1, a), (a, b), (b, len(cell.text))]
+                            for col, x in positions.items():
+                                lo, hi = bounds[col - 1]
+                                value = cell.text[lo:hi]
+                                reading = _explicit_slot(out, cell, lo, value)
+                                # A standalone string of digits between these spans
+                                # is a response even if it resembles printed cents.
+                                if reading and value.strip().isdecimal():
+                                    reading.stacked_code = True
+                                results[x] = reading
+                            continue
                         values = list(re.finditer(r"\S+", tail))
                         if (
                             width == 2
@@ -891,6 +907,8 @@ def _anchored_text(ref: Reference, out: Out) -> dict[int, Reading | None]:
         if any(out.toks[t].box for t in tokens):
             continue
         if loc.width == 3 and loc.column in (1, 2, 3):
+            if c.span_gap:
+                continue
             # In a flattened three-line block the explicit middle blank
             # separates the first and last text entries.
             blanks = list(re.finditer(r"\[_{2,}\]", c.text[start:end]))
@@ -1125,8 +1143,10 @@ def _year_first_slots(
     return []
 
 
-def _partial_date(ref: Reference, out: Out, i: int, caption: tuple[str, ...]) -> list[Reading | None]:
-    """A slash-separated date can retain explicit blank units beside an entered number."""
+def _partial_date(
+    ref: Reference, out: Out, i: int, caption: tuple[str, ...], *, ordered: bool = False
+) -> list[Reading | None]:
+    """A complete date layout can retain explicit blank units beside an entered number."""
     c = out.cells[i]
     label, _, answer = c.text.partition(":")
     if c.table >= 0 or tuple(word_keys(label)) != caption or _BLANK_MARK.search(label):
@@ -1138,11 +1158,17 @@ def _partial_date(ref: Reference, out: Out, i: int, caption: tuple[str, ...]) ->
     slot = r"(\[_{2,}\]|_{2,}|__ +__|\d{1,2})"
     year = r"(\[_{2,}\]|_{2,}|__(?: +__){3}|\d{4})"
     date = re.fullmatch(rf"\s*{slot}\s*/\s*{slot}\s*/\s*{year}\s*", body)
-    if not date or "_" not in body or not re.search(r"\d", body):
+    # Without slash separators, require a single marker per blank.
+    # Split underscores can belong to individual digits of a single unit.
+    if ordered and not date and not mask:
+        short = r"(\[_{2,}\]|\d{1,2})"
+        date = re.fullmatch(rf"\s*{short}\s+{short}\s+(\[_{{2,}}\]|\d{{4}})\s*", body)
+    if not date or (not ordered and "_" not in body) or not re.search(r"\d", body):
         return []
     following = _next_cell(out, i)
     if _following_fragment(out, i, ref) or (
-        following >= 0 and any(_date_unit(key) for key in _cell_keys(out, following)[:1])
+        following >= 0
+        and any(_date_unit(key) or (ordered and key in caption[-3:]) for key in _cell_keys(out, following)[:1])
     ):
         return [None] * 3
     return [
@@ -2083,8 +2109,8 @@ def _whole_input_blanks(ref: Reference, out: Out) -> dict[int, Reading | None]:
         if (
             not header
             and size == 3
-            and caption[-3:] == ("dd", "mm", "yyyy")
-            and (answers := _partial_date(ref, out, i, caption))
+            and caption[-3:] in {("dd", "mm", "yyyy"), ("giorno", "mese", "anno")}
+            and (answers := _partial_date(ref, out, i, caption, ordered=True))
         ):
             result.update(enumerate(answers, first))
             continue

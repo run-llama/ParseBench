@@ -1480,20 +1480,27 @@ def _inline_writeins(ref: Reference, out: Out) -> dict[int, Reading | None]:
     return result
 
 
-def _shared_details_blank(ref: Reference, out: Out, anchor: int, stop: list[str], choices: str, span: int) -> bool:
+def _shared_details(ref: Reference, out: Out, anchor: int, stop: list[str], choices: str, span: int) -> Reading | None:
     """Verify one explicit blank in an area shared by several sets of choices."""
     ends = [i for i in range(anchor + 1, len(out.cells)) if word_keys(out.cells[i].text) == stop]
     if len(ends) != 1:
-        return False
+        return None
     rows = [c for c in out.cells[anchor : ends[0]] if c.text.strip() or c.table >= 0]
     if not 2 <= len(rows) <= span or any(c.table >= 0 for c in rows):
-        return False
+        return None
     first = rows[0]
     if not out.toks[first.last].box or sum(len(_BLANK_MARK.findall(c.text)) for c in rows) != 1:
-        return False
-    tail = first.text[out.toks[first.last].end :].strip(" ▶►→")
-    if not re.fullmatch(r"\[_{2,}\]", tail or rows[1].text.strip()):
-        return False
+        return None
+    # A check after the shared blank belongs to that input, separate
+    # from the earlier mark immediately following the last option.
+    last = first.last
+    if last > first.first and out.toks[last - 1].box and out.toks[last].box == 1:
+        last -= 1
+    tail = first.text[out.toks[last].end : out.toks[first.last].start if last != first.last else None].strip(" ▶►→")
+    if not tail and last == first.last:
+        tail = rows[1].text.strip()
+    if not re.fullmatch(r"\[_{2,}\]", tail):
+        return None
     # The paper interleaves right-column options with a wrapped question.
     # Both ordered sequences must survive, with no added words anywhere.
     labels = set(word_keys(choices))
@@ -1502,24 +1509,30 @@ def _shared_details_blank(ref: Reference, out: Out, anchor: int, stop: list[str]
     start = " " + " ".join(words[:2]) + " "
     end = " " + " ".join(stop) + " "
     if paper.count(start) != 1 or paper.count(end) != 1 or paper.index(start) >= paper.index(end):
-        return False
+        return None
     printed = paper[paper.index(start) : paper.index(end)].split()
     if not labels <= set(printed):
-        return False
+        return None
     for use_labels in (True, False):
         if [w for w in words if (w in labels) == use_labels] != [w for w in printed if (w in labels) == use_labels]:
-            return False
+            return None
     marked_rows: set[int] = set()
     for i in range(first.first, out.cells[ends[0]].first):
         cell = out.cells[out.tcell[i]]
+        if i == first.last and last != first.last:
+            continue
         if out.toks[i].box:
             if i == cell.first or out.toks[i - 1].key not in labels:
-                return False
+                return None
             marked_rows.add(out.tcell[i])
         elif out.toks[i].key in labels:
             if i == cell.last or not (out.toks[i + 1].box or out.toks[i + 1].key in labels):
-                return False
-    return len(marked_rows) >= 2
+                return None
+    if len(marked_rows) < 2:
+        return None
+    if last != first.last:
+        return Reading([first.last], out.toks[first.last].key, stacked_code=True)
+    return Reading([], "")
 
 
 def _last_row_code(
@@ -1644,10 +1657,10 @@ def _bounded_blocks(ref: Reference, out: Out) -> dict[int, Reading | None]:
         first = hits[0] + len(start)
         anchor = out.tcell[first - 1]
         if p.choices:
-            if hits[0] == out.cells[anchor].first and _shared_details_blank(
-                ref, out, anchor, stop, p.choices, p.body_span
+            if hits[0] == out.cells[anchor].first and (
+                rd := _shared_details(ref, out, anchor, stop, p.choices, p.body_span)
             ):
-                result[x] = Reading([], "")
+                result[x] = rd
             continue
         if len(stop) == 1 and x + 1 < len(ref.items):
             peer = ref.items[x + 1]
