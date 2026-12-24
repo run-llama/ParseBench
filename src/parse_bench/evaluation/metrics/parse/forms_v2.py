@@ -7198,6 +7198,26 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
                     or all(k in own_words for k in keys)
                 ):
                     v = Verdict("minor", "printed text in a blank field")
+                # Fix 1a: blank slot with only blank markers and printed zero-cents ("[___] .00 [___] .00")
+                if (
+                    it.value is None
+                    and v.kind == "invented value"
+                    and ("[" in got_text or "__" in got_text)
+                    and keys
+                    and all(k == "00" for k in keys)
+                    and not re.sub(r"\[_{2,}\]|_+|[.,]\s*00\b|\b00\b|[$£€.,\s]", "", got_text)
+                ):
+                    v = Verdict("ok", "")
+                # Fix 1b: parenthesized printed footnote marker "( 4 )" verified in page_text before a blank slot
+                if (
+                    it.value is None
+                    and v.kind == "invented value"
+                    and not rd.after_blank
+                    and ref.page_text
+                    and (fn_m := re.fullmatch(r"\(\s*(\d{1,2})\s*\)", got_text.strip()))
+                    and f"({fn_m[1]})" in re.sub(r"\(\s*(\d{1,2})\s*\)", r"(\1)", ref.page_text)
+                ):
+                    v = Verdict("ok", "")
                 # the reading is the form's own printed text (an instruction, a neighbouring caption, a line code),
                 # not a value the output claims: a blank field is not filled, a filled field's value is not found
                 if v.kind in ("invented value", "wrong value") and _form_text_reading(keys, page_words, value_words):
