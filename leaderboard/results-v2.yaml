@@ -348,8 +348,8 @@ rows:
   pipeline: google_docai_layout
   results_revision: 9eb2ff6624d5f6a58712f3e2ec258ac72b2884c7
   run_dates: '2026-12-18'
-- provider: PyMuPDF 2.2
+- provider: PyMuPDF 2.3
   status: verified
   pipeline: pymupdf_markdown
-  results_revision: refs/pr/22
-  run_dates: '2026-11-26'
+  results_revision: refs/pr/35
+  run_dates: '2026-12-23'
