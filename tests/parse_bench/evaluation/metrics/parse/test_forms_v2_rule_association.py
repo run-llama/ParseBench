@@ -467,9 +467,15 @@ def test_prefix_recovery_preserves_explicit_spouse_context() -> None:
         ),
         (
             "25B Previous Employer, if applicable",
-            "0.00",
+            "",
             "Previous Employer, if applicable: 25B",
             "Previous Employer, if applicable: 250.00",
+        ),
+        (
+            "25B Previous Employer, if applicable",
+            "0.00",
+            "Previous Employer, if applicable: 25B 0.00",
+            "Previous Employer, if applicable: 25B",
         ),
     ],
 )
@@ -855,3 +861,409 @@ def test_scoped_dotted_fields_keep_compact_ids_distinct() -> None:
     assert score_forms(ref, text).score == 1
     assert score_forms(ref, text.replace("[3a]", "[3b]")).score < 1
     assert score_forms(ref, text.replace("[4d]**:", "[4d]**: 19")).score < 1
+
+
+def test_shared_number_does_not_shift_leading_checks_to_the_previous_option() -> None:
+    ref = reference_from_rules([field("8. Red", True, "checkbox"), field("8. Blue", False, "checkbox")])
+    assert ref is not None
+    good = "**8** [x] Red [ ] Blue"
+    assert score_forms(ref, good).score == 1
+    flipped = score_forms(ref, "8. [ ] Red [x] Blue")
+    assert [e.kind for e in flipped.events] == ["box state flipped"] * 2
+    assert score_forms(ref, "8. [ ] Blue [x] Red").score == 1
+    assert score_forms(ref, "8. [x] Blue [ ] Red").score == flipped.score
+    assert score_forms(ref, good + "\n8. [x] Blue [ ] Red").score < 1
+    assert score_forms(ref, "8. Red [ ] Blue").score < 1
+    assert score_forms(ref, "9. [x] Red [ ] Blue").score < 1
+
+
+def test_numbered_headings_keep_repeated_trailing_checks_separate() -> None:
+    ref = reference_from_rules(
+        [
+            field(f"{q} Choose transport: {mode}", mode == selected, "checkbox")
+            for q, selected in [(2, "Bike"), (4, "Train")]
+            for mode in ["Bike", "Bus", "Train"]
+        ]
+    )
+    assert ref is not None
+    first = "Bike [x] Bus [ ] Train [ ]"
+    second = "Bike [ ] Bus [ ] Train [x]"
+    output = f"### 2 Choose transport\n\n{first}\n### 4 Choose transport\n{second}"
+    assert score_forms(ref, output).score == 1
+    assert sum(e.kind == "box state flipped" for e in score_forms(ref, output.replace(second, first)).events) == 2
+
+
+def test_lettered_columns_follow_headers_and_row_ids_even_with_a_merged_stub() -> None:
+    ref = reference_from_rules(
+        [field("2a (c) Net income", "30"), field("2a (b) Gross amount", "90"), field("2b (c) Net income", "")]
+    )
+    assert ref is not None
+    header = '<tr><th colspan="2">Type</th><th>(b) Gross amount</th><th>(c) Net income<br>after fees</th></tr>'
+
+    def table(gross: str, net: str, other: str = "") -> str:
+        return (
+            f'<table>{header}<tr><td colspan="2">2a Retail sales</td><td>{gross}</td><td>{net}</td></tr>'
+            f'<tr><td colspan="2">2b Wholesale</td><td>30</td><td>{other}</td></tr></table>'
+        )
+
+    good = table("90", "30")
+    assert score_forms(ref, good).score == 1
+    assert {e.item for e in score_forms(ref, table("30", "90")).events} == {0, 1}
+    assert {e.item for e in score_forms(ref, table("90", "", "30")).events} == {0, 2}
+    assert score_forms(ref, good.replace("2a", "2c")).score < 1
+    assert score_forms(ref, good.replace("(b) Gross amount", "(c) Net income")).score < 1
+
+
+def test_dotted_id_in_amount_cell_requires_matching_row_and_header() -> None:
+    ref = reference_from_rules(
+        [field("4.20 Parts — Cost", "125"), field("4.21 Parts — Tax", ""), field("4.22 Labor — Cost", "125")]
+    )
+    assert ref is not None
+    good = "| Item | Cost | Tax |\n| Parts | 4.20 £ 125 | 4.21 £ [___] |\n| Labor | 4.22 £ 125 | |"
+    assert score_forms(ref, good).score == 1
+    for replacement in ["4.20 £ 126", "4.20 £ [___]", "4.20 £ -125", "4.20 - 125", "4.99 £ 125", "4.20125"]:
+        assert score_forms(ref, good.replace("4.20 £ 125", replacement)).score < 1
+    assert score_forms(ref, good.replace("[___]", "125")).score < 1
+    assert score_forms(ref, good.replace("Cost | Tax", "Tax | Cost")).score < 1
+    assert score_forms(ref, good.replace("Parts", "Labor")).score < 1
+
+
+@pytest.mark.parametrize(
+    ("label", "value", "line", "changed"),
+    [
+        (
+            "38 Amount carried over from prior period",
+            "1,240.07",
+            "Amount carried over from prior period 1,240.07 **38**",
+            "Amount carried over from prior period 1,240.08 **38**",
+        ),
+        ("Start date", "15/02/2025", "Start date DAY MONTH YEAR 15/02/2025", "Start date DAY MONTH YEAR 16/02/2025"),
+    ],
+)
+def test_printed_frame_preserves_digit_changes(label: str, value: str, line: str, changed: str) -> None:
+    ref = reference_from_rules([field(label, value)])
+    assert ref is not None
+    assert score_forms(ref, line).score == 1
+    assert any(e.cls == "critical" for e in score_forms(ref, changed).events)
+
+
+def test_continued_amount_grid_requires_the_same_columns_and_explicit_ids() -> None:
+    ref = reference_from_rules([field(["6.13 Local travel", "Cost"], "80"), field("6.23 Local travel — Tax", "12")])
+    assert ref is not None
+    start = "| Item | Cost | Tax |\n| Books | 6.12 £ 54 | 6.22 £ 8 |\n\nSubtotal\n\n"
+    row = "| Local travel | 6.13 £ 80 | 6.23 £ 12 |"
+    assert score_forms(ref, start + row).score == 1
+    assert score_forms(ref, start + row.replace("80", "81")).score < 1
+    assert score_forms(ref, start + "| Local travel | 6.23 £ 12 | 6.13 £ 80 |").score < 1
+    assert score_forms(ref, start + "| Item | Tax | Cost |\n" + row).score < 1
+
+
+def test_sparse_lettered_column_cannot_borrow_the_first_amount_under_a_matching_heading() -> None:
+    ref = reference_from_rules([field("2a (c) Net income", "30")])
+    assert ref is not None
+    good = "| Type | (c) Net income |\n| 2a Retail sales | 30 |"
+    assert score_forms(ref, good).score == 1
+    assert score_forms(ref, good.replace("2a", "2b")).score < 1
+    assert score_forms(ref, good.replace("(c)", "(d)")).score < 1
+    assert score_forms(ref, good + "\n| 2a Wholesale | 40 |").score < 1
+
+
+@pytest.mark.parametrize("mask", ["DAY MONTH YEAR", "Month Day Year"])
+def test_leading_date_mask_does_not_make_swapped_day_and_month_equivalent(mask: str) -> None:
+    ref = reference_from_rules([field("Visit date", "07/08/2026")])
+    assert ref is not None
+    assert score_forms(ref, f"Visit date {mask} 07/08/2026").score == 1
+    assert any(e.kind == "wrong value" for e in score_forms(ref, f"Visit date {mask} 08/07/2026").events)
+    assert score_forms(ref, "Visit date 08/07/2026").score == 1
+
+
+@pytest.mark.parametrize(("line", "option"), [("Yes [ ] No [x]", "No"), ("No [ ] Yes [x]", "Yes")])
+def test_single_annotated_option_does_not_read_its_neighbors_trailing_mark(line: str, option: str) -> None:
+    question = "Are you registered?"
+    ref = reference_from_rules([field([question, option], True, "checkbox")])
+    assert ref is not None
+    assert score_forms(ref, question + "\n" + line).score == 1
+    flipped = line.replace("[x]", "___").replace("[ ]", "[x]").replace("___", "[ ]")
+    assert [e.kind for e in score_forms(ref, question + "\n" + flipped).events] == ["box state flipped"]
+    assert score_forms(ref, question + "\n" + line[:-3]).score < 1
+
+
+def test_numbered_question_above_grid_keeps_dates_and_split_headers_with_their_rows() -> None:
+    ref = reference_from_rules(
+        [
+            field("8. Plan 1 — Start at age (18 to 60)", "40"),
+            field("8. Plan 1 — In (year month)", "2032-03"),
+            field(["8. Plan 2", "In (year month)"], "2035-09"),
+            field("8. Plan 3 — In (year month)", ""),
+        ]
+    )
+    assert ref is not None
+    md = (
+        "**8.** Choose a plan\nList the three plans below.\n"
+        "| Start | At age (18 to 60) | In (year month) |\n"
+        "| Plan 2 | 43 | 2035-09 |\n| Plan 1 | 40 | 2032-03 |\n| Plan 3 | | |"
+    )
+    assert score_forms(ref, md).score == 1
+    swapped = md.replace("2035-09", "@").replace("2032-03", "2035-09").replace("@", "2032-03")
+    assert len([e for e in score_forms(ref, swapped).events if e.cls == "critical"]) == 2
+    assert score_forms(ref, md.replace("Plan 3 | | |", "Plan 3 | | 2032-03 |")).score < 1
+    assert score_forms(ref, md.replace("**8.**", "**9.**")).score < 1
+    assert score_forms(ref, md.replace("Plan 2", "Plan 1")).score < 1
+
+
+def test_dotted_total_excludes_printed_box_range_without_dropping_sign_or_digits() -> None:
+    ref = reference_from_rules([field("7.10 Supply expenses", "1,240")])
+    assert ref is not None
+    line = "Supply expenses 7.10 £ boxes 7.02 to 7.09 "
+    assert score_forms(ref, line + "1,240").score == 1
+    for wrong in ("1,241", "-1,240", "[___]", "1,240 500", ""):
+        assert score_forms(ref, line + wrong).score < 1
+    assert score_forms(ref, line.replace("7.10", "7.11") + "1,240").score < 1
+    assert score_forms(ref, line + "1,240\n" + line + "999").score < 1
+
+
+def test_single_date_must_match_both_question_and_row_even_in_a_repeated_grid() -> None:
+    ref = reference_from_rules([field("8. Plan 1 — In (year month)", "2032-03")])
+    assert ref is not None
+    heading = "**8.** Terms\n"
+    grid = "| Type | In (year month) |\n| Plan 1 | 2032-03 |\n| Plan 2 | 2034-01 |\n"
+    assert score_forms(ref, heading + grid + grid).score == 1
+    assert score_forms(ref, heading + grid + grid.replace("2032-03", "2032-04")).score < 1
+    assert score_forms(ref, heading.replace("8", "9") + grid).score < 1
+    assert score_forms(ref, heading + grid.replace("Plan 1", "Plan 3")).score < 1
+
+
+def test_rowspanning_instruction_does_not_move_age_to_an_adjacent_column() -> None:
+    ref = reference_from_rules([field("6. Option 2 — Expected benefit at age (55 to 70)", "62")])
+    assert ref is not None
+    md = (
+        "### 6 Forecast\n<table><tr><th>Plan</th><th>Age</th>"
+        "<th>What is my expected monthly benefit</th><th>at age (55 to 70)?</th></tr>"
+        '<tr><td>Option 1</td><td>45</td><td rowspan="2"></td><td>61</td></tr>'
+        "<tr><td>Option 2</td><td>62</td><td>62</td></tr></table>"
+    )
+    assert score_forms(ref, md).score == 1
+    assert score_forms(ref, md.replace("62</td></tr>", "63</td></tr>")).score < 1
+
+
+def test_stacked_numbered_headers_select_the_right_subrow_and_preserve_explicit_blanks() -> None:
+    ref = reference_from_rules([field("AA2 col. 1 — Gross", ""), field("AA2 col. 3 — Net", "87")])
+    assert ref is not None
+    md = (
+        '<table><tr><th rowspan="2"></th><th>1 Gross</th><th>2 Fee</th></tr>'
+        '<tr><th colspan="2">3 Net</th></tr>'
+        '<tr><td rowspan="2">AA1</td><td>12</td><td>13</td></tr><tr><td colspan="2">50</td></tr>'
+        '<tr><td rowspan="2">AA2</td><td>[___] ,00</td><td>90</td></tr><tr><td colspan="2">87</td></tr></table>'
+    )
+    assert score_forms(ref, md).score == 1
+    for wrong in (
+        md.replace("[___]", "45"),
+        md.replace("87", "78"),
+        md.replace("AA1", "AA2"),
+        md.replace("3 Net", "4 Net"),
+        md.replace("AA2", "AA3"),
+    ):
+        assert score_forms(ref, wrong).score < 1
+
+
+def test_repeated_caption_uses_printed_block_numbers_even_in_reverse_rule_order() -> None:
+    ref = reference_from_rules(
+        [
+            field(["Part B", "3. Name of institution"], "River College"),
+            field("Part B — 2. Name of institution", "Lake College"),
+        ]
+    )
+    assert ref is not None
+    a = "2. Highest qualification: Master\n[ ] Part time [x] Full time\nName of institution (City / Province): "
+    b = "3. First degree: Bachelor\n[ ] Part time [x] Full time\nName of institution (City / Province): "
+    md = "## Part B — Education\n" + a + "Lake College\n" + b + "River College"
+    assert score_forms(ref, md).score == 1
+    swapped = md.replace("Lake", "@@").replace("River", "Lake").replace("@@", "River")
+    assert len([e for e in score_forms(ref, swapped).events if e.cls == "critical"]) == 2
+    assert score_forms(ref, md.replace("3. First", "2. First")).score < 1
+    assert score_forms(ref, md.replace("River College", "")).score < 1
+    assert score_forms(ref, md.replace("Part B", "Part D")).score < 1
+
+
+def test_flattened_column_names_own_their_signed_amount_after_printed_cents() -> None:
+    ref = reference_from_rules(
+        [field("6 - Taxable income — Member", "-1,200"), field(["6 - Taxable income", "Partner"], "2,900")]
+    )
+    assert ref is not None
+    md = "**6 - Earnings**\nTaxable income .00 Partner: 2,900\nTaxable income .00 Member: -1,200"
+    assert score_forms(ref, md).score == 1
+    assert score_forms(ref, md.replace("-1,200", "1,200")).score < 1
+    assert score_forms(ref, md.replace("Partner", "@@").replace("Member", "Partner").replace("@@", "Member")).score < 1
+    assert score_forms(ref, md + "\nTaxable income .00 Member: 680").score < 1
+
+
+def test_signature_ordinal_belongs_to_the_rowspan_owner() -> None:
+    ref = reference_from_rules(
+        [field("Signer(2) Signature (1)", False, "signature"), field("Signer(2) Signature (2)", True, "signature")]
+    )
+    assert ref is not None
+    md = (
+        "<table><tr><th>Details</th><th>Signature</th></tr>"
+        '<tr><td rowspan="2">Signer(1) Name: Blue</td><td>(1) [signature: Blue]</td></tr><tr><td>(2) [___]</td></tr>'
+        '<tr><td rowspan="2">Signer(2) Name: Red</td><td>(1) [___]</td></tr><tr><td>(2) [signature: Red]</td></tr>'
+        "</table>"
+    )
+    assert score_forms(ref, md).score == 1
+    assert any(
+        e.kind == "signature invented"
+        for e in score_forms(ref, md.replace("(1) [___]", "(1) [signature: Blue]")).events
+    )
+    assert score_forms(ref, md.replace("signature: Red", "___")).score < 1
+
+
+def test_grouped_checkbox_header_binds_only_its_numbered_row_and_parent_band() -> None:
+    ref = reference_from_rules(
+        [
+            field("51 — Site 2 — Local — Solar", True, "checkbox"),
+            field("51 — Site 1 — Local — Solar", False, "checkbox"),
+        ]
+    )
+    assert ref is not None
+    md = (
+        '**51 Power**\n<table><tr><th rowspan="2"></th><th colspan="2">Local</th><th>Remote</th></tr>'
+        "<tr><th>Solar</th><th>Wind</th><th>Solar</th></tr>"
+        "<tr><td>Site 1</td><td>[ ]</td><td>[x]</td><td>[x]</td></tr>"
+        "<tr><td>Site 2</td><td>[x]</td><td>[ ]</td><td>[ ]</td></tr></table>"
+    )
+    assert score_forms(ref, md).score == 1
+    assert score_forms(ref, md.replace("Site 2</td><td>[x]", "Site 2</td><td>[ ]")).score < 1
+    assert score_forms(ref, md.replace("Site 2", "Site 1")).score < 1
+    assert score_forms(ref, md.replace("51 Power", "52 Power")).score < 1
+
+
+def test_parallel_numbered_slots_under_one_caption_do_not_share_a_blank() -> None:
+    ref = reference_from_rules([field("412. Deduction for equipment", ""), field("411. Deduction for equipment", "12")])
+    assert ref is not None
+    md = "**Deduction for equipment**\n411. 12\n412. [___]"
+    assert score_forms(ref, md).score == 1
+    assert score_forms(ref, md.replace("[___]", "15")).score < 1
+    assert score_forms(ref, md.replace("412. [___]", "")).score < 1
+    assert score_forms(ref, md.replace("412.", "411.")).score < 1
+
+
+def test_numbered_subfields_consume_only_their_own_slot_in_a_coded_list() -> None:
+    ref = reference_from_rules(
+        [
+            field(["C", "Year of entry child 2 (F)"], "2019"),
+            field("C — Year of entry child 3 (F)", ""),
+            field("C — Year of entry child 4 (F)", ""),
+        ]
+    )
+    assert ref is not None
+    md = "## C Details\nNumber of entries .... F 2\nYear of entry .... 2011 2019 [___] [___]"
+    assert score_forms(ref, md).score == 1
+    assert score_forms(ref, md.replace("2019", "2018")).score < 1
+    assert score_forms(ref, md.replace("F 2", "G 2")).score < 1
+    assert score_forms(ref, md.replace(" [___] [___]", " [___]")).score < 1
+    assert score_forms(ref, md.replace(" [___] [___]", " [___] 2020")).score < 1
+
+
+def test_unlabelled_parallel_blanks_require_one_marker_per_column() -> None:
+    ref = reference_from_rules([field("5 - Annual fee — Buyer", ""), field("5 - Annual fee — Seller", "")])
+    assert ref is not None
+    one = "**5 - Charges**\nAnnual fee .00 [___]"
+    assert score_forms(ref, one + "\nAnnual fee .00 [___]").score == 1
+    assert score_forms(ref, one).score < 1
+    assert score_forms(ref, one + "\nAnnual fee .00 80").score < 1
+
+
+def test_banded_text_header_uses_row_owner_for_reordered_rows() -> None:
+    ref = reference_from_rules(
+        [field("45 — Team 1 — Division name", "North"), field(["45", "Team 2", "Division name"], "South")]
+    )
+    assert ref is not None
+    md = (
+        '**45 Locations**\n<table><tr><th></th><th colspan="2">Location</th></tr>'
+        "<tr><th></th><th>Division name</th><th>Office</th></tr>"
+        "<tr><td>Team 2</td><td>South</td><td>North</td></tr>"
+        "<tr><td>Team 1</td><td>North</td><td>South</td></tr></table>"
+    )
+    assert score_forms(ref, md).score == 1
+    assert score_forms(ref, md.replace("Team 2", "Team 3")).score < 1
+    assert score_forms(ref, md.replace("Team 2</td><td>South", "Team 2</td><td>North")).score < 1
+
+
+def test_ordinal_numbers_together_in_a_signature_cell_are_not_invented_signatures() -> None:
+    ref = reference_from_rules(
+        [field("Signer(2) Signature (1)", False, "signature"), field("Signer(2) Signature (2)", False, "signature")]
+    )
+    assert ref is not None
+    md = "| Details | Signature |\n| Signer(2) Name: Blue | (1) (2) |"
+    assert not any(e.kind == "signature invented" for e in score_forms(ref, md).events)
+
+
+def test_separate_printed_number_strip_does_not_turn_repeated_ids_into_amounts() -> None:
+    ref = reference_from_rules([field("AB2 col. 1 — Gross income", "")])
+    assert ref is not None
+    md = "| | Gross income | Fee |\n| | 1 | 2 |\n| AB1 | ,00 | ,00 |\n| AB2 | 1 ,00 | 2 ,00 |"
+    assert not any(e.kind == "invented value" for e in score_forms(ref, md).events)
+
+
+def test_percent_header_under_a_spanning_caption_is_distinct_from_a_bare_number() -> None:
+    ref = reference_from_rules([field("AA1 col. 5 — Share %", "")])
+    assert ref is not None
+    md = (
+        '<table><tr><th rowspan="2"></th><th colspan="2">Share</th></tr>'
+        "<tr><th>4 Days</th><th>5 %</th></tr><tr><td>AA1</td><td>10</td><td>[___]</td></tr></table>"
+    )
+    assert score_forms(ref, md).score == 1
+    assert score_forms(ref, md.replace("[___]", "20")).score < 1
+    assert score_forms(ref, md.replace("5 %", "5")).score < 1
+
+
+def test_precise_subsection_heading_can_precede_the_owners_general_heading() -> None:
+    ref = reference_from_rules(
+        [
+            field(["Full name of traveler 1", "4.a. Family name"], "Brown"),
+            field(["Full name of traveler 1", "4.b. Given name"], "Robin"),
+            field(["Traveler 1's Information", "5. Residence"], "Denver"),
+        ]
+    )
+    assert ref
+    output = (
+        "Full name of traveler 1\n4.a. Family name: Brown\n4.b. Given name: Robin\n"
+        "Traveler 1's Information\n5. Residence: Denver"
+    )
+    assert score_forms(ref, output).score == 1
+    assert score_forms(ref, output.replace("Brown", "Robin")).score < 1
+
+
+def test_reordered_bracketed_codes_preserve_letters_even_with_distinct_captions() -> None:
+    ref = reference_from_rules(
+        [
+            field(["Traveler", "4.a. Family Name (Last Name)"], "Brown"),
+            field(["Traveler", "4.b. Given Name (First Name)"], "Robin"),
+        ]
+    )
+    assert ref
+    output = "[4b] Given Name (First Name): Robin\n[4a] Family Name (Last Name): Brown"
+    assert score_forms(ref, output).score == 1
+    normal = "**4.a.** Family Name (Last Name): Brown\n4.b. Given Name (First Name): Robin"
+    assert score_forms(ref, normal).score == 1
+    assert score_forms(ref, normal.replace("4.a.", "4.c.")).score < 1
+    assert score_forms(ref, output.replace("4a", "4b")).score < 1
+
+
+def test_multiplication_cross_is_a_mark_only_in_a_list_with_explicit_siblings() -> None:
+    from parse_bench.evaluation.metrics.parse.forms_v2 import clean_text, tokenize
+
+    ref = reference_from_rules(
+        [field(["Eligible?", name], name == "Yes", "checkbox") for name in ("Yes", "No", "Not sure")]
+    )
+    assert ref is not None
+    for line in (
+        "Eligible? ✕ Yes □ No □ Not sure",
+        "<table><tr><td>Eligible?</td><td>✕ Yes □ No □ Not sure</td></tr></table>",
+    ):
+        assert score_forms(ref, line).score == 1
+        swapped = line.replace("✕ Yes □ No", "□ Yes ✕ No")
+        assert {e.item for e in score_forms(ref, swapped).events if e.charged} == {1, 2}
+        assert score_forms(ref, line.replace("□ Not sure", "✕ Not sure")).score < 1
+
+    for math in ("3 ✕ 4", "width ✕ height", "Area: 3 ✕ Length □ No", "✕ Sign here"):
+        assert not any(t.box == 1 for t in tokenize(clean_text(math)))

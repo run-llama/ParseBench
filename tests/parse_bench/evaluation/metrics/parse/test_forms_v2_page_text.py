@@ -128,3 +128,64 @@ def test_a_wrong_copy_beside_a_printed_text_reading_is_charged_once() -> None:
     events = [(e.kind, e.cls) for e in score_forms(_ref(), md).events if e.charged and "Net income" in e.label]
 
     assert events == [("wrong value", "critical")]
+
+
+def test_inline_examples_only_extend_the_caption_when_printed_in_place() -> None:
+    ref = forms_reference(
+        {"printed_text": "Honorific (Examples: Prof. Dr.)\nTitle (Examples: Prof. Dr.)"},
+        [
+            {"type": "form_field", "label": "Honorific", "value_type": "text", "value": "Prof."},
+            {"type": "form_field", "label": "Title", "value_type": "text", "value": None},
+        ],
+    )
+    assert ref
+    md = "Honorific (Examples: Prof. Dr.): Prof.\nTitle (Examples: Prof. Dr.): [___]"
+    assert score_forms(ref, md).score == 1
+    assert score_forms(ref, md.replace("[___]", "Prof.")).score < 1
+    assert score_forms(ref, md.replace("Prof.\n", "Other\n")).score < 1
+    assert score_forms(ref, md.replace("Title (Examples", "Title (Other")).score < 1
+
+
+def test_printed_example_can_wrap_without_taking_words_from_the_answer() -> None:
+    prompt = "How did you travel?"
+    example = "For example, by road or rail."
+    following = "Was the fare paid in advance?"
+    ref = forms_reference(
+        {"printed_text": f"{prompt}\n{example}\n12 {following}"},
+        [
+            {"type": "form_field", "label": prompt, "value_type": "text", "value": "By electric train"},
+            {"type": "form_field", "label": [following, "Yes"], "value_type": "checkbox", "value": True},
+        ],
+    )
+    assert ref
+    output = f"{prompt} {example}\nBy electric train\n12 {following}\n[x] Yes"
+    assert score_forms(ref, output).score == 1
+    assert score_forms(ref, output.replace(" For example, by road ", "\nFor example, by road\n")).score == 1
+    for changed in ("", "By electric", "By bus", "By electric train\nand taxi", "[___]\nBy electric train"):
+        result = score_forms(ref, output.replace("By electric train", changed))
+        assert any(e.charged and e.item == 0 for e in result.events)
+    assert score_forms(ref, output.replace("rail.", "rail and ferry.")).score < 1
+
+
+def test_printed_example_cannot_take_a_parallel_columns_answer() -> None:
+    address = "6 Mailing address"
+    prompt = "How did you travel?"
+    example = "For example, by road or rail."
+    following = "Was the fare paid in advance?"
+    ref = forms_reference(
+        {"printed_text": f"{prompt}\n{example}\n{address}\n12 {following}"},
+        [
+            {"type": "form_field", "label": address, "value_type": "text", "value": "Pine Street"},
+            {"type": "form_field", "label": prompt, "value_type": "text", "value": "By electric train"},
+            {"type": "form_field", "label": [following, "Yes"], "value_type": "checkbox", "value": True},
+        ],
+    )
+    assert ref
+    output = (
+        f"<table><tr><td></td><td>{prompt} {example}</td></tr>"
+        f"<tr><td>{address} Pine Street</td><td>By electric train</td></tr>"
+        f"<tr><td></td><td>12 {following} [x] Yes</td></tr></table>"
+    )
+    assert not any(e.item == 1 and e.charged for e in score_forms(ref, output).events)
+    moved = output.replace("Pine Street</td><td>By electric train", "Pine Street By electric train</td><td>")
+    assert any(e.item == 1 and e.charged for e in score_forms(ref, moved).events)

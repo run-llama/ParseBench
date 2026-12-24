@@ -6,6 +6,20 @@ All notable changes to `parse-bench` are recorded here. The format follows
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-12-24
+
+### Scoring
+- Forms scores can change on saved predictions. Rescore all systems with the same package and dataset versions. [ParseBench 2 v2.19](https://huggingface.co/datasets/llamaindex/ParseBench-2/tree/v2.19) separately corrects the annotations on 269 Forms pages and one Fillable Forms page. The scoring weights are unchanged.
+- Use [printed field locations](docs/forms-field-locations.md), section numbers and row and column spans to distinguish repeated fields. A numbered question above a table can identify a row. Explicit blanks preserve position when a row becomes a list.
+- Keep marks with their own question, rating column and option. Distinguish an explicit empty text field from an unchecked box. Check conflicting copies of selections, dates and signatures.
+- Separate printed examples, column numbers, cents and units from entered amounts. Use printed date masks to resolve day and month order. Preserve punctuation in email addresses and required leading zeros in identifiers.
+- Match tax periods, line codes and amounts in adjacent columns. Thanks to @ndenStanford for the examples and fixes adapted from [#409](https://github.com/run-llama/ParseBench/pull/409).
+- Decode numeric and named HTML entities in table cells in a single pass so equivalent spellings preserve the same literal text.
+- Read numerical QA answers such as `.75` and `-.25` as decimals when the leading zero is omitted.
+
+### Evaluation
+- Load ParseBench 2 predictions in evaluation workers to limit memory use while pages wait in the queue.
+
 ## [2.3.0] - 2026-12-18
 
 ### Scoring
@@ -22,8 +36,6 @@ All notable changes to `parse-bench` are recorded here. The format follows
 ## [2.2.4] - 2026-11-27
 
 ### Scoring
-- `table_next` decodes mixed numeric and named HTML entities in one pass. Equivalent spellings such as
-  `&#38;lt;` and `&amp;lt;` retain the same literal cell text instead of receiving a table error.
 - Forms: with the page's printed text (`metadata.printed_text`, added to every Forms page in dataset v2.11), a field answer made only of printed form text (an instruction, a caption, an input mask) is not charged as a claimed value. Every word must be on the page and none may be a word of any expected value. In a blank field it is printed text in a blank field (minor) rather than an invented value (critical). Where a value is due it is a lost value (major) rather than a wrong value (critical). Without the page text, verdicts are unchanged. On the v2.11 Forms pages this raises every pipeline's forms score by 1.2–2.9 points (fillable_forms 0.4–1.8). Rescore saved outputs with the same dataset to compare.
 - Forms: a field whose best copy states no value while another copy states a wrong one is charged that wrong value once, not as a lost value plus a contradicting copy.
 

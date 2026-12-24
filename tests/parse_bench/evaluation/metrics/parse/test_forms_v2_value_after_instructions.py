@@ -72,3 +72,51 @@ def test_a_value_right_after_an_unspaced_label_colon_is_read():
     assert ("Start time", "08:30") not in _charged(
         _ref(("Start time", "08:30")), md.replace("Spouse amount", "Start time") + "Time:08:30\n"
     )
+
+
+def test_multiline_value_can_span_paragraphs_but_must_end_before_the_next_field() -> None:
+    address = ("Mailing address", "21 Pine Street\nBristol")
+    ref = _ref(address, ("Postal code", "BS1 2AB"))
+    template = "Mailing address\n\n{}\n\nPostal code: BS1 2AB"
+    assert _charged(ref, template.format("21 Pine Street\n\nBristol")) == []
+    for lines in (
+        "21 Pine Street\n\nBath",
+        "21 Pine Street\n\n[___] Bristol",
+        "21 Pine Street\n\nBristol [x]",
+        "Bristol\n\n21 Pine Street",
+        "21 Pine Street\n\n[___]\n\nBristol",
+        "21 Pine Street\n\nBristol\n\nBath",
+        "21 Pine Street\n\nBristol, Bath",
+        "21 Pine Street\n\n[ ]\n\nBristol",
+    ):
+        assert address in _charged(ref, template.format(lines)), lines
+
+
+def test_multiline_value_cannot_consume_the_next_caption() -> None:
+    organization = ("Employer", "Acorn Ltd\nOffice")
+    ref = _ref(organization, ("Office", None))
+    assert organization in _charged(ref, "Employer\n\nAcorn Ltd\n\nOffice")
+
+
+def test_interrupted_question_cannot_consume_the_final_line_of_a_multiline_field() -> None:
+    from parse_bench.evaluation.metrics.parse.forms_v2 import reference_from_rules
+
+    fields = (
+        ("12 Name", "Ana"),
+        ("13 Address", "21 Pine Street\nBristol"),
+        ("How often do you visit?", "Once a week"),
+        ("How do you travel?", "By bus"),
+    )
+    ref = reference_from_rules(
+        [{"type": "form_field", "label": k, "value_type": "text", "value": v} for k, v in fields]
+    )
+    assert ref
+    md = (
+        "How often do you visit?\n\n# Contact details\n\n## 12 Name\n\nAna\n\n## 13 Address\n\n"
+        "21 Pine Street\n\nBristol\n\nOnce a week\n\nHow do you travel?\n\nBy bus"
+    )
+    assert _charged(ref, md) == []
+    for wrong in ("Bath", "Bristol\n\nBath", "[___]", ""):
+        assert fields[1] in _charged(ref, md.replace("Bristol", wrong))
+    assert fields[2] in _charged(ref, md.replace("Once a week", "Once a year"))
+    assert fields[1] in _charged(ref, md.replace("# Contact details", "Extra answer"))

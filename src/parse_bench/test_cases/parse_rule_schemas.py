@@ -446,7 +446,7 @@ class ParseFormFieldRule(ParseRuleBase):
     value: str | bool | list[str] = ""
     value_type: Literal["text", "checkbox", "signature"] = "text"
     # Source-verified print outside the entered value: an external subtraction
-    # operator, or a literal prefix in an otherwise blank field (e.g. IBAN DE).
+    # operator, literal instruction, or preset text in a blank field (e.g. IBAN DE).
     printed_value_prefix: str | None = None
 
 

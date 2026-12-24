@@ -243,3 +243,79 @@ def test_extra_glyph_around_two_options_does_not_trigger_context_repair(monkeypa
     actual = forms.score_forms(reference, text)
     monkeypatch.setattr(forms, "_repair_question_options", lambda *args: None)
     assert actual == forms.score_forms(reference, text)
+
+
+def test_detached_no_in_a_numbered_prompt_is_not_a_checkbox_label() -> None:
+    rules = [
+        {"type": "form_field", "label": [question, option], "value_type": "checkbox", "value": option == "Yes"}
+        for question in ["8 Did you leave a will?", "9 Is the address current?"]
+        for option in ["Yes", "No"]
+    ]
+    label = "10 What changed? If there is no change give the date of the decision."
+    rules.append({"type": "form_field", "label": label, "value_type": "text", "value": ""})
+    ref = reference_from_rules(rules)
+    assert ref
+    text = (
+        "8 Did you leave a will?\n[ ] No go to question 12\n[x] Yes go to question 9\n"
+        "10 What changed?\nIf there is no change give the date of the decision.\n<empty>\n"
+        "9 Is the address current?\n[ ] No go to question 10\n[x] Yes go to question 11"
+    )
+    assert score_forms(ref, text).score == 1
+    assert score_forms(ref, text.replace("<empty>", "2024")).score < 1
+    assert score_forms(ref, text.replace("[ ] No go to question 12", "[x] No go to question 12")).score < 1
+
+
+def test_one_conflicting_option_does_not_swap_other_questions() -> None:
+    text = (
+        f"<table><tr><td></td><td>{QUESTIONS[1]}</td></tr>"
+        "<tr><td></td><td>[ ] [x] No</td></tr><tr><td></td><td>[ ] [ ] Yes</td></tr>"
+        f"<tr><td></td><td>{QUESTIONS[2]}</td></tr>"
+        "<tr><td></td><td>[ ] No</td></tr><tr><td></td><td>[x] Yes</td></tr>"
+        f"<tr><td>{QUESTIONS[0]} [ ] No [x] Yes</td><td></td></tr></table>"
+    )
+
+    def losses(markdown: str) -> set[tuple[int, str]]:
+        return {(e.item, e.kind) for e in score_forms(ref(), markdown).events if e.charged}
+
+    for uncertain in ("[ ] [x] No", "No"):
+        assert losses(text.replace("[ ] [x] No", uncertain)) == {(5, "checked state lost")}
+    assert not losses(text.replace("[ ] [x] No", "[x] No"))
+    assert losses(text.replace("[ ] No [x] Yes", "[x] No [ ] Yes")) >= {
+        (1, "box state flipped"),
+        (5, "checked state lost"),
+    }
+
+
+def test_unmarked_option_line_cannot_steal_a_later_questions_tick() -> None:
+    text = f"{QUESTIONS[0]}\nNo\n✓ Yes\n{QUESTIONS[1]}\n✓ No\nYes\n{QUESTIONS[2]}\nNo\n✓ Yes"
+    result = score_forms(ref(), text)
+    assert {e.item for e in result.events if e.charged} == {2, 4}
+    assert all(e.kind.startswith("unchecked state lost") for e in result.events if e.charged)
+    wrong = score_forms(ref(), text.replace("✓ No", "[ ] No"))
+    assert any(e.item == 5 and e.kind == "box state flipped" for e in wrong.events)
+
+
+def test_missing_no_cannot_consume_the_next_questions_no() -> None:
+    rules = [
+        {
+            "type": "form_field",
+            "label": [question, option],
+            "value_type": "checkbox",
+            "value": (option == "Yes") == (j < 2),
+        }
+        for j, question in enumerate(QUESTIONS)
+        for option in (["No", "Yes"] if j == 0 else ["Yes", "No"])
+    ]
+    rules.insert(2, {"type": "form_field", "label": "Value in pounds", "value_type": "text", "value": "80"})
+    reference = reference_from_rules(rules)
+
+    def errors(first: str) -> set[tuple[int, str]]:
+        text = (
+            f"{QUESTIONS[0]}\n{first}\nValue in pounds: 80\n"
+            f"{QUESTIONS[1]}\n[ ] No\n[x] Yes\n{QUESTIONS[2]}\n[x] No\n[ ] Yes"
+        )
+        return {(e.item, e.kind) for e in score_forms(reference, text).events if e.charged}
+
+    assert errors("[x] Yes") == {(1, "unchecked option omitted")}
+    assert errors("") == {(1, "unchecked option omitted"), (2, "checked option missing")}
+    assert errors("[x] No\n[x] Yes") == {(1, "box state flipped")}

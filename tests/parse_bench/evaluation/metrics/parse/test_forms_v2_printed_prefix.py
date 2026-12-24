@@ -48,3 +48,88 @@ def test_prefix_continuation_stops_at_another_fields_caption() -> None:
     )
     assert ref is not None
     assert score_forms(ref, "30 IBAN: DE\n31 Amount: 123").score == 1
+
+
+def test_printed_instruction_before_address_cannot_hide_extra_or_missing_text() -> None:
+    hint = "Use the street address only."
+    rule = {"type": "form_field", "label": "Address", "value": "3 Pine Lane", "printed_value_prefix": hint}
+    ref = reference_from_rules([rule])
+    assert ref is not None
+    line = f"Address **{hint}** "
+    assert score_forms(ref, line + "3 Pine Lane").score == 1
+    assert score_forms(ref, "Address 3 Pine Lane").score == 1
+    for bad in ("", "4 Pine Lane", "3 Pine Lane Apt 8", "Incorrect 3 Pine Lane"):
+        assert score_forms(ref, line + bad).score < 1
+
+
+def test_colspan_padding_cannot_hide_a_value_after_a_printed_example() -> None:
+    hint = "For example: house number, street, city, region, postal code and country"
+    ref = reference_from_rules([{"type": "form_field", "label": "Address", "value": "", "printed_value_prefix": hint}])
+    assert ref is not None
+    row = f'<table><tr><td colspan="3">Address: {hint}{{}}</td></tr></table>'
+    assert score_forms(ref, row.format("")).score == 1
+    assert score_forms(ref, row.format(" Marina")).score < 1
+    assert score_forms(ref, row.format(" 23")).score < 1
+
+
+def test_merged_caption_can_contain_an_unentered_instruction() -> None:
+    ref = reference_from_rules([{"type": "form_field", "label": "Former address", "value": ""}])
+    assert ref
+    instructions = (
+        "If you lived outside the country, please read the attached instructions before completing this section."
+    )
+    html = f'<table><tr><td colspan="3">Former address: {instructions}</td></tr></table>'
+    assert score_forms(ref, html).score == 1
+
+
+def test_typeset_quotes_in_an_instruction_cannot_hide_a_contradictory_entry() -> None:
+    ref = reference_from_rules(
+        [
+            {
+                "type": "form_field",
+                "label": "18 Contact name",
+                "value": "",
+                "printed_value_prefix": "If it’s different from the ‘owner’",
+            }
+        ]
+    )
+    assert ref
+    line = "18 Contact name If it's different from the 'owner' [___]"
+    assert score_forms(ref, line).score == 1
+    assert score_forms(ref, "18 Contact name: [___]").score == 1
+    for extra in (" Kim", "\nKim", "\n18 Contact name: Kim"):
+        assert score_forms(ref, line + extra).score < 1
+
+
+def test_detached_question_number_and_note_cannot_absorb_the_answer_row() -> None:
+    ref = reference_from_rules(
+        [
+            {
+                "type": "form_field",
+                "label": "18 Contact name",
+                "value": "",
+                "printed_value_prefix": "If different from box 7",
+            }
+        ]
+    )
+    assert ref
+    output = "<table><tr><td>18</td><td>Contact name<br>If different from box 7</td></tr><tr><td></td></tr></table>"
+    assert score_forms(ref, output).score == 1
+    assert score_forms(ref, output.replace("<td></td>", "<td>Alex</td>")).score < 1
+
+
+def test_detached_note_does_not_hide_entries_in_later_ruled_lines() -> None:
+    ref = reference_from_rules(
+        [
+            {
+                "type": "form_field",
+                "label": "18 Contact name",
+                "value": "",
+                "printed_value_prefix": "If different from box 7",
+            }
+        ]
+    )
+    assert ref
+    output = "18 Contact name\nIf different from box 7\n<empty>\n<empty>\n<empty>"
+    assert score_forms(ref, output).score == 1
+    assert score_forms(ref, output.replace("<empty>\n<empty>", "<empty>\nAlex")).score < 1

@@ -9,9 +9,12 @@ import pytest
 
 from parse_bench.evaluation.metrics.parse.forms_v2 import (
     FLOOR,
+    Item,
+    Reference,
     forms_reference,
     forms_v2_applies,
     forms_v2_metrics,
+    locate,
     read_output,
     reference_from_rules,
     reference_from_tree,
@@ -323,6 +326,23 @@ def test_value_found_elsewhere_does_not_count():
     assert len(lines) == len(md.split("\n"))
     assert kinds(md).count("value of another field") == len(values)
     assert score(md) < 0.75
+
+
+def test_repeated_captions_do_not_inherit_the_row_heading_constraint_or_owner() -> None:
+    ref = Reference(
+        [Item("anchor", "Employer", role="rowhead"), Item("text", "Employer"), Item("text", "Employer")], [], "rules"
+    )
+    out = read_output("Previous Employer: Alex\nCurrent Employer: Don")
+    placed, _ = locate(ref, out)
+    assert [o.item if o else None for o in placed] == [None, 1, 2]
+
+
+def test_one_fuzzy_word_can_keep_an_incomplete_caption_at_the_location_threshold() -> None:
+    ref = Reference([Item("text", "State code at HQ", "122")], [], "rules")
+    placed, _ = locate(ref, read_output("Stete code: 122"))
+    assert placed[0] is not None
+    missing, _ = locate(ref, read_output("Stte code: 122"))
+    assert missing == [None]
 
 
 def test_repeated_captions_follow_their_section():
@@ -986,3 +1006,76 @@ def test_column_caption_value_that_starts_with_the_caption_keeps_it():
     ref = _lines_of_business([("Auto", True, "Premium 100"), ("Cargo", False, "Premium 200")])
     md = _premium_grid([("[x]", "Auto", "Premium 100"), ("[ ]", "Cargo", "Premium 200")])
     assert [e.kind for e in score_forms(ref, md).events if e.charged] == []
+
+
+def test_mapped_amount_keeps_the_sign_and_skips_only_its_printed_box_code() -> None:
+    table = {
+        "type": "table",
+        "columns": ["", "Income", "Cost"],
+        "rows": [
+            [
+                "Travel",
+                {"items": [{"type": "field", "field": "text", "id": "4.15A", "value": "355"}]},
+                {"items": [{"type": "field", "field": "text", "id": "4.16", "value": ""}]},
+            ]
+        ],
+    }
+    ref = reference_from_tree([{"page_number": 1, "items": [table]}])
+    md = "| | Income | Cost |\n| Travel | 4.15A £ 355 | 4.16 £ [___] |"
+    assert score_forms(ref, md).score == 1
+    for wrong in ("4.17 £ 355", "4.15A £ -355", "4.15A £ [___]", "4.15A £ 355 901"):
+        assert score_forms(ref, md.replace("4.15A £ 355", wrong)).score < 1
+    assert score_forms(ref, md.replace("[___]", "875")).score < 1
+
+
+def test_table_footnotes_require_a_printed_row_marker_and_definition() -> None:
+    table = {
+        "type": "table",
+        "columns": ["", "Income"],
+        "rows": [
+            [label, {"items": [{"type": "field", "field": "text", "value": value}]}]
+            for label, value in [("Wages", "309"), ("Housing", "")]
+        ],
+    }
+    ref = reference_from_tree([{"page_number": 1, "items": [table]}])
+    ref.page_text = "Wages  a\nHousing  b\na. First note  b. Second note"
+    md = "| | Income |\n| Wages | a 309 |\n| Housing | b [___] |"
+    assert score_forms(ref, md).score == 1
+    assert score_forms(ref, md.replace("b [___]", "b 90")).score < 1
+    assert score_forms(ref, md.replace("a 309", "b 309")).score < 1
+    ref.page_text = "Wages  a\nHousing  b"
+    assert score_forms(ref, md).score < 1
+
+
+def test_printed_instruction_keeps_the_amount_and_its_sign() -> None:
+    ref = reference_from_rules(
+        [{"type": "form_field", "label": "Total assets", "value": "1,450", "value_type": "text"}]
+    )
+    assert ref
+    ref.page_text = "Total assets include the amounts from sections 1 and 2"
+    md = ref.page_text + " £ 1,450"
+    assert score_forms(ref, md).score == 1
+    assert score_forms(ref, md.replace("1,450", "-1,450")).score < 1
+    assert score_forms(ref, md + " 75").score < 1
+    assert score_forms(ref, md.replace("sections", "sources")).score < 1
+
+
+def test_printed_qualifier_after_an_answer_does_not_hide_an_extra_answer() -> None:
+    ref = reference_from_rules([{"type": "form_field", "label": "I speak", "value": "French", "value_type": "text"}])
+    assert ref
+    ref.page_text = "I speak and can read this language"
+    md = "I speak French and can read this language"
+    assert score_forms(ref, md).score == 1
+    assert score_forms(ref, md.replace("French", "Spanish")).score < 1
+    assert score_forms(ref, md.replace("French", "French Spanish")).score < 1
+
+
+def test_printed_rate_before_blank_does_not_hide_an_entered_amount() -> None:
+    ref = reference_from_rules(
+        [{"type": "form_field", "label": "Trading allowance", "value": None, "value_type": "text"}]
+    )
+    assert ref
+    ref.page_text = "Trading allowance (40% + 50% + 65% + 70% + 90%) ,00"
+    md = ref.page_text.replace(",00", "[___] ,00")
+    assert score_forms(ref, md).score == 1
+    assert score_forms(ref, md.replace("[___]", "180")).score < 1

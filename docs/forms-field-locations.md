@@ -1,0 +1,119 @@
+# How the Forms scorer identifies a field
+
+A parser can preserve an entire table and still put a correct answer in the
+wrong row. A scorer can make the same mistake when it searches for an answer
+next to a repeated caption. The Forms metric uses printed evidence to locate
+each field before comparing its answer. Replaying a saved output with different
+scorer or dataset revisions can change its score. Pin both revisions when
+comparing systems.
+
+## Locating two fields under one heading
+
+Suppose a source form has two rows for dependents. Both rows have a name and a
+region. The first name reads Robin and the second name is blank. If the test
+only checks the names, both rules can still record the full width of the table.
+
+```json
+{
+  "metadata": {
+    "field_locations": {
+      "n1": {"anchor": "Name", "header": "Name", "body_row": 1, "body_rows": 2, "column": 1, "width": 2},
+      "n2": {"anchor": "Name", "header": "Name", "body_row": 2, "body_rows": 2, "column": 1, "width": 2}
+    }
+  },
+  "test_rules": [
+    {"type": "form_field", "id": "n1", "label": "Dependent 1 — Name", "value_type": "text", "value": "Robin"},
+    {"type": "form_field", "id": "n2", "label": "Dependent 2 — Name", "value_type": "text", "value": ""}
+  ]
+}
+```
+
+| Name | Region |
+| --- | --- |
+| Robin | North |
+| | South |
+
+The two names above pass. Moving Robin to the second row loses the first
+answer and gives the second field someone else's value. Removing the second
+row breaks the evidence for the ordinal positions. Writing Casey into its
+empty first cell costs credit for that field alone.
+
+## Choosing the evidence
+
+Use the visible source page to identify a caption, row, column, or response
+boundary. A location belongs in `metadata.field_locations`, keyed by the
+stable `form_field` rule ID. This map applies to sparse rules. When a page
+has an authoritative FormNode tree, the tree describes its structure.
+
+Provide positive integer positions and dimensions up to 10,000. Omit unused
+coordinates. The reader ignores a location with unknown keys, incorrect types
+or out-of-range dimensions. A column must fit the declared width. A row,
+including its span, and the blank tail must fit the declared row count.
+
+| Printed structure | What to record |
+| --- | --- |
+| Numbered row under a named column | `row` and `header`. Use `anchor` when the surrounding table identifies the owner. |
+| Ordinal body row | One-based `body_row` and `column`, full `body_rows` and `width`, and the printed headings. Include unscored positions in the dimensions. |
+| One answer spanning consecutive ruled lines | Set `body_span` to the number of lines, including its first line. Check that the input really is continuous. |
+| Captions printed inside the first response row | Set `first_row_in_header` for layouts that share those cells. |
+| Empty rows at the end of a table | `blank_tail` counts verified empty final rows. An omission in the middle can still shift every later entry. |
+| Side-by-side checklist owners | Record the row caption in `row`, its owner in `header` and the competing column in `other_header`. Use `anchor` and `until` to distinguish repeated sections. Where both owners appear, the output must tie the mark to the right owner by column or explicit inline labels. |
+| Repeated text or checkbox option | Use the section's `anchor`, the exact `option`, and a closing `until` caption when it bounds the response. A row and column can also locate a repeated option. |
+| Multiple physical lines of one entry | Set `line_of` to the single shared caption and `until` to the next printed field. Use consecutive `body_row` indices, the same `body_rows` total, and an `anchor` when the caption repeats. Keep each widget separate. The scorer checks surviving breaks and the order of collapsed text. When an empty ruled area has more printed lines than scored entries, set both `blank_tail` and `body_rows` to the physical line count. Keep the scored rows consecutive from 1. Each needs its own blank marker. Writing beyond the last scored line also contradicts that final blank. |
+| Short text code in a small square | When the printed instructions require a code, use a text rule with `code_entry`. A checked glyph in an empty code field counts as an invented value. Verify the input type in the instructions, since neighboring checkboxes may have the same appearance. |
+| Date split across ordered boxes | Use the complete printed caption as `header`, set `width` to the digit count, and specify `date_order` as `dmy` or `mdy` only when the component boxes establish the order. The order applies to that field alone. An explicit format on the caption takes precedence. |
+| Character boxes above a row of captions | Use the same printed `prefix` line and the one-based starting box in `column` for each entry. Count the last numeric entry as one unit. Matching requires the complete caption row and the following printed line in order. |
+| Inline write-ins between prompts | Set `inline`, the printed `anchor` and the closing `until` caption. For separate write-ins after a checkbox, include each `column` and the full `width` of the run. |
+| One numbered date and signature strip | Set `shared_signature` on the date and `until` to the printed signing instruction. Keep the date and signature presence as separate rules. A shared, unruled signature area on a blank page gives no evidence about the number or identity of signers. |
+| Components of one input | `part_of` names the full printed prompt, with `column` and `width` describing the components. A single visible blank can represent the complete undivided input. |
+| Separate boxes around a printed @ | Use a shared `anchor`, `unit` of `@`, `width` of two and a one-based `column`. A lone placeholder without a separator can leave both sides unidentified. |
+| Two appearances of a mutually exclusive control | Give just those two rules the same `exclusive_pair` key. The scorer also checks local captions, competing marks and which state was actually selected. |
+
+An empty text slot, an omitted answer and an unchecked box can look alike
+after conversion. A blank cell can preserve a text slot when its boundaries
+are intact. An empty cell or a text placeholder alone does not establish an
+unchecked state. An entered zero in a currency field remains a value even
+when decimal zeros also appear on the blank form.
+
+Use a rule's `printed_value_prefix` for a verified printed part of its answer
+area, such as a country code or an instruction before the input. Preserve the
+entered portion in `value`. A prefix by itself cannot supply a missing filled
+answer. A continuation after a printed instruction can still add a value to
+an empty field.
+
+## When a selection control disappears
+
+Some PDF exports preserve the printed instruction but drop the selection
+widget. Verify the rendered release and the original template before
+removing a checkbox rule. For a sparse reference, `metadata.unmarked_options`
+can list the complete printed prompts that have no visible mark or control.
+Only prompts containing at least three word tokens after normalization are
+eligible. Repeat a prompt once per occurrence on the page.
+
+This list adds no fields or points to the denominator. An explicit selection
+on a matching, otherwise unclaimed line is a critical extra claim. Marking
+several choices on one such line costs at most one claim for that line.
+Omitted and unchecked marks are neutral. A detached mark or incomplete
+caption may lack enough evidence to assign the claim. Keep the usual
+checkbox rule for every visible control.
+
+## Verifying a change
+
+1. Inspect the released PDF. A blank source template can explain a missing
+   widget, but the released PDF determines what the parser saw.
+2. Run `forms_reference` and `score_forms` on the saved output and on
+   `render_reference(ref)`. Inspect the event's item, lane, reading and kind.
+   Reference rendering checks consistency and cannot validate the source.
+3. Swap two values, remove a marker, insert a contradictory copy, flip one
+   checkbox and write a value into a blank. Check the target and its neighbors.
+   A page score can stay fixed when a cap or another loss controls it.
+4. Replay the same predictions with the old and new scorers on one release.
+   Then hold the scorer fixed and change only the annotations. Inspect fields
+   that gain or lose credit even when the page total is unchanged.
+
+The matching code lives in `forms_v2.py` and its sibling modules.
+`forms_v2_grids.py` resolves table coordinates. `forms_v2_slots.py` combines
+readings for dates, amounts, fields, records and options. Each reader returns a
+mapping from reference item index to a reading. Omit a key for an unrecognized
+layout. Use `None` for a recognized field with an unresolved answer. Conflicting
+readings from these readers leave the field unresolved.
