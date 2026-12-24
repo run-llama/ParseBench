@@ -168,3 +168,25 @@ def test_printed_circle_hint_cannot_override_or_replace_the_option_mark() -> Non
                 assert [(e.item, e.cls) for e in score_forms(ref, wrong).events if e.charged] == [(index, "critical")]
     assert score_forms(ref, f"[x] {first}\n{second}").score < 1
     assert score_forms(ref, f"[ ] [x] {first}\n[ ] {second}").score < 1
+
+
+def test_complete_unmarked_row_locates_the_captions_but_loses_every_state() -> None:
+    labels = ["現金", "カード・電子", "振込"]
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": f"支払方法 {name}（○）", "value_type": "checkbox", "value": j == 0}
+            for j, name in enumerate(labels)
+        ]
+    )
+    assert ref
+    ref.page_text = "Payment method  現 金  カード・電子  振込"
+    for row in ("現金\nカード・電子 振込", "現金\nカード・電子：\n振込"):
+        result = score_forms(ref, row)
+        assert result.located == 3
+        assert {(e.item, e.kind) for e in result.events if e.charged} == {
+            (0, "checked state lost"),
+            (1, "unchecked state lost"),
+            (2, "unchecked state lost"),
+        }
+    assert score_forms(ref, "現金\n振込").located < 3
+    assert score_forms(ref, "案内 現金 カード・電子 振込 受付").located < 3

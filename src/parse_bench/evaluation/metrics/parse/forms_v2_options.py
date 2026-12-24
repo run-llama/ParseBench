@@ -609,22 +609,23 @@ def _repeated_routing_marks(ref: Reference, out: Out) -> dict[int, int]:
     return result
 
 
-def _circled_option_marks(ref: Reference, out: Out) -> dict[int, int]:
-    """Bind circled alternatives transcribed as explicit checked and unchecked boxes."""
+def circled_option_marks(ref: Reference, out: Out) -> tuple[dict[int, int], set[int]]:
+    """Return each bound mark and the caption indices of complete rows missing all states."""
     groups: dict[str, dict[tuple[str, ...], list[int]]] = {}
     for x, it in enumerate(ref.items):
         if it.kind != "box" or it.ctx or it.location or it.table >= 0:
             continue
         if m := re.fullmatch(r"(.+) ([一-鿿ぁ-ヿ]+)（○）", it.label):
             groups.setdefault(m[1], {}).setdefault(tuple(word_keys(m[2])), []).append(x)
-    if not groups:
-        return {}
+    if not groups or not ref.page_text:
+        return {}, set()
     # Wider spaces separate printed columns. Include intervening choices
     # even if the sparse reference labels only the outer alternatives.
     rows = [[tuple(word_keys(p)) for p in re.split(r"\s{2,}", line.strip())] for line in ref.page_text.splitlines()]
     keys = tuple(t.key for t in out.toks)
     assigned = Counter(label for group in groups.values() for label in group)
     result: dict[int, int] = {}
+    unmarked: set[int] = set()
     for owner, owners in groups.items():
         if len(owners) < 2 or any(assigned[label] > 1 or len(xs) != 1 for label, xs in owners.items()):
             continue
@@ -672,6 +673,26 @@ def _circled_option_marks(ref: Reference, out: Out) -> dict[int, int]:
                     separate |= not complete
                     marked |= len(parts) > 1
                     shown[labels.index(label)] = tuple(word_keys(part))
+        # A parser can list every caption and omit all of the circles.
+        # Count only a complete run on its own lines for coverage. Each
+        # missing state still incurs its loss, including unselected choices.
+        if len(owners) == len(labels) and not marked:
+            runs = [
+                c.first
+                for c in out.cells
+                if c.table < 0 and c.first <= c.last and keys[c.first : c.first + len(names)] == names
+            ]
+            if len(runs) == 1:
+                end = runs[0] + len(names) - 1
+                last = out.cells[out.tcell[end]]
+                if (
+                    last.table < 0
+                    and last.last == end
+                    and all(out.cells[j].table < 0 for j in out.tcell[runs[0] : end + 1])
+                ):
+                    unmarked.update(owners[label][0] for label in labels)
+                    result.update({owners[label][0]: -1 for label in labels})
+                    continue
         # A complete set of printed alternatives owns even the missing
         # marks: the generic nearest-glyph rule could borrow a sibling.
         if len(owners) == len(labels) and marked:
@@ -748,7 +769,7 @@ def _circled_option_marks(ref: Reference, out: Out) -> dict[int, int]:
         for label, mark in zip(labels, marks, strict=True):
             if label in owners:
                 result[owners[label][0]] = mark
-    return result
+    return result, unmarked
 
 
 def printed_option_marks(ref: Reference, out: Out) -> dict[int, int]:
@@ -762,7 +783,6 @@ def printed_option_marks(ref: Reference, out: Out) -> dict[int, int]:
     result = _letter_marks(ref, out)
     result.update(_paired_input_marks(ref, out))
     result.update(_embedded_alternatives(ref, out))
-    result.update(_circled_option_marks(ref, out))
     # A list of alternatives can share one trailing mark before the next
     # heading. Require every word of the multi-line caption in order.
     lists = [

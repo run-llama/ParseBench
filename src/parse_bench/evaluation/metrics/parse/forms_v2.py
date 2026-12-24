@@ -7992,10 +7992,10 @@ def _question_grid_marks(ref: Reference, out: Out) -> dict[int, int]:
     return hits
 
 
-def _rule_box_marks(ref: Reference, out: Out) -> dict[int, int]:
+def _rule_box_marks(ref: Reference, out: Out) -> tuple[dict[int, int], set[int]]:
     """Resolve rule-owned box tokens before the generic reading-order matcher can claim them."""
     if ref.source != "rules":
-        return {}
+        return {}, set()
     groups: dict[tuple[int, str], list[int]] = {}
     numbered: dict[tuple[int, str], dict[int, tuple[str, ...]]] = {}
     for x, it in enumerate(ref.items):
@@ -8011,11 +8011,13 @@ def _rule_box_marks(ref: Reference, out: Out) -> dict[int, int]:
             numbered.setdefault((it.page, prompt), {})[x] = tuple(word_keys(option))
     scales: dict[tuple[int, tuple[str, ...]], dict[str, list[int]]] = {}
     from .forms_v2_grids import numbered_cjk_marks
-    from .forms_v2_options import printed_option_marks, section_option_marks, section_pair_marks
+    from .forms_v2_options import circled_option_marks, printed_option_marks, section_option_marks, section_pair_marks
 
+    circles, unmarked = circled_option_marks(ref, out)
     proposals = [
         numbered_cjk_marks(ref, out),
         printed_option_marks(ref, out),
+        circles,
         _column_option_marks(ref, out),
         _question_grid_marks(ref, out),
         _coded_row_marks(ref, out),
@@ -8079,12 +8081,13 @@ def _rule_box_marks(ref: Reference, out: Out) -> dict[int, int]:
             proposals.append(_rating_marks(out, rows, [word_keys(label) for label in labels]))
     owners = Counter(t for proposal in proposals for t in proposal.values() if t >= 0)
     targets = Counter(x for proposal in proposals for x in proposal)
-    return {
+    resolved = {
         x: t
         for proposal in proposals
         if all(targets[x] == 1 and (t < 0 or owners[t] == 1) for x, t in proposal.items())
         for x, t in proposal.items()
     }
+    return resolved, unmarked & resolved.keys()
 
 
 _DOTTED_BOX_ID = re.compile(r"\s*([0-9]{1,3}\.[0-9]{1,3})(?=\s|[$€£¥]|$)")
@@ -9314,6 +9317,36 @@ def _superscript_row_slots(ref: Reference, out: Out) -> dict[int, int]:
     return result
 
 
+def _code_beside_group(it: Item, ref: Reference, out: Out) -> int | None:
+    """A code cell can sit beside a two-tier heading with its own subcolumns."""
+    label = word_keys(it.label)
+    if len(label) < 3 or it.ctx or not ref.page_text:
+        return None
+    hits = [
+        j
+        for j, t in enumerate(out.toks)
+        if t.key == label[0] and [tok.key for tok in out.toks[j : j + len(label)]] == label
+    ]
+    if len(hits) != 1:
+        return None
+    ci = out.tcell[hits[0]]
+    c = out.cells[ci]
+    if c.table < 0 or c.fill or c.first != hits[0] or c.last - c.first + 1 != len(label) or _merged_cell(out, ci):
+        return None
+    target = _grid_cell(out, c.table, c.row + 1, c.col)
+    if target < 0 or _merged_cell(out, target):
+        return None
+    head = _logical_cells(out, c)
+    lower = _logical_cells(out, out.cells[target])
+    if len(head) != 1 or not _merged_cell(out, head[0]) or sum(bool(_cell_keys(out, j)) for j in lower) < 2:
+        return None
+    # The complete adjacent group must be printed. Its title does
+    # not supply an answer to the code prompt in the previous cell.
+    sequence = label + [t.key for j in head + lower for t in out.toks[out.cells[j].first : out.cells[j].last + 1]]
+    printed = " " + " ".join(word_keys(ref.page_text)) + " "
+    return target if _cell_keys(out, head[0]) and " " + " ".join(sequence) + " " in printed else None
+
+
 def _rule_table_slots(ref: Reference, out: Out) -> tuple[dict[int, int], set[int], dict[int, int]]:
     """Resolve explicit row/column rule paths without consulting expected values.
 
@@ -9401,6 +9434,9 @@ def _rule_table_slots(ref: Reference, out: Out) -> tuple[dict[int, int], set[int
             continue
         if out.grids and (not it.location or it.location.code_entry) and not it.indexed_cell:
             path = _rule_path(it)
+            if it.kind == "text" and it.location and (code_cell := _code_beside_group(it, ref, out)) is not None:
+                slots[x], id_tokens[x] = code_cell, 0
+                continue
             if it.kind == "text" and (paired := _paired_id_slot(out, path)) is not None:
                 slots[x], id_tokens[x] = paired, 0
                 continue
@@ -10971,7 +11007,9 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
     # Preserve coverage for a located caption whose instruction lacks a
     # glyph. The missing state stays charged, with no neighboring fallback.
     located.update(x for x, mark in bound_marks.items() if mark < 0 and occ[x] is not None)
-    bound_marks.update(_rule_box_marks(ref, out))
+    rule_marks, unmarked = _rule_box_marks(ref, out)
+    located.update(unmarked)
+    bound_marks.update(rule_marks)
     bound_marks.update(grid_marks)
     for mark in bound_marks.values():
         if mark >= 0:
@@ -11105,7 +11143,7 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
             continue
         st = got_state.get(x)
         if st is None:
-            if occ[x] is not None:
+            if occ[x] is not None or x in unmarked:
                 ev(
                     x,
                     "checked state lost" if it.state else "unchecked state lost",
