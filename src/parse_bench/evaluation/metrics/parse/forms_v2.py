@@ -834,13 +834,13 @@ class FieldLocation:
     option: str = ""
     choices: str = ""
     after: bool = False
-    inline: bool = False  # an answer on the same line as the printed instruction
     number: str = ""
     row: str = ""
     header: str = ""
     column: int = 0
     width: int = 0
     unit: str = ""
+    inline: bool = False  # an answer on the same line as the printed instruction
     body_row: int = 0
     body_rows: int = 0
     line_of: str = ""  # shared printed caption for consecutive unlabelled lines of one entry
@@ -861,7 +861,16 @@ class FieldLocation:
         defaults = cls()
         if any(k not in vars(defaults) or type(v) is not type(vars(defaults)[k]) for k, v in raw.items()):
             return None
-        return cls(**raw)
+        # An erroneous dimension must not turn a sparse annotation into
+        # a huge range allocation. Zero denotes an unspecified coordinate.
+        if any(type(v) is int and not 0 <= v <= 10_000 for v in raw.values()):
+            return None
+        loc = cls(**raw)
+        if loc.body_span < 1 or (loc.width and loc.column > loc.width):
+            return None
+        if loc.body_rows and max(loc.body_row + loc.body_span - 1, loc.blank_tail) > loc.body_rows:
+            return None
+        return loc
 
 
 @dataclass

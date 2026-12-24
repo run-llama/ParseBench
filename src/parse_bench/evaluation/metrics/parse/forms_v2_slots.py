@@ -144,6 +144,92 @@ def _printed_tail_readings(ref: Reference, out: Out) -> dict[int, Reading]:
     return {x: rd for x, rd in result.items() if seen[x] == 1}
 
 
+def _question_explanations(ref: Reference, out: Out) -> dict[int, Reading | None]:
+    """Read an answer after a printed explanatory sentence and before the next numbered question."""
+    results: dict[int, Reading | None] = {}
+    if "?" not in ref.page_text:
+        return results
+    paper = " ".join(ref.page_text.split())
+    for x, it in enumerate(ref.items[:-1]):
+        nxt = ref.items[x + 1]
+        if (
+            it.kind != "text"
+            or it.location
+            or it.indexed_cell
+            or it.table >= 0
+            or it.ctx
+            or not it.label.endswith("?")
+            or nxt.kind != "anchor"
+            or not nxt.label.endswith("?")
+        ):
+            continue
+        label = " ".join(it.label.split())
+        if paper.count(label) != 1:
+            continue
+        # The source can interleave columns partway through the next question.
+        # Require its unique printed number and its full caption in the output.
+        tail = paper.partition(label)[2]
+        note = re.match(r" ([^.!?]+\.)(?= \d+ )", tail)
+        following = word_keys(nxt.label)
+        if not note or len(following) < 4:
+            continue
+        numbers = re.findall(r"\b(\d+) " + re.escape(" ".join(nxt.label.split()[:4])) + r"\b", tail)
+        if len(numbers) != 1:
+            continue
+        keys = [t.key for t in out.toks]
+        title, example = word_keys(label), word_keys(note[1])
+        starts = [i for i in range(len(keys)) if keys[i : i + len(title)] == title]
+        stops = [i for i in range(len(keys)) if keys[i : i + len(following)] == following]
+        if not starts or not stops or len(example) < 3 or len(title) < 3:
+            continue
+        a, b = starts[0] + len(title), stops[0] - 1
+        if b < a + len(example) or keys[a : a + len(example)] != example or keys[b] != numbers[0]:
+            continue
+        if len(starts) != 1:
+            results[x] = None
+            continue
+        # A question number can be a typeset label in the margin.
+        number = out.cells[out.tcell[b]]
+        if number.first == b - 1 and re.fullmatch(r"\s*\$?\s*\\textbf\{", number.text[: out.toks[b].start]):
+            b -= 1
+        start = a + len(example)
+        prompt = out.cells[out.tcell[starts[0]]]
+        owner = (prompt.table, prompt.col)
+        cells = {out.tcell[j] for j in range(starts[0], start)} | {out.tcell[stops[0]]}
+        if any((out.cells[j].table, out.cells[j].col) != owner for j in cells):
+            continue
+        # Independent questions may run down parallel columns. Suppress
+        # another column only when its text starts with a full printed rule.
+        toks = list(range(start, b))
+        other = {out.tcell[j] for j in toks if out.cells[out.tcell[j]].col != prompt.col}
+        if other:
+            labels = [word_keys(t.label) for t in ref.items if t.kind == "text" and t.label in paper]
+            if any(
+                not any(len(t) >= 3 and t[0].isdigit() and _cell_keys(out, j)[: len(t)] == t for t in labels)
+                for j in other
+            ):
+                continue
+            toks = [j for j in toks if out.tcell[j] not in other]
+        if any(out.cells[out.tcell[j]].table != prompt.table or out.toks[j].box for j in toks):
+            continue
+        # A visible blank within this bounded answer can contradict text
+        # on the following line. Word tokenization omits that marker.
+        first, last = out.tcell[start - 1], out.tcell[b]
+        if any(
+            _BLANK_MARK.search(
+                out.cells[j].text,
+                out.toks[start - 1].end if j == first else 0,
+                out.toks[b].start if j == last else len(out.cells[j].text),
+            )
+            for j in range(first, last + 1)
+            if j not in other
+        ):
+            results[x] = None
+        else:
+            results[x] = Reading(toks, _span_text(out, toks))
+    return results
+
+
 def _scoped_numbered_lines(ref: Reference, out: Out) -> dict[int, Reading | None]:
     """Bind 'Agent 2 ...' to a numbered prompt under the correct person's heading."""
     fields: dict[str, list[tuple[int, list[str], list[str], list[str]]]] = {}
@@ -1943,6 +2029,7 @@ _READERS: tuple[_Read, ...] = (
     _line_code_readings,
     _echoed_caption_readings,
     _printed_tail_readings,
+    _question_explanations,
     _emphasized_number_readings,
     _numbered_details,
     _bounded_email_address,

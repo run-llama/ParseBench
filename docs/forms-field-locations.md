@@ -45,6 +45,11 @@ boundary. A location belongs in `metadata.field_locations`, keyed by the
 stable `form_field` rule ID. This map applies to sparse rules. When a page
 has an authoritative FormNode tree, the tree describes its structure.
 
+Provide positive integer positions and dimensions up to 10,000. Omit unused
+coordinates. The reader ignores a location with unknown keys, incorrect types
+or out-of-range dimensions. A column must fit the declared width. A row,
+including its span, and the blank tail must fit the declared row count.
+
 | Printed structure | What to record |
 | --- | --- |
 | Numbered row under a named column | `row` and `header`. Use `anchor` when the surrounding table identifies the owner. |
@@ -81,7 +86,8 @@ Some PDF exports preserve the printed instruction but drop the selection
 widget. Verify the rendered release and the original template before
 removing a checkbox rule. For a sparse reference, `metadata.unmarked_options`
 can list the complete printed prompts that have no visible mark or control.
-Repeat a prompt once per occurrence on the page.
+Only prompts containing at least three word tokens after normalization are
+eligible. Repeat a prompt once per occurrence on the page.
 
 This list adds no fields or points to the denominator. An explicit selection
 on a matching, otherwise unclaimed line is a critical extra claim. Marking

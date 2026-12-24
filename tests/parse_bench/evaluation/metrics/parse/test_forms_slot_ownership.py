@@ -2,7 +2,14 @@
 
 import pytest
 
-from parse_bench.evaluation.metrics.parse.forms_v2 import forms_reference, reference_from_rules, score_forms
+from parse_bench.evaluation.metrics.parse.forms_v2 import (
+    FieldLocation,
+    Item,
+    Reference,
+    forms_reference,
+    reference_from_rules,
+    score_forms,
+)
 from parse_bench.test_cases.parse_rule_schemas import ParseFormFieldRule
 
 
@@ -674,3 +681,20 @@ def test_repeated_column_titles_on_a_flat_row_keep_their_own_trailing_boxes() ->
         assert score_forms(ref, "Task 2 " + good).score == 1
     for wrong in ("Agent [x] Applicant [ ]", "Applicant [x] Applicant [ ]", "Agent [x]", "[x]", "Applicant [x] [ ]"):
         assert score_forms(ref, "Task 2 " + wrong).score < 1
+
+
+def test_positional_checkbox_location_keeps_its_row_and_header() -> None:
+    loc = FieldLocation("", "", "", "", False, "", "Fire", "Approved")
+    ref = Reference([Item("box", "Selection", state=True, location=loc)], [], "rules")
+    table = "| Hazard | Approved |\n|---|---|\n| Fire | [x] |\n| Flood | [ ] |"
+    assert score_forms(ref, table).score == 1
+    assert score_forms(ref, table.replace("[x]", "[ ]")).score < 1
+
+
+@pytest.mark.parametrize("bad", [{"width": 100_000}, {"column": -1}, {"body_span": 3}, {"blank_tail": 3}])
+def test_bad_sparse_dimensions_are_ignored_before_allocating_the_grid(bad: dict[str, int]) -> None:
+    location = {"anchor": "Service", "header": "Amount", "column": 2, "width": 2, "body_row": 1, "body_rows": 2}
+    rule = {"type": "form_field", "id": "cost", "label": "Cost", "value": "42"}
+    ref = forms_reference({"field_locations": {"cost": {**location, **bad}}}, [rule])
+    assert ref and ref.items[0].location is None
+    assert score_forms(ref, "Cost: 42").score == 1
