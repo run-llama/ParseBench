@@ -792,6 +792,7 @@ class FieldLocation:
     first_row_in_header: bool = False  # captions printed inside the first response boxes
     prefix: str = ""
     body_span: int = 1  # consecutive ruled lines in this column, including body_row
+    other_header: str = ""  # adjacent column of marks with the same row captions
 
     @classmethod
     def parse(cls, raw: Any) -> FieldLocation | None:
@@ -6160,7 +6161,7 @@ def _coded_caption_mark(out: Out, it: Item, loc: FieldLocation, prior: int = -1)
     return prior
 
 
-def _printed_box(out: Out, loc: FieldLocation) -> tuple[bool, int]:
+def _printed_box(out: Out, loc: FieldLocation, ref: Reference) -> tuple[bool, int]:
     """Return whether the printed scope was found and its unique mark, if any.
 
     Once the scope is resolved an absent mark stays absent. A generic
@@ -6175,14 +6176,88 @@ def _printed_box(out: Out, loc: FieldLocation) -> tuple[bool, int]:
 
     if loc.row:
         row = word_keys(loc.row)
-        rows = [c for c in out.cells if c.table >= 0 and row and word_keys(c.text)[: len(row)] == row]
+        cells = out.cells
+        packed: list[str] = []
+        if loc.header and loc.other_header:
+            # A single-owner list can retain its leading boxes. Once the other
+            # column is printed, a free mark cannot identify either owner.
+            matches = starts(loc.row)
+
+            def owner_title(p: int) -> bool:
+                c = out.cells[out.tcell[p]]
+                if c.last + 1 != p + len(word_keys(loc.header)):
+                    return False
+                # A title in prose cannot assign a later list. Accept the
+                # title itself or a marked field explicitly naming this owner.
+                return (
+                    c.first == p
+                    or bool(out.toks[c.first].box)
+                    and any(
+                        it.location
+                        and it.location.header == loc.header
+                        and word_keys(it.label) == keys[c.first + 1 : c.last + 1]
+                        for it in ref.items
+                    )
+                )
+
+            if (
+                matches
+                and any(p < matches[0] and owner_title(p) for p in starts(loc.header))
+                and not any(p < matches[-1] for p in starts(loc.other_header))
+                and (loc.anchor or len(matches) == 1)
+                and all(
+                    c.table < 0 and c.first + 1 == j and c.last == j + len(row) - 1 and out.toks[c.first].box
+                    for j in matches
+                    for c in [cells[out.tcell[j]]]
+                )
+            ):
+                return False, -1
+            if loc.anchor:
+                # The column header can precede both sections. Bound only
+                # the repeated caption, keeping the shared header visible.
+                def boundaries(title: str) -> list[int]:
+                    words = word_keys(title)
+                    return [j for j, c in enumerate(cells) if keys[c.first : c.last + 1][: len(words)] == words]
+
+                begins = boundaries(loc.anchor)
+                ends = boundaries(loc.until) if loc.until else [len(cells)]
+                if len(begins) != 1 or len(ends) != 1 or begins[0] >= ends[0]:
+                    return True, -1
+                matches = [j for j in matches if begins[0] <= out.tcell[j] < ends[0]]
+                if len(matches) == 1 and out.tcell[matches[0]] == begins[0]:
+                    # A compact table can put all labels in the stub. Require the
+                    # complete ordered section and exactly one mark per label.
+                    packed = [
+                        q.row
+                        for it in ref.items
+                        if (q := it.location)
+                        and q.anchor == loc.anchor
+                        and q.header == loc.header
+                        and q.other_header == loc.other_header
+                    ]
+                    row = word_keys(" ".join([loc.anchor, *packed]))
+                    if len(packed) < 2 or len(set(packed)) != len(packed) or loc.row not in packed:
+                        return True, -1
+            if len(matches) != 1:
+                return True, -1
+            cells = [out.cells[out.tcell[matches[0]]]]
+            if packed or cells[0].table >= 0:
+                if (
+                    cells[0].table < 0
+                    or keys[cells[0].first : cells[0].last + 1] != row
+                    or _merged_cell(out, out.tcell[matches[0]])
+                ):
+                    return True, -1
+            elif cells[0].first != matches[0] or cells[0].last < matches[0] + len(row):
+                return True, -1
+        rows = [c for c in cells if c.table >= 0 and row and word_keys(c.text)[: len(row)] == row]
         # In a flattened row with explicit column titles, the box before
         # a title can belong to the previous owner. Require trailing marks
         # and a unique title, rejecting conflicting copies of the row.
         if not rows and row and loc.header and not (loc.option or loc.body_row):
             flat = [
                 c
-                for c in out.cells
+                for c in cells
                 if c.table < 0
                 and c.first + len(row) <= c.last + 1
                 and keys[c.first : c.first + len(row)] == row
@@ -6198,9 +6273,19 @@ def _printed_box(out: Out, loc: FieldLocation) -> tuple[bool, int]:
                 mark = labels[0] + len(word_keys(loc.header))
                 if mark >= hi or not out.toks[mark].box or (mark + 1 < hi and out.toks[mark + 1].box):
                     return True, -1
+                if loc.other_header:
+                    rival = word_keys(loc.other_header)
+                    # A second owner may have its own trailing control.
+                    # Reject intervening instructions or unexplained marks.
+                    if labels[0] != lo and (keys[lo : lo + len(rival)] != rival or not out.toks[labels[0] - 1].box):
+                        return True, -1
+                    if mark + 1 != hi and keys[mark + 1 : mark + 1 + len(rival)] != rival:
+                        return True, -1
+                    if sum(bool(t.box) for t in out.toks[lo:hi]) > 2:
+                        return True, -1
                 return True, mark
         if len(rows) != 1:
-            return bool(rows), -1
+            return bool(rows or loc.other_header), -1
         marker = rows[0]
         if loc.header:
             heads = [
@@ -6209,6 +6294,8 @@ def _printed_box(out: Out, loc: FieldLocation) -> tuple[bool, int]:
                 if c.table == marker.table and c.row < marker.row and word_keys(c.text) == word_keys(loc.header)
             ]
             if len(heads) != 1 or heads[0].col <= marker.col:
+                return True, -1
+            if loc.other_header and _merged_cell(out, out.tcell[heads[0].first]):
                 return True, -1
             if loc.body_row:
                 from .forms_v2_grids import _band_cell, _compact_band_mark
@@ -6221,11 +6308,18 @@ def _printed_box(out: Out, loc: FieldLocation) -> tuple[bool, int]:
                 ci = _grid_cell(out, marker.table, marker.row, heads[0].col)
             if ci < 0 or out.cells[ci].rowspanned or out.cells[ci].colspanned:
                 return True, -1
-        else:
-            cells = _logical_cells(out, marker)
-            if len(cells) != loc.width or not 1 <= loc.column <= len(cells):
+            if loc.other_header and _merged_cell(out, ci):
                 return True, -1
-            ci = cells[loc.column - 1]
+            if packed:
+                slots = range(out.cells[ci].first, out.cells[ci].last + 1)
+                if len(slots) != len(packed) or not all(out.toks[j].box for j in slots):
+                    return True, -1
+                return True, slots[packed.index(loc.row)]
+        else:
+            columns = _logical_cells(out, marker)
+            if len(columns) != loc.width or not 1 <= loc.column <= len(columns):
+                return True, -1
+            ci = columns[loc.column - 1]
         lo, hi = out.cells[ci].first, out.cells[ci].last + 1
     elif loc.anchor:
         anchors = starts(loc.anchor)
@@ -10128,7 +10222,7 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
             continue
         o = occ[x]
         st: bool | None = None
-        scoped, mark = _printed_box(out, it.location) if it.location else (False, -1)
+        scoped, mark = _printed_box(out, it.location, ref) if it.location else (False, -1)
         if scoped and it.location:
             mark = _coded_caption_mark(out, it, it.location, mark)
         # A flattened checkbox can repeat the full printed owner
