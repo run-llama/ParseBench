@@ -6675,7 +6675,7 @@ def _rule_table_slots(ref: Reference, out: Out) -> tuple[dict[int, int], set[int
             caption_scopes.setdefault(tuple(word_keys(peer_caption)), []).append((peer_id, peer.ctx or peer_section))
     for x, it in enumerate(ref.items):
         if it.kind == "text" and it.location and it.location.header:
-            positioned_index = _positioned_cell(out, it.location)
+            positioned_index = _positioned_cell(ref, out, it.location)
             if positioned_index is not None:
                 slots[x], id_tokens[x] = positioned_index, 0
                 continue

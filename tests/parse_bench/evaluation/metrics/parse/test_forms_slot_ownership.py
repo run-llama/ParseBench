@@ -220,3 +220,57 @@ def test_named_row_and_header_own_empty_cell_even_after_row_reordering() -> None
     assert score_forms(ref, table).score == 1
     assert score_forms(ref, table.replace("2.5 | |", "2.5 | 7 |")).score < 1
     assert score_forms(ref, table.replace("2.4", "2.5")).score < 1
+
+
+def test_omitting_a_proven_blank_tail_only_loses_the_unreported_row() -> None:
+    fields = {}
+    rules = []
+    for row, values in enumerate([("Hire", "42"), ("Care", "31"), ("", "")], 1):
+        for col, (name, value) in enumerate(zip(("Service", "Amount"), values, strict=True), 1):
+            key = f"r{row}c{col}"
+            fields[key] = {
+                "anchor": "Service",
+                "header": name,
+                "column": col,
+                "width": 2,
+                "body_row": row,
+                "body_rows": 3,
+            }
+            rules.append(
+                {"type": "form_field", "id": key, "label": f"Row {row} — {name}", "value_type": "text", "value": value}
+            )
+    ref = forms_reference({"field_locations": fields}, rules)
+    assert ref
+    table = "| Service | Amount |\n|---|---|\n| Hire | 42 |\n| Care | 31 |"
+    assert score_forms(ref, table + "\n| | |").score == 1
+    assert {e.item for e in score_forms(ref, table).events if e.charged} == {4, 5}
+    for wrong in (
+        table.replace("42", "31"),
+        table.replace("Hire | 42", " | "),
+        table.replace("Amount", "Price"),
+        table + "\n\n" + table,
+    ):
+        assert score_forms(ref, wrong).score < score_forms(ref, table).score
+    sparse = forms_reference({"field_locations": fields}, rules[:-1])
+    assert sparse
+    assert any(e.charged and e.item < 4 for e in score_forms(sparse, table).events)
+
+
+def test_stacked_tables_keep_shared_columns_with_their_own_full_header() -> None:
+    fields = {}
+    rules = []
+    for anchor, entry, amount in (("Travel", "Train", "34"), ("Meals", "Lunch", "12")):
+        for col, (name, value) in enumerate(((anchor, entry), ("Amount", amount)), 1):
+            key = f"{anchor}{col}"
+            fields[key] = {"anchor": anchor, "header": name, "column": col, "width": 2, "body_row": 1, "body_rows": 1}
+            rules.append({"type": "form_field", "id": key, "label": f"{anchor} row 1 — {name}", "value": value})
+    ref = forms_reference({"field_locations": fields}, rules)
+    assert ref
+    table = "| Travel | Amount |\n|---|---|\n| Train | 34 |\n| Meals | Amount |\n| Lunch | 12 |"
+    assert score_forms(ref, table).score == 1
+    for wrong in (
+        table.replace("Meals | Amount", "Meals | Notes"),
+        table.replace("Lunch | 12", "Lunch | 34"),
+        table + "\n| Meals | Amount |\n| Lunch | 42 |",
+    ):
+        assert score_forms(ref, wrong).score < 1

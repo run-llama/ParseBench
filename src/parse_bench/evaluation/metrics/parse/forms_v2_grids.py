@@ -20,6 +20,7 @@ from .forms_v2 import (
     _cell_tokens,
     _date_unit,
     _header_path,
+    _is_blank,
     _isdigits,
     _line_reading,
     _merged_cell,
@@ -109,12 +110,12 @@ def legend_slots(ref: Reference, out: Out) -> dict[int, tuple[int, int]]:
     return results
 
 
-def _positioned_cell(out: Out, loc: FieldLocation) -> int | None:
+def _positioned_cell(ref: Reference, out: Out, loc: FieldLocation) -> int | None:
     """Resolve a named row or a one-based body row in a rectangular table.
 
     The first header distinguishes tables sharing date or amount columns.
-    A missing row changes the meaning of every ordinal below it. Reject that
-    grid, including merged cells, even when the expected answer occurs nearby.
+    An omitted row shifts every ordinal below it. Only a fully annotated
+    empty last row can be dropped while keeping all populated rows in order.
     """
     if loc.row:
         # Printed stubs stay attached to their rows even after reordering.
@@ -137,18 +138,67 @@ def _positioned_cell(out: Out, loc: FieldLocation) -> int | None:
     if not (1 <= loc.body_row <= loc.body_rows and 1 <= loc.column <= loc.width and loc.anchor and loc.header):
         return None
     anchor = word_keys(loc.anchor)
-    grids = [
-        grid for grid in out.grids if grid and grid[0] and grid[0][0] >= 0 and _cell_keys(out, grid[0][0]) == anchor
+    # Some outputs stack sibling tables in one grid. A shared column
+    # name alone cannot start a second table. Match every printed header.
+    headers: dict[str, dict[int, list[str]]] = {}
+    for it in ref.items:
+        p = it.location
+        if p and p.body_rows and p.width == loc.width and p.anchor and p.header:
+            headers.setdefault(p.anchor, {})[p.column] = word_keys(p.header)
+    signatures = [
+        [cols[j] for j in range(1, loc.width + 1)]
+        for name, cols in headers.items()
+        if cols.keys() == set(range(1, loc.width + 1)) and cols[1] == word_keys(name)
     ]
+    grids = []
+    for table in out.grids:
+        if not table or not table[0] or table[0][0] < 0:
+            continue
+        first = _cell_keys(out, table[0][0])
+        if first != anchor and not any(first == head[0] for head in signatures):
+            continue
+        start = 0
+        for i, row in enumerate(table[1:], 1):
+            if len(row) != loc.width or any(ci < 0 or _merged_cell(out, ci) for ci in row):
+                continue
+            if [_cell_keys(out, ci) for ci in row] in signatures:
+                if _cell_keys(out, table[start][0]) == anchor:
+                    grids.append(table[start:i])
+                start = i
+        if _cell_keys(out, table[start][0]) == anchor:
+            grids.append(table[start:])
     if not grids:
         return None
     if len(grids) != 1:
         return -1
     grid = grids[0]
-    if len(grid) != loc.body_rows + 1 or any(len(row) != loc.width for row in grid):
+    if any(len(row) != loc.width for row in grid):
         return -1
     if any(ci < 0 or _merged_cell(out, ci) for row in grid for ci in row):
         return -1
+    if len(grid) != loc.body_rows + 1:
+        if len(grid) != loc.body_rows or loc.body_row >= len(grid):
+            return -1
+        # A sparse reference can leave columns unscored. Require positive
+        # evidence for every preceding row and every cell of the blank tail.
+        filled = set()
+        blank = set()
+        for it in ref.items:
+            p = it.location
+            if not p or (p.anchor, p.width, p.body_rows) != (loc.anchor, loc.width, loc.body_rows):
+                continue
+            if it.kind != "text" or not 1 <= p.column <= loc.width:
+                return -1
+            if _cell_keys(out, grid[0][p.column - 1]) != word_keys(p.header):
+                return -1
+            if it.value is not None:
+                filled.add(p.body_row)
+            elif p.body_row == loc.body_rows:
+                blank.add(p.column)
+        if filled != set(range(1, loc.body_rows)) or len(blank) != loc.width:
+            return -1
+        if any(all(_is_blank(_cell_keys(out, ci), out.cells[ci].text) for ci in row) for row in grid[1:]):
+            return -1
     col = loc.column - 1
     if _cell_keys(out, grid[0][col]) != word_keys(loc.header):
         return -1
