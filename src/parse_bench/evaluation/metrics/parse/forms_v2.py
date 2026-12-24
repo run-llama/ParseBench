@@ -482,6 +482,7 @@ class Out:
     tcell: list[int]  # cell of each token
     cells: list[Cell]
     grids: list[list[list[int]]]  # per output table: rows of cell indices
+    split_binary: bool = False  # Repeated Yes/No pairs with detached marks on separate lines.
     # Captions are revisited during shielding, location and duplicate detection.
     # Cache only coordinates and scores. Each item modifies its own occurrences.
     candidates: dict[tuple[tuple[str, ...], bool], list[tuple[int, int, float]]] = field(
@@ -562,6 +563,7 @@ def read_output(
     table_heads: frozenset[tuple[str, ...]] = frozenset(),
     multiline: frozenset[tuple[tuple[str, ...], int]] = frozenset(),
     inline_labels: dict[str, set[str]] | None = None,
+    binary_questions: Sequence[str] = (),
 ) -> Out:
     """The output Markdown as cells (table cells, other lines) and folded tokens. ``shared_heads``: header row keys
     the reference prints over more than one table; output tables under such a header stay separate grids.
@@ -784,7 +786,7 @@ def read_output(
         i += 1
     toks: list[Tok] = []
     tcell: list[int] = []
-    for ci, cell in enumerate(cells):
+    for cell in cells:
         raw = cell.text
         if (
             cell.table < 0
@@ -823,6 +825,34 @@ def read_output(
             )
         ):
             cell.text = "[___]"
+    # Repeated option/mark lines establish a vertical questionnaire.
+    # Join only complete pairs. A lone mark between Yes and No stays
+    # ambiguous and a standalone radical needs a real companion box.
+    split_binary = False
+    if binary_questions and not grids:
+        visible = [c for c in cells if c.text.strip() or c.blank_tag]
+        words = [c.text.strip().lower() for c in visible]
+        symbols = set(CHECKED_CHARS + UNCHECKED_CHARS + "√")
+        starts = [
+            i
+            for i in range(len(words) - 2)
+            if {words[i], words[i + 2]} == {"yes", "no"}
+            and words[i + 1] in symbols
+            and (not i or words[i - 1] not in symbols)
+        ]
+        if len(starts) >= 2:
+            prose = " " + " ".join(word_keys(" ".join(words))) + " "
+            split_binary = all(prose.count(" " + " ".join(word_keys(name)) + " ") == 1 for name in binary_questions)
+        if split_binary:
+            for i in starts:
+                if i + 3 >= len(words) or words[i + 3] not in symbols or words[i + 1] == words[i + 3] == "√":
+                    continue
+                if i + 4 < len(words) and words[i + 4] in symbols:
+                    continue
+                for j in (i, i + 2):
+                    visible[j].text += " " + visible[j + 1].text.strip().replace("√", CHECKED)
+                    visible[j + 1].text = ""
+    for ci, cell in enumerate(cells):
         ts = tokenize(cell.text)
         cell.first = len(toks)
         cell.last = len(toks) + len(ts) - 1
@@ -831,7 +861,7 @@ def read_output(
         for t in ts:
             toks.append(t)
             tcell.append(ci)
-    return Out(toks=toks, tcell=tcell, cells=cells, grids=grids)
+    return Out(toks=toks, tcell=tcell, cells=cells, grids=grids, split_binary=split_binary)
 
 
 # ---------------------------------------------------------------------------
@@ -2980,10 +3010,30 @@ def _repair_question_options(
         ):
             continue
         occ[a] = q
+    # Repeated detached answers can put the same short caption under
+    # several questions. Use each complete question to bound the options,
+    # even when an option or its mark is missing.
+    separated = (
+        out.split_binary
+        and len(items) == 3 * len(heads)
+        and all(len(groups.get(a, [])) == 2 and (p := occ[a]) and p.q >= 1 for a in heads)
+    )
+    if separated:
+        ordered = sorted((p.start, a, p.end) for a in heads if (p := occ[a]))
+        for n, (_, a, end) in enumerate(ordered):
+            hi = ordered[n + 1][0] if n + 1 < len(ordered) else len(out.toks)
+            for x in groups[a]:
+                choices = [q for q in per_item[x] if end < q.start < hi and q.q >= 1 and _standalone(out, q, True)]
+                current = occ[x]
+                if choices or (current and not end < current.start < hi):
+                    occ[x] = choices[0] if len(choices) == 1 else None
     used[:] = [False] * len(out.toks)
     for assigned in occ:
         if assigned is not None:
             used[assigned.start : assigned.end + 1] = [True] * (assigned.end - assigned.start + 1)
+
+    if separated:
+        return
 
     def marked(q: Occ) -> bool:
         c = out.cells[out.tcell[q.start]]
@@ -5432,6 +5482,11 @@ def find_glyph(
         gl = _only_glyphs(out, nb)
         if gl:
             g = gl[-1] if is_before else gl[0]
+            # Adjacent detached marks on separate lines are competing answers.
+            if out.split_binary and c.table < 0 and len(gl) == 1:
+                other = g - 1 if is_before else g + 1
+                if 0 <= other < len(out.toks) and out.toks[other].box and _only_glyphs(out, out.tcell[other]):
+                    continue
             # A lone tick between two unmarked option lines can lead
             # or trail an answer. Keep both unresolved unless a second
             # glyph establishes the direction of the pair.
@@ -12306,7 +12361,18 @@ def score_forms(ref: Reference, output_markdown: str) -> FormsResult:
                 output_markdown,
             )
     inline_labels = _inline_control_labels(ref) if _TEXT_CONTROL.search(output_markdown or "") else None
-    return score_reference(ref, read_output(output_markdown, shared, frozenset(heads), multiline, inline_labels))
+    binary = []
+    if (
+        ref.source == "rules"
+        and len(ref.items) >= 6
+        and all(
+            it.kind == "anchor" or (it.kind == "box" and it.ctx and it.label.lower() in {"yes", "no"})
+            for it in ref.items
+        )
+    ):
+        binary = [it.label for it in ref.items if it.kind == "anchor"]
+    out = read_output(output_markdown, shared, frozenset(heads), multiline, inline_labels, binary)
+    return score_reference(ref, out)
 
 
 def forms_v2_applies(ref: Reference | None) -> bool:

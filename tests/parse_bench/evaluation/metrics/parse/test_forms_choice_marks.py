@@ -299,3 +299,20 @@ def test_separated_cross_needs_a_matching_outline_and_printed_instruction() -> N
         assert score_forms(ref, pair + tail).score == 1
         assert score_forms(ref, pair + tail.replace("☒", "☐")).score < 1
         assert score_forms(ref, pair + tail.replace("Part B", "Part D")).score < 1
+
+
+def test_detached_binary_answers_stay_with_their_questions_in_reverse_rule_order() -> None:
+    options: list[tuple[str | list[str], bool | str]] = []
+    for caption, yes in (("Own a home?", True), ("Own a vehicle?", False), ("Pay rent?", False)):
+        options.extend([([caption, "Yes"], yes), ([caption, "No"], not yes)])
+    md = "Own a home?\nNo\n□\nYes\n√\nOwn a vehicle?\nNo\n✓\nYes\n□\nPay rent?\nNo\n√\nYes\n□"
+    assert not errors(md, options)
+    for wrong in (
+        "No\n✓\nYes\n□",
+        "No\n✓\nYes\n√",
+        "No\n□\n✓\nYes\n√",
+        "No\n□\nYes\n√9",
+        "No\n✓\nYes",
+        "No\n□\nYes\n√\nYes\n□",
+    ):
+        assert errors(md.replace("No\n□\nYes\n√", wrong), options)
