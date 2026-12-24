@@ -1989,8 +1989,9 @@ def _numbered_cell_fields(ref: Reference, out: Out) -> dict[int, Reading | None]
 def _checklist_row_inputs(ref: Reference, out: Out) -> dict[int, Reading | None]:
     """The text input before two checklist columns may span several cells."""
     result: dict[int, Reading | None] = {}
-    if not out.grids:
+    if not out.grids and not any(":" in c.text and c.text.startswith(" ") for c in out.cells):
         return result
+    key = re.compile(r"( *)[-+*] +(?:\*\*)?([^*:]+)(?:\*\*)?:")
     for x, it in enumerate(ref.items[:-2]):
         if it.kind != "text" or it.location or it.indexed_cell or it.table >= 0:
             continue
@@ -2016,6 +2017,53 @@ def _checklist_row_inputs(ref: Reference, out: Out) -> dict[int, Reading | None]
         starts = [j for j in range(len(tokens)) if tokens[j : j + len(caption)] == caption]
         ci = next((out.tcell[j] for j in starts if out.cells[out.tcell[j]].table >= 0), None)
         if ci is None:
+            # A nested list can present the text answer independently
+            # of the mark columns. Require the exact parent and child.
+            if not starts or (j := out.tcell[starts[0]]) < 1:
+                continue
+            parent, child = out.cells[j - 1 : j + 1]
+            heading, field = key.fullmatch(parent.text), key.match(child.text)
+            if (
+                not heading
+                or not field
+                or len(field[1]) <= len(heading[1])
+                or word_keys(heading[2]) != word_keys(section)
+                or word_keys(field[2]) != caption
+            ):
+                continue
+            rd = _line_reading(out, child, field.end())
+            # Repeated keys are ambiguous unless adjacent copies give
+            # conflicting direct answers under the same heading.
+            if len(starts) > 1:
+                result[x] = None
+                k = out.tcell[starts[1]]
+                if k == j + 1 or (k == j + 2 and out.cells[k - 1].text == parent.text):
+                    copy = out.cells[k]
+                    if copy.text.startswith(field[0]):
+                        other = _line_reading(out, copy, field.end())
+                        if word_keys(rd.text) != word_keys(other.text):
+                            result[x] = Reading(rd.toks + other.toks, rd.text + " / " + other.text, contradicted=True)
+                continue
+            following = _next_cell(out, j)
+            while following >= 0 and _BLANK_MARK.fullmatch(out.cells[following].text.strip()):
+                following = _next_cell(out, following)
+            if following >= 0:
+                nxt = out.cells[following]
+                peer = key.match(nxt.text)
+                # A peer entry or a printed heading ends the answer.
+                # Otherwise include a wrapped value after a blank marker.
+                title = nxt.text.strip(" -*:")
+                if not (
+                    (peer and len(peer[1]) <= len(field[1]))
+                    or (
+                        nxt.text.endswith(":")
+                        and title
+                        and title in {line.rstrip(":") for line in ref.page_text.splitlines()}
+                    )
+                ):
+                    values = rd.toks + _cell_tokens(out, following)
+                    rd = Reading(values, _span_text(out, values))
+            result[x] = rd
             continue
         cell = out.cells[ci]
         grid = out.grids[cell.table]

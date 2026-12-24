@@ -152,3 +152,14 @@ def test_checklist_answer_spans_empty_text_cells_before_independent_marks() -> N
         assert [(e.item, e.kind) for e in result.events if e.charged] == [(0, "invented value")]
         assert score_forms(ref, md.replace(answer, answer + filled)).score < 1
     assert score_forms(ref, md.replace("[ ]", "[x]", 1)).score < 1
+
+    # The same entry can appear in a nested list above the role table.
+    bullet = f"- **Attachments**:\n  - **{row}**:"
+    for answer_value in (" Pass", "\nPass", " [___]\nPass"):
+        result = score_forms(ref, bullet + answer_value)
+        assert any(e.charged and e.item == 0 and e.kind == "invented value" for e in result.events)
+    neighbor = bullet.replace("**", "") + "\n  - Tracking number: 123"
+    assert not any(e.item == 0 for e in score_forms(ref, neighbor).events)
+    assert not any(e.item == 0 for e in score_forms(ref, bullet).events)
+    duplicate = bullet + "\n" + bullet + " Pass"
+    assert any(e.item == 0 and e.kind == "contradicting copy" for e in score_forms(ref, duplicate).events)
