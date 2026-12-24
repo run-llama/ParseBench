@@ -5074,11 +5074,34 @@ def _stacked_binary_marks(ref: Reference, out: Out, occ: list[Occ | None]) -> di
         if it.kind != "box" or nxt.kind != "box" or not it.ctx or it.ctx != nxt.ctx:
             continue
         a, b = occ[x], occ[x + 1]
-        if not a or not b or a.start < 2 or a.end + 1 != b.start or a.start != a.end or b.start != b.end:
+        if not a or not b or a.start < 1 or a.start != a.end or b.start != b.end:
             continue
         if {out.toks[a.start].key, out.toks[b.start].key} not in ({"yes", "no"}, {"ja", "nein"}):
             continue
         if _span_keys(out, a) != word_keys(it.label) or _span_keys(out, b) != word_keys(nxt.label):
+            continue
+        # A parser may close the first cell just after the second mark:
+        # "[ ] No [x] | Yes". Require both exact options and no extra marks.
+        if b.start == a.end + 2 and out.toks[a.start - 1].box and out.toks[a.end + 1].box:
+            left, right = out.cells[out.tcell[a.start]], out.cells[out.tcell[b.start]]
+            if (
+                left.table >= 0
+                and left.table == right.table
+                and left.row == right.row
+                and left.col + 1 == right.col
+                and left.first == a.start - 1
+                and left.last == a.end + 1
+                and right.first == right.last
+                and sum(
+                    bool(tok.box)
+                    for ci in out.grids[left.table][left.row]
+                    if ci >= 0
+                    for tok in out.toks[out.cells[ci].first : out.cells[ci].last + 1]
+                )
+                == 2
+            ):
+                marks[x], marks[x + 1] = left.first, left.last
+        if a.start < 2 or a.end + 1 != b.start:
             continue
         t = a.start - 2
         if not (out.toks[t].box and out.toks[t + 1].box) or (t and out.toks[t - 1].box):
@@ -5421,6 +5444,34 @@ def _table_totals(ref: Reference, out: Out, occ: list[Occ | None]) -> dict[int, 
         if sum(word_keys(line) == printed for line in ref.page_text.splitlines()) == 1:
             totals[x] = rest[0]
     return totals
+
+
+def _matching_stub_ids(ref: Reference, tid: int, out: Out, grid: list[list[int]], header: int) -> bool:
+    """A two-cell first header may cover both a printed counter and an answer cell."""
+    rt = ref.tables[tid]
+    if rt.nrows < 2 or header < 0 or len(grid) <= header + rt.nrows or not ref.page_text:
+        return False
+    ids = {it.row: it.pid for it in ref.items if it.table == tid and it.pid and it.col == rt.ncols - 1}
+    if ids != {n: str(n + 1) for n in range(rt.nrows)}:
+        return False
+    if any(
+        row and row[0] >= 0 and re.fullmatch(r"[0-9]+\.", out.cells[row[0]].text.strip())
+        for row in grid[header + rt.nrows + 1 : header + rt.nrows + 2]
+    ):
+        return False
+    for n, pid in ids.items():
+        row = grid[header + n + 1]
+        if len(row) != rt.ncols + 1 or any(j < 0 or _merged_cell(out, j) for j in row):
+            return False
+        # The source repeats the same identifier at both ends of each row.
+        # Neither the number alone nor an ordinary sequence proves ownership.
+        if (
+            out.cells[row[0]].text.strip() != pid + "."
+            or not out.cells[row[-1]].text.strip().startswith(pid + ". ")
+            or not re.search(rf"^{pid}\. +(?:.*? +)?{pid}\.(?: |$)", ref.page_text, re.M)
+        ):
+            return False
+    return True
 
 
 def map_table(
@@ -6135,6 +6186,17 @@ def _inline_numbered_amounts(ref: Reference, out: Out, ids: Counter[str]) -> dic
             slots.setdefault(line, []).append((x, [line, *keys], ""))
     if not slots:
         return {}
+
+    formula_rows = {x for x in carry_rows if ref.items[x].label.endswith(")")}
+
+    # Printed formulas may close with a source code in parentheses.
+    # Consume its closing delimiter and leader before reading the signed amount.
+    def formula_tail(x: int, tail: str) -> str:
+        if x in formula_rows and tail.startswith(")"):
+            return re.sub(r"^\)[.\s…]*", " ", tail)
+        return tail
+
+    repeated: dict[int, list[tuple[int | None, str]]] = {}
     results: dict[int, Reading | None] = {}
     seen: Counter[int] = Counter()
     heading: list[str] = []
@@ -6181,17 +6243,26 @@ def _inline_numbered_amounts(ref: Reference, out: Out, ids: Counter[str]) -> dic
                     seen[x] += 1
                     found.append((x, _line_reading(out, c, m.start(3))))
         for x, prefix, line in slots.get(keys[0], []):
+            if (
+                x in formula_rows
+                and keys[: len(prefix) - 1] == prefix[:-1]
+                and (keys[-1] == line or keys[: len(prefix)] == prefix)
+            ):
+                seen[x] += 1
             if keys[: len(prefix)] != prefix or (line and keys[-1] != line):
                 continue
-            seen[x] += 1
+            if x not in formula_rows:
+                seen[x] += 1
             start = c.first + len(prefix)
-            tail = c.text[out.toks[start - 1].end :]
+            tail = formula_tail(x, c.text[out.toks[start - 1].end :])
             suffix = rf"\s+\**•?{line}\**" if line else r"(?:\s*•)?"
             answer = re.fullmatch(
                 r"[.*)]*\s+(?:[+=]\s+|–\s+(?=\[))?(\[_{2,}\]|[-+−]?\d[\d,.]*[.,]\d{2})" + suffix + r"\s*", tail
             )
             if answer:
                 found.append((x, Reading(list(range(start, c.last + 1 - bool(line))), answer[1])))
+                if x in formula_rows:
+                    repeated.setdefault(x, []).append((None, answer[1]))
         if len(found) == 1:
             x, reading = found[0]
             results[x] = reading
@@ -6227,7 +6298,6 @@ def _inline_numbered_amounts(ref: Reference, out: Out, ids: Counter[str]) -> dic
     # A calculation, its title and the total can occupy separate cells.
     # Require the full row prefix through the code, then a single explicit
     # value followed by the printed line number in the same physical row.
-    repeated: dict[int, list[tuple[int, str]]] = {}
     conflicting_lines: set[int] = set()
     caption_counts = Counter(tuple(prefix[:-1]) for entries in grid_slots.values() for _, prefix, _ in entries)
     standalone = Counter(c.text.strip() for c in out.cells if c.text.strip() in direct) if grid_slots else Counter()
@@ -6248,11 +6318,13 @@ def _inline_numbered_amounts(ref: Reference, out: Out, ids: Counter[str]) -> dic
             keys = [out.toks[j].key for j in tokens]
             for x, prefix, line in grid_slots.get(keys[0], []):
                 if x in carry_rows:
-                    if keys[-1] != line or keys[: len(prefix) - 1] != prefix[:-1]:
+                    if keys[: len(prefix) - 1] != prefix[:-1] or (keys[-1] != line and x not in formula_rows):
                         continue
-                    results.setdefault(x, None)
+                    if keys[-1] == line:
+                        results.setdefault(x, None)
                     if keys[: len(prefix)] != prefix:
-                        seen[x] += 1
+                        if keys[-1] == line:
+                            seen[x] += 1
                         continue
                 if keys[: len(prefix)] != prefix:
                     # A calculation can share a row with instructions ending
@@ -6278,8 +6350,12 @@ def _inline_numbered_amounts(ref: Reference, out: Out, ids: Counter[str]) -> dic
                 ci = out.tcell[code]
                 tail = out.cells[ci].text[out.toks[code].end :]
                 tail += " " + " ".join(out.cells[k].text for k in row[row.index(ci) + 1 :])
+                tail = re.sub(r"(?<!\S)\*\*([•·]?\s*\d{1,3})\*\*\s*$", r"\1", tail)
+                tail = formula_tail(x, tail)
                 answer = re.fullmatch(r"\s*(?:[+=]\s*)?(\[_{2,}\]|[-+−]?\d[\d,]*\.\d{2})\s+[•·]?\s*(\d{1,3})\s*", tail)
                 if answer and answer[2] != line:
+                    if x in carry_rows:
+                        results[x] = None
                     conflicting_lines.add(x)
                     continue
                 if answer:
@@ -6306,7 +6382,7 @@ def _inline_numbered_amounts(ref: Reference, out: Out, ids: Counter[str]) -> dic
                     cell = out.cells[following[0]]
                     if match := re.fullmatch(r"\s*=\s*([-+−]?\d[\d,]*\.\d{2})\s*", cell.text):
                         results[x] = Reading(_cell_tokens(out, following[0]), match[1])
-    # A complete amount row may be emitted in two tables. Both copies
+    # An inline summary may repeat a table row. Both complete copies
     # must independently bind the same value to the same code and line.
     for x, matches in repeated.items():
         if len(matches) == seen[x] == 2 and matches[0][0] != matches[1][0] and matches[0][1] == matches[1][1]:
@@ -10097,6 +10173,27 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
     # ---- tables: output grid per reference table ----
     totals = _table_totals(ref, out, occ)
     tmaps = [map_table(ref, t, out, occ, stop, totals) for t in range(len(ref.tables))]
+    stub_entries: set[int] = set()
+    for t, (ot, stub_cols, _, _) in enumerate(tmaps):
+        rt = ref.tables[t]
+        if ot < 0 or rt.ncols < 2 or stub_cols != {c: c + int(c > 0) for c in range(rt.ncols)}:
+            continue
+        if not rt.captions or rt.captions[0] < 0 or not (hit := occ[rt.captions[0]]):
+            continue
+        hdr = out.cells[out.tcell[hit.start]]
+        grid = out.grids[ot]
+        if (
+            hdr.table == ot
+            and hdr.col == 0
+            and len(grid[hdr.row]) == rt.ncols + 1
+            and grid[hdr.row][1] >= 0
+            and out.cells[grid[hdr.row][1]].colspanned
+            and _matching_stub_ids(ref, t, out, grid, hdr.row)
+        ):
+            stub_cols[0] = 1
+            mapped_rows = {r: hdr.row + 1 + r for r in range(rt.nrows)}
+            tmaps[t] = ot, stub_cols, mapped_rows, False
+            stub_entries.update(grid[y][1] for y in mapped_rows.values())
     for t, tm in enumerate(tmaps):
         if tm[3]:
             rt = ref.tables[t]
@@ -10913,6 +11010,8 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
                     if k == len(sibs) and out.cells[hc].table == ot:
                         cell = _grid_cell(out, ot, rowmap[it.row], colmap[it.col] + sibs.index(x))
                         sibs = []
+                if cell in stub_entries:
+                    code_slots[x] = list(range(out.cells[cell].first, out.cells[cell].last + 1))
                 toks = _cell_tokens(out, cell) if cell >= 0 else []
                 if toks and len(sibs) > 1 and all(occ[y] is None for y in sibs):
                     parts = _split_subfields(out, cell, toks, len(sibs))

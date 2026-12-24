@@ -382,3 +382,60 @@ def test_alternating_lettered_rows_keep_their_own_decimals() -> None:
     assert 1 in missing(lines.replace("0.00", "12.00", 1))
     assert 2 in missing(lines.replace("32.00", "0.00"))
     assert 2 in missing(lines.replace("14B", "15B"))
+
+
+def test_lettered_description_stays_with_its_decimal_across_line_or_cell_breaks() -> None:
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": "12A Rebates (specify)", "value": ""},
+            {"type": "form_field", "label": "12A Rebates — amount", "value": "0.00"},
+            {"type": "form_field", "label": "12B Rebates (specify)", "value": "Travel costs (excess)"},
+            {"type": "form_field", "label": "12B Rebates — amount", "value": "56.00"},
+        ]
+    )
+    assert ref
+    for md in (
+        "12 Rebates (specify)\n12A [___] 0.00\n12B Travel costs (excess)\n56.00",
+        "| 12 Rebates (specify) | |\n| 12A [___] | 0.00 |\n| 12B Travel costs (excess) | 56.00 |",
+    ):
+
+        def missing(output: str) -> set[int]:
+            return {e.item for e in score_forms(ref, output).events if e.charged}
+
+        assert not missing(md)
+        assert missing(md.replace("Travel", "Medical")) == {2}
+        assert missing(md.replace("56.00", "55.00")) == {3}
+        for wrong in (
+            md.replace("12B", "12A"),
+            md.replace("12 Rebates", "13 Rebates"),
+            md.replace("56.00", ""),
+            md + "\n12B Travel costs (excess) 1.00",
+        ):
+            assert missing(wrong)
+
+
+def test_split_lettered_pair_cannot_take_a_caption_from_an_unrelated_group() -> None:
+    from parse_bench.evaluation.metrics.parse.forms_v2 import forms_reference
+
+    ref = forms_reference(
+        {"printed_text": "8 Street  8A Postal code"},
+        [
+            {"type": "form_field", "label": "12A Rebates (specify)", "value": ""},
+            {"type": "form_field", "label": "12A Rebates — amount", "value": "0.00"},
+            {"type": "form_field", "label": "12B Rebates (specify)", "value": "Travel"},
+            {"type": "form_field", "label": "12B Rebates — amount", "value": "56.00"},
+        ],
+    )
+    assert ref
+
+    def missing(output: str) -> set[int]:
+        return {e.item for e in score_forms(ref, output).events if e.charged}
+
+    text = "12 Rebates (specify)\n12A\n0.00\n8 Street\n8A Postal code\n12B\nTravel\n56.00"
+    assert not missing(text) & {2, 3}
+    assert missing(text + "\n57.00") & {2, 3}
+    assert missing(text.replace("8 Street", "13 Costs")) & {2, 3}
+    grid = "| Group | 12A | Rebates (specify) | 0.00 |\n| Group | 12B | Rebates — Travel | 56.00 |"
+    assert not missing(grid) & {2, 3}
+    assert 2 in missing(grid.replace("12A", "13A"))
+    assert 2 in missing(grid.replace("Travel", "Unknown"))

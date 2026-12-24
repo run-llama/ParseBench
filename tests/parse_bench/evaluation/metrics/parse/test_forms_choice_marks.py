@@ -221,3 +221,27 @@ def test_tick_touching_an_outline_is_one_checked_option(outline: str) -> None:
     assert errors(f"{outline}✓ Consent", [("Consent", False)]) == ["box state flipped"]
     assert errors(f"{outline} ✓ Consent", options) == ["checked state lost"]
     assert errors(f"{outline} Consent", options) == ["box state flipped"]
+
+
+def test_paired_input_labels_above_two_marks_identify_the_alternative() -> None:
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": "Start — date (Month/Day)", "value_type": "checkbox", "value": False},
+            {"type": "form_field", "label": "Month", "value": ""},
+            {"type": "form_field", "label": "Day", "value": ""},
+            {"type": "form_field", "label": ["Start", "Unknown"], "value_type": "checkbox", "value": True},
+        ]
+    )
+    assert ref
+    ref.page_text = "Start\nEnter the date\nMonth Day\nUnknown"
+    md = "Start\nEnter the date\nMonth Day\n[ ] [x] Unknown"
+    assert score_forms(ref, md).score == 1
+    swapped = score_forms(ref, md.replace("[ ] [x]", "[x] [ ]"))
+    assert {e.item for e in swapped.events if e.cls == "critical"} == {0, 4}
+    for bad in (
+        md.replace("Month Day", "Day Month"),
+        md.replace("Enter the date", "Different question"),
+        md.replace("[ ] [x]", "[ ] [ ] [x]"),
+        md + "\n[x] [ ] Unknown",
+    ):
+        assert score_forms(ref, bad).score < 1

@@ -520,6 +520,22 @@ def _paired_input_marks(ref: Reference, out: Out) -> dict[int, int]:
             continue
         left, right = boxes[:2]
         alternative = word_keys(other.label)
+        # Both sublabels can sit on the line above the two controls.
+        # Require the paired caption, printed instructions and one unique
+        # alternative on an otherwise complete two-mark line.
+        if right == left + 1 and labels and alternative and (ci := out.tcell[left]):
+            line, prior = out.cells[ci], out.cells[ci - 1]
+            note = keys[start : prior.first]
+            if (
+                line.table == prior.table == -1
+                and line.first == left
+                and keys[right + 1 : line.last + 1] == alternative
+                and start <= prior.first
+                and keys[prior.first : prior.last + 1] == labels
+                and (not note or " " + " ".join(note) + " " in " " + " ".join(word_keys(ref.page_text)) + " ")
+                and sum(keys[j : j + len(alternative)] == alternative for j in range(len(keys))) == 1
+            ):
+                result[x], result[x + 4] = left, right
         if [k for k in keys[left + 1 : right] if not _isdigits(k)] == labels and keys[
             right + 1 : right + 1 + len(alternative)
         ] == alternative:

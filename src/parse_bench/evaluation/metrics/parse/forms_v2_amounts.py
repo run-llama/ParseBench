@@ -353,9 +353,11 @@ def _lettered_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
     for ci, c in enumerate(out.cells):
         # A detached amount belongs to its subrow. Consuming it should
         # preserve the same numbered heading for the next lettered code.
-        if ci == detached or not c.text.strip():
+        if not c.text.strip():
             continue
-        recent = [*recent[-3:], c.text.strip()] if c.table < 0 else []
+        recent = [*recent[-6:], c.text.strip()] if c.table < 0 else []
+        if ci == detached:
+            continue
         # A list can split a subrow into a named blank description
         # followed immediately by an unnamed amount at the same indent.
         child = re.fullmatch(r"(\s*)- \*\*\[(\d+[A-Z])\]([^*\d]*)\*\*:\s*(.*?)\s*", c.text)
@@ -479,6 +481,15 @@ def _lettered_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
             cells = [j for j in cells if not out.cells[j].colspanned]
             inline = tail or (out.cells[cells[1]].text.strip() if len(cells) == 3 else "")
             named = word_keys(inline.partition("(")[0]) == caption[1:]
+            # A table can print the shared heading in its first subrow.
+            # Require the preceding letter and its complete caption.
+            first = code[:-1] + "A"
+            if not heads and previous and code.endswith("B") and len(labels.get(first, [])) == 1:
+                prior_cells = [k for k in previous[-1] if k >= 0 and not out.cells[k].colspanned]
+                if len(prior_cells) >= 2:
+                    title = " ".join(out.cells[k].text for k in prior_cells[-3:-1]).strip()
+                    if word_keys(title) == [first.lower(), *labels[first][0][1]]:
+                        heads.append(code[:-1] + " " + title[len(first) :].strip())
             if not named and len(heads) != 1:
                 continue
             # A padded row can end in a spare column after the decimal.
@@ -505,19 +516,52 @@ def _lettered_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
             if len(cells) not in (2, 3) or (len(cells) == 3 and tail) or any(k.isdigit() for k in word_keys(tail)):
                 continue
             value = out.cells[cells[-1]]
+            if len(cells) == 3 and len(heads) == 1 and len(labels.get(code, [])) == 1:
+                y, desc = labels[code][0]
+                text = out.cells[cells[1]]
+                prefix, dash, entry = text.text.partition(" — ")
+                if dash and word_keys(prefix) == caption[1:] and word_keys(heads[0])[1:] == desc and entry.strip():
+                    results[y] = _line_reading(out, text, len(prefix) + len(dash))
+                    results[x] = _line_reading(out, value, 0) if re.fullmatch(number, value.text.strip()) else None
+                    continue
             if named:
                 slot = re.fullmatch(rf"\s*(?:(?:—|\[_+\]);\s*)?({number})\s*", value.text)
                 results[x] = _line_reading(out, value, slot.start(1)) if slot else None
                 continue
-            if len(cells) == 3:
-                desc = out.cells[cells[1]]
-                if any(k.isdigit() for k in _cell_keys(out, cells[1])):
-                    continue
-                for y, description in labels.get(code, []):
-                    if word_keys(heads[0])[1:] == description:
-                        results[y] = _line_reading(out, desc, 0)
+            if len(cells) == 3 and any(k.isdigit() for k in _cell_keys(out, cells[1])):
+                continue
+            # A description may share the ID cell while the amount
+            # remains separate. An ID alone does not supply a blank.
+            for y, description in labels.get(code, []):
+                if word_keys(heads[0])[1:] == description:
+                    if len(cells) == 3:
+                        results[y] = _line_reading(out, out.cells[cells[1]], 0)
+                    elif tail:
+                        results[y] = _line_reading(out, c, row.end())
             results[x] = _line_reading(out, value, 0) if re.fullmatch(number, value.text.strip()) else None
             continue
+        if word_keys(heading.partition("(")[0]) != caption and code.endswith("B") and len(labels.get(code, [])) == 1:
+            # One printed row from the other panel can intervene between
+            # two subrows. Verify both captions together on the source.
+            prior = recent[:-1]
+            first = code[:-1] + "A"
+            if (
+                tail
+                and len(prior) >= 2
+                and re.fullmatch(number, prior[-1])
+                and word_keys(prior[-2]) == [code[:-1], *labels[code][0][1]]
+            ):
+                heading = prior[-2]
+            elif (
+                len(prior) >= 5
+                and seen[first] == 1
+                and prior[-4] == first
+                and re.fullmatch(number, prior[-3])
+                and "  ".join(prior[-2:]) in ref.page_text.splitlines()
+            ):
+                candidate = prior[-6] if len(prior) >= 6 and prior[-5] in numbered else prior[-5]
+                if word_keys(candidate) == [code[:-1], *labels[code][0][1]]:
+                    heading = candidate
         if word_keys(heading.partition("(")[0]) != caption:
             # One other numbered entry can intervene when two panels
             # alternate. Require its exact caption, and the original full
@@ -540,11 +584,30 @@ def _lettered_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
             for y, description in labels.get(code, []):
                 if word_keys(heading)[1:] == description:
                     results[y] = None
-        if not tail and (nxt := _next_cell(out, ci)) >= 0:
-            value = out.cells[nxt]
-            if re.fullmatch(number, value.text.strip()):
-                detached = nxt
-                results[x] = _line_reading(out, value, 0)
+        nxt = _next_cell(out, ci)
+        if not tail and nxt >= 0 and re.fullmatch(number, out.cells[nxt].text.strip()):
+            detached = nxt
+            results[x] = _line_reading(out, out.cells[nxt], 0)
+            continue
+        # The description can follow the ID or start a separate line.
+        # Require a full heading and exactly one adjacent decimal.
+        if len(labels.get(code, [])) == 1 and nxt >= 0 and out.cells[nxt].table < 0:
+            y, description = labels[code][0]
+            text, offset, decimal = (c, row.end(), nxt) if tail else (out.cells[nxt], 0, _next_cell(out, nxt))
+            if (
+                word_keys(heading)[1:] == description
+                and re.fullmatch(r"[^\W\d_][^\d\[\]]*", text.text[offset:].strip())
+                and decimal >= 0
+                and out.cells[decimal].table < 0
+                and re.fullmatch(number, out.cells[decimal].text.strip())
+            ):
+                after = _next_cell(out, decimal)
+                if after >= 0 and re.fullmatch(number, out.cells[after].text.strip()):
+                    results[x] = results[y] = None
+                else:
+                    results[y] = _line_reading(out, text, offset)
+                    results[x] = _line_reading(out, out.cells[decimal], 0)
+                    detached = decimal
                 continue
         pair = re.fullmatch(
             rf"(?:(\[_{{2,}}\]|[^\W\d_][^\d\[\]]{{0,160}}?)\s+)?({number}|\[_{{2,}}\])\s*", c.text[row.end() :]

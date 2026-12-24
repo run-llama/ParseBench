@@ -379,30 +379,56 @@ def _ordered_grid_readings(ref: Reference, out: Out) -> dict[int, Reading | None
     sections: dict[int, list[str]] = {}
     if named:
         owners = {tuple(word_keys(owner)) for _, owner, _ in named}
-        printed = {tuple(word_keys(line)) for line in ref.page_text.splitlines()}
+        # HTML can flatten an owner into a plain line or a pair
+        # of cells. Require its exact printed number and title. A
+        # subheading may have a different prefix than its section.
+        printed: set[tuple[str, ...]] = set()
+        nested: dict[tuple[str, ...], set[tuple[str, ...]]] = {}
+        parent: tuple[str, ...] = ()
+        for line in ref.page_text.splitlines():
+            words = tuple(word_keys(line))
+            if not words:
+                continue
+            printed.add(words)
+            if len(words) >= 2 and _isdigits(words[0]) and words[1:] in owners:
+                parent = words
+                nested[parent] = set()
+            elif parent:
+                if _isdigits(words[0]) and len(words[0]) <= len(parent[0]):
+                    parent = ()
+                else:
+                    nested[parent].add(words)
         heading: list[str] = []
-        for c in out.cells:
+        for ci, c in enumerate(out.cells):
             if c.table >= 0:
-                sections[c.table] = heading
-            elif c.text.startswith("#"):
-                title = word_keys(c.text)
-                if (
-                    heading
-                    and _isdigits(heading[0])
-                    and title
-                    and _isdigits(title[0])
-                    and tuple(heading[1:]) in owners
-                    and tuple(title) in printed
-                    and title[0] != heading[0]
-                    and title[0].startswith(heading[0])
-                ):
+                sections.setdefault(c.table, heading)
+                if c.col != 0:
                     continue
-                heading = title
-            elif c.text.startswith("**") and (keys := word_keys(c.text)) and _isdigits(keys[0]):
-                # Bold section numbers also introduce an owner's grid.
-                # Other identifiers in the block are field captions.
-                # A peer section ends that scope, including a different
-                # owner absent from the sparse rules on this page.
+            keys = _cell_keys(out, ci)
+            if not keys:
+                continue
+            if nested and _isdigits(keys[0]):
+                j = ci + 1 if c.table >= 0 else _next_cell(out, ci)
+                if len(keys) == 1 and 0 <= j < len(out.cells):
+                    nxt = out.cells[j]
+                    if nxt.table == c.table and (c.table < 0 or (nxt.row == c.row and nxt.col == 1)):
+                        keys = keys + _cell_keys(out, j)
+                if tuple(keys) in nested:
+                    heading = keys
+                    continue
+                # A peer section ends the previous scope, even when
+                # only one owner has annotated fields on this page.
+                if (
+                    tuple(heading) in nested
+                    and len(keys) > 1
+                    and len(keys[0]) <= len(heading[0])
+                    and (keys[1] == heading[1] or tuple(keys) in printed)
+                ):
+                    heading = []
+            if c.table < 0 and c.text.startswith("#"):
+                if tuple(keys) not in nested.get(tuple(heading), ()):
+                    heading = keys
+            elif c.table < 0 and c.text.startswith("**") and _isdigits(keys[0]):
                 if tuple(keys[1:]) in owners or (heading and _isdigits(heading[0]) and len(keys[0]) <= len(heading[0])):
                     heading = keys
     results: dict[int, Reading | None] = {}

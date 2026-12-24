@@ -470,3 +470,29 @@ def test_instruction_and_result_in_one_row_do_not_count_as_two_copies() -> None:
         table + table.replace("0.00", "9.45"),
     ):
         assert score_forms(ref, bad).score < 1
+
+
+def test_bold_right_margin_still_binds_the_carry_forward_amount() -> None:
+    ref = reference_from_rules(
+        [{"type": "form_field", "label": "24 Amount from line 4500", "value_type": "text", "value": "51.20"}]
+    )
+    assert ref
+    table = "| Amount from line 4500 | | 51.20 | **24** |"
+    assert score_forms(ref, table).score == 1
+    assert score_forms(ref, table.replace("**24**", "**•24**")).score == 1
+    for value, wrong in (("4500", "4501"), ("24", "26"), ("51.20", "51.22"), ("51.20", "")):
+        assert score_forms(ref, table.replace(value, wrong)).score < 1
+
+
+def test_parenthesized_formula_leader_preserves_signed_amount_and_requires_copies_to_agree() -> None:
+    title = "Balance (amount 2 minus line 4321)"
+    ref = reference_from_rules([{"type": "form_field", "label": f"3 {title}", "value_type": "text", "value": "176.32"}])
+    assert ref
+    table = f"| {title} | | 176.32 | 3 |"
+    inline = f"{title} . . . . . 176.32 **3**"
+    assert score_forms(ref, table).score == 1
+    assert score_forms(ref, table + "\n\n" + inline).score == 1
+    for a, b in (("176.32", "-176.32"), ("176.32", ""), ("4321", "8765"), ("176.32", "176.32 22.00"), ("3 |", "4 |")):
+        wrong = table.replace(a, b)
+        assert score_forms(ref, wrong).score < 1
+        assert score_forms(ref, wrong + "\n\n" + inline).score < 1

@@ -63,3 +63,31 @@ def test_named_grid_follows_column_header_and_numbered_section() -> None:
     assert score_forms(ref, grid.replace("Employer 2", "Employer 1")).score < 1
     assert score_forms(ref, grid.replace("Pay 2", "Pay 1")).score < 1
     assert score_forms(ref, grid.replace("48 | 71", "71 | 48")).score < 1
+
+
+def test_split_row_under_plain_or_nested_section_keeps_exact_owner_and_cells() -> None:
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": f"411 Payer 2 — Amount — Pay {i}", "value_type": "text", "value": v}
+            for i, v in enumerate(["71", "48", ""], 1)
+        ]
+    )
+    assert ref
+    ref.page_text = "40 Payer 2\n410 Identification\nPay 1 Pay 2 Pay 3\n411 Amount"
+    grid = "| | | Pay 1 | Pay 2 | Pay 3 |\n| 411 | Amount | 71 | 48 | |"
+    for title in ("40 Payer 2", "40\n\nPayer 2", "## 40 Payer 2\n## 410 Identification", "| 40 | Payer 2 | |\n"):
+        text = title + "\n\n" + grid
+        assert score_forms(ref, text).score == 1
+        assert score_forms(ref, text.replace("Payer 2", "Payer 3")).score < 1
+    text = "40 Payer 2\n" + grid
+    for wrong in (
+        text.replace("40", "42"),
+        text.replace("71 | 48", "48 | 71"),
+        text.replace("48 | |", "48 | 8 |"),
+        text.replace("411", "412"),
+        text.replace("Amount", "Charges"),
+        text.replace("Pay 3", "Pay 2"),
+        text + "\n\n" + grid.replace("71", "96"),
+        "40 Payer 2\n42 Payer 3\n" + grid,
+    ):
+        assert score_forms(ref, wrong).score < 1
