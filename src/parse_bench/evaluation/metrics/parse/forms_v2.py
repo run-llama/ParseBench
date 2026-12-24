@@ -3008,7 +3008,28 @@ def _repair_question_options(
                 find_glyph(out, q, elements, [False] * len(out.toks), trial_used, len(word_keys(items[x].label)))
                 for x, q in chosen.items()
             ]
-            if any(g < 0 for g in glyphs) or len(set(glyphs)) != len(members):
+            observed = [g for g in glyphs if g >= 0]
+            if len(set(observed)) != len(observed):
+                continue
+            if len(observed) != len(members):
+                # Exact option-only lines immediately after a unique question
+                # own their captions even when a mark is missing or conflicting.
+                # Preserve the unknown state without displacing other answers.
+                if mode not in ("prose", "column") or exact.get(a) != heading or hc.last != heading.end:
+                    continue
+                end = hc.last
+                for row, (x, q) in enumerate(sorted(chosen.items(), key=lambda entry: entry[1].start), hc.row + 1):
+                    ci = out.tcell[q.start]
+                    c = out.cells[ci]
+                    if c.first != end + 1 or c.table != hc.table or out.tcell[q.end] != ci:
+                        break
+                    if _cell_keys(out, ci) != word_keys(items[x].label) or (c.table >= 0 and c.row != row):
+                        break
+                    end = c.last
+                else:
+                    if end + 1 == len(out.toks) or not _only_glyphs(out, out.tcell[end + 1]):
+                        proposals[a] = chosen
+                        break
                 continue
             proposals[a] = chosen
             break
@@ -6091,6 +6112,7 @@ def _inline_numbered_amounts(ref: Reference, out: Out, ids: Counter[str]) -> dic
     conflicting_lines: set[int] = set()
     caption_counts = Counter(tuple(prefix[:-1]) for entries in grid_slots.values() for _, prefix, _ in entries)
     standalone = Counter(c.text.strip() for c in out.cells if c.text.strip() in direct) if grid_slots else Counter()
+    calculations = _calculation_rows(out, headings, ref.page_text)
     for grid in out.grids if grid_slots else ():
         for row in grid:
             # A neighbouring panel can span the unused columns beyond the
@@ -6114,6 +6136,13 @@ def _inline_numbered_amounts(ref: Reference, out: Out, ids: Counter[str]) -> dic
                         seen[x] += 1
                         continue
                 if keys[: len(prefix)] != prefix:
+                    # A calculation can share a row with instructions ending
+                    # in its own code. Count the same amount just once.
+                    rd = calculations.get(x)
+                    if rd and rd.toks:
+                        start = len(tokens) - 1 - len(rd.toks)
+                        if tokens[start:-1] == rd.toks and keys[start - 2 : start] == [prefix[-1]] * 2:
+                            continue
                     # An unambiguous caption with a conflicting code must
                     # not disappear behind a correct copy in another table.
                     j = len(prefix) - 1
@@ -6169,7 +6198,7 @@ def _inline_numbered_amounts(ref: Reference, out: Out, ids: Counter[str]) -> dic
         if seen[x] > 1:
             results[x] = None
     final = {x: rd if seen[x] == 1 else None for x, rd in results.items()}
-    for x, rd in _calculation_rows(out, headings, ref.page_text).items():
+    for x, rd in calculations.items():
         # One inline row may also match after splitting at its colon.
         if x not in final or rd != final[x]:
             final[x] = rd if not seen[x] else None
@@ -6813,6 +6842,29 @@ def _printed_box(out: Out, loc: FieldLocation, ref: Reference) -> tuple[bool, in
                 and keys[c.first : c.first + len(row)] == row
                 and any(t.box for t in out.toks[c.first : c.last + 1])
             ]
+            # A detached summary can repeat a section code, numbered
+            # row and column in each caption. Once identified, require
+            # the full owner and one trailing glyph for each numbered row.
+            if not loc.other_header and len(row) > 1 and row[-1].isdigit():
+                full = next((word_keys(it.label) for it in ref.items if it.location is loc), [])
+                if full and re.fullmatch(r"[a-z]+\d+", full[0]) and full[1:] == row + word_keys(loc.header):
+                    group = [
+                        c
+                        for c in cells
+                        if c.table < 0
+                        and c.first + len(row) <= c.last
+                        and keys[c.first : c.first + len(row)] == full[: len(row)]
+                        and keys[c.first + len(row)].isdigit()
+                        and any(t.box for t in out.toks[c.first : c.last + 1])
+                    ]
+                    if group:
+                        matching_rows = [c for c in group if keys[c.first + len(row)] == row[-1]]
+                        if flat or len(matching_rows) != 1:
+                            return True, -1
+                        line = matching_rows[0]
+                        if keys[line.first : line.last] != full or not out.toks[line.last].box:
+                            return True, -1
+                        return True, line.last
             if flat:
                 if len(flat) != 1:
                     return True, -1
@@ -9193,6 +9245,45 @@ def _numbered_stub_slots(ref: Reference, out: Out) -> dict[int, int]:
     return slots
 
 
+def _superscript_row_slots(ref: Reference, out: Out) -> dict[int, int]:
+    """Two printed column ordinals can appear as superscripts in the response cells."""
+    fields: dict[str, list[tuple[str, int, list[str]]]] = {}
+    for x, it in enumerate(ref.items):
+        if it.kind != "text" or it.table >= 0 or it.indexed_cell or (it.location and not it.location.code_entry):
+            continue
+        if m := re.fullmatch(r"([a-zA-Z]+\d+) col\. (\d+) — ([^—]+?)(?: — .+)?", _rule_path(it)):
+            fields.setdefault(m[1].casefold(), []).append((m[2], x, word_keys(m[3])))
+    if not fields:
+        return {}
+    counts = Counter(t.key for t in out.toks)
+    result: dict[int, int] = {}
+    for c in out.cells:
+        if c.table < 0 or c.first != c.last or (code := out.toks[c.first].key) not in fields or counts[code] != 1:
+            continue
+        pair = sorted(fields[code])
+        if [col for col, _, _ in pair] != ["1", "2"] or pair[0][2] != pair[1][2] or len(pair[0][2]) < 2:
+            continue
+        row = _logical_cells(out, c)
+        if (
+            len(row) < 3
+            or [t.key for j in row[:-2] for t in out.toks[out.cells[j].first : out.cells[j].last + 1]] != pair[0][2]
+        ):
+            continue
+        # A plain digit can itself be a valid answer. Require the exact
+        # superscript sequence in distinct cells after the full caption.
+        for (col, _, _), j in zip(pair, row[-2:], strict=True):
+            cell = out.cells[j]
+            if (
+                cell.first > cell.last
+                or out.toks[cell.first].key != col
+                or not cell.text.lstrip().startswith(col.translate(_SUPERSCRIPT))
+            ):
+                break
+        else:
+            result.update({pair[0][1]: row[-2], pair[1][1]: row[-1]})
+    return result
+
+
 def _rule_table_slots(ref: Reference, out: Out) -> tuple[dict[int, int], set[int], dict[int, int]]:
     """Resolve explicit row/column rule paths without consulting expected values.
 
@@ -9233,6 +9324,8 @@ def _rule_table_slots(ref: Reference, out: Out) -> tuple[dict[int, int], set[int
         slots.update(_coded_axis_slots(ref, out))
         slots.update(_lettered_row_slots(ref, out))
         id_tokens.update(dict.fromkeys(slots, 0))
+        for x, ci in _superscript_row_slots(ref, out).items():
+            slots[x], id_tokens[x] = ci, 1
         for x, (ci, skip) in legend_slots(ref, out).items():
             slots[x], id_tokens[x] = ci, skip
     sections: dict[int, str] = {}
@@ -10529,6 +10622,9 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
                             isolated = False
                 if isolated or (it.location and it.location.code_entry):
                     code_slots[x] = list(range(slot_cell.first + id_tokens.get(x, 0), slot_cell.last + 1))
+                elif id_tokens.get(x) == 1 and slot_cell.text.lstrip().startswith(("¹", "²")):
+                    # An inserted check is an answer even beside fixed cents.
+                    code_slots[x] = [t for t in range(slot_cell.first + 1, slot_cell.last + 1) if out.toks[t].box]
             if (
                 x in rule_slots
                 and it.location

@@ -450,3 +450,23 @@ def test_math_diamond_is_not_a_written_answer_to_an_amount_prompt() -> None:
         assert [event.kind for event in result.events if event.charged] == ["value lost"]
         assert score_forms(ref, "Income threshold: " + glyph + " 0.00").score == 1.0
         assert any(e.kind == "wrong value" for e in score_forms(ref, "Income threshold: " + glyph + " 4.00").events)
+
+
+def test_instruction_and_result_in_one_row_do_not_count_as_two_copies() -> None:
+    ref = reference_from_rules(
+        [{"type": "form_field", "label": "12345 (6) Tax due", "value_type": "text", "value": "0.00"}]
+    )
+    assert ref
+    table = (
+        '<table><tr><td>Tax due: If exempt, enter "0" on line 12345.</td>'
+        "<td>12345</td><td>– 0.00</td><td>•6</td></tr></table>"
+    )
+    assert score_forms(ref, table).score == 1
+    for bad in (
+        table.replace("0.00", ""),
+        table.replace("0.00", "1.25"),
+        table.replace(">12345<", ">12346<"),
+        table.replace("•6", "•7"),
+        table + table.replace("0.00", "9.45"),
+    ):
+        assert score_forms(ref, bad).score < 1

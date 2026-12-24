@@ -1903,6 +1903,60 @@ def _numbered_cell_fields(ref: Reference, out: Out) -> dict[int, Reading | None]
     return result
 
 
+def _slash_pair(
+    ref: Reference, out: Out, owner: tuple[str, ...], title: list[str], rows: set[tuple[str, ...]]
+) -> tuple[Reading, Reading] | None:
+    """A printed slash separates two inputs within the same numbered line or table row."""
+    prefix = [*owner, *title]
+    printed = ref.page_text.splitlines()
+    if not any(line.rstrip().endswith("/") and word_keys(line) == prefix for line in printed):
+        return None
+    tokens = tuple(t.key for t in out.toks)
+    hits = [j for j in range(len(tokens)) if tokens[j : j + len(owner)] == owner]
+    if len(hits) != 1:
+        return None
+    ci = out.tcell[hits[0]]
+    c = out.cells[ci]
+    row = out.grids[c.table][c.row] if c.table >= 0 else [ci]
+    if not row or c.first != hits[0] or row[0] != ci or any(j < 0 for j in row):
+        return None
+    # A detached response or repeated caption can contradict a marker.
+    # Require the next numbered row or a complete printed heading.
+    if c.table < 0 and (nxt := _next_cell(out, ci)) >= 0:
+        keys = _cell_keys(out, nxt)
+        if tuple(keys[: len(owner)]) not in rows and not any(word_keys(h) == keys for h in printed):
+            return None
+    text = " ".join(out.cells[j].text.strip() for j in row)
+    if text.count("/") != 1:
+        return None
+    left, right = text.split("/")
+    words = word_keys(left)
+    if words[: len(prefix)] != prefix or bool(_BLANK_MARK.search(left)) != (len(words) == len(prefix)):
+        return None
+    # An adjacent mark belongs to another column. An empty right side,
+    # including a slash followed by a lone cross, supplies no blank.
+    right = re.sub(r"(?:\s+[☐☒☑]){1,2}$", "", right.rstrip()).strip()
+    if _BLANK_MARK.search(right) or any(out.cells[j].text.strip().casefold() == "x" for j in row[1:]):
+        right = re.sub(r"\s+[xX]$", "", right).strip()
+    if _BLANK_MARK.fullmatch(right):
+        second = []
+    elif _BLANK_MARK.search(right) or re.search(r"[☐☒☑:]", right) or right.casefold() == "x" or not word_keys(right):
+        return None
+    else:
+        second = word_keys(right)
+    all_words = words + second
+    if any(all_words[j : j + len(title)] == title for j in range(len(prefix), len(all_words))):
+        return None
+    end = c.first + len(all_words)
+    if tokens[c.first : end] != tuple(all_words):
+        return None
+    if c.table >= 0 and any(_merged_cell(out, j) and out.cells[j].text.strip() for j in row):
+        return None
+    a = list(range(c.first + len(prefix), c.first + len(words)))
+    b = list(range(c.first + len(words), end))
+    return Reading(a, _span_text(out, a)), Reading(b, _span_text(out, b))
+
+
 def _paired_row_captions(ref: Reference, out: Out) -> dict[int, Reading | None]:
     """Two ordered responses follow the same caption in each numbered category."""
     rows: dict[tuple[str, ...], dict[str, list[int]]] = {}
@@ -1922,6 +1976,9 @@ def _paired_row_captions(ref: Reference, out: Out) -> dict[int, Reading | None]:
         labels = [_rule_path(ref.items[x]).split(" — ")[-1] for x in (a, b)]
         title = word_keys(labels[0].rpartition(" (")[0])
         if labels[0][:-2] != labels[1][:-2] or len(title) < 2:
+            continue
+        if pair := _slash_pair(ref, out, owner, title, set(rows)):
+            results[a], results[b] = pair
             continue
         hits = [ci for ci in range(len(out.cells)) if tuple(_cell_keys(out, ci)) == owner]
         if len(hits) != 1:

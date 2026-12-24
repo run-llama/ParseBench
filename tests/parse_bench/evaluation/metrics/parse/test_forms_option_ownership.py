@@ -97,3 +97,28 @@ def test_condensed_rule_accepts_only_its_printed_numbered_caption_when_columns_m
     assert score_forms(ref, line).score == 1
     assert score_forms(ref, line.replace("full", "partial")).score < 1
     assert score_forms(ref, line.replace("[x]", "[ ]")).score < 1
+
+
+def test_detached_numbered_summary_uses_full_row_and_owner_before_the_mark() -> None:
+    owner = "Sender confirms receipt"
+    ref = reference_from_rules(
+        [
+            {
+                "type": "form_field",
+                "id": str(n),
+                "label": f"B7 Delivery {n} — {owner}",
+                "value_type": "checkbox",
+                "value": True,
+            }
+            for n in (1, 2)
+        ],
+        locations={str(n): {"row": f"Delivery {n}", "header": owner} for n in (1, 2)},
+    )
+    assert ref
+    start = f"| {owner} | Courier |\n| [x] | [ ] |\n"
+    first = f"B7 Delivery 1 — {owner} [x]\n"
+    second = f"B7 Delivery 2 — {owner} [x]\n"
+    assert score_forms(ref, start + first + second).score == 1
+    assert score_forms(ref, start + first + second.replace("2", "3")).score < 1
+    assert score_forms(ref, start + first + second.replace(owner, "Courier")).score < 1
+    assert score_forms(ref, start + first + second + second.replace("[x]", "[ ]")).score < 1

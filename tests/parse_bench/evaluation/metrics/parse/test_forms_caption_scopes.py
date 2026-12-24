@@ -444,3 +444,30 @@ def test_repeated_numbered_heading_conflicts_only_with_its_own_caption() -> None
     assert score_forms(ref, first.replace("02 ", "03\n")).score < 1
     assert score_forms(ref, first.replace("02", "03")).score < 1
     assert score_forms(ref, first.replace("Registered", "Shipping")).score < 1
+
+
+def test_paired_numbered_rows_require_explicit_entries_on_each_side_of_the_slash() -> None:
+    ref = forms_reference(
+        {"printed_text": "Record 1 Proof supplied /\nRecord 2 Proof supplied /"},
+        [
+            _rule("a", ["Record 1", "Proof supplied (member 1)"], "Photo ID"),
+            _rule("b", "S2 Record 1 — Proof supplied (member 2)", ""),
+            _rule("c", ["Record 2", "Proof supplied (member 1)"], "Permit"),
+            _rule("d", "S2 Record 2 — Proof supplied (member 2)", ""),
+        ],
+    )
+    assert ref
+    md = "Record 1 Proof supplied Photo ID / [___] [x]\nRecord 2 Proof supplied Permit / ___ [ ]"
+    assert score_forms(ref, md).score == 1
+    assert score_forms(ref, md.replace(" / [___]", "")).score < 1
+    assert score_forms(ref, md.replace("[___]", "Passport")).score < 1
+    swap = score_forms(ref, md.replace("Photo ID / [___]", "[___] / Photo ID"))
+    assert {e.item for e in swap.events} >= {1, 2}
+    assert score_forms(ref, md.replace("[___]", "[___] / Passport")).score < 1
+    grid = (
+        "<table><tr><td>Record 1</td><td>Proof supplied</td><td>Photo ID</td>"
+        "<td>/</td><td>___</td><td>X</td></tr></table>"
+    )
+    assert score_forms(ref, grid + "\n" + md.splitlines()[1]).score == 1
+    assert score_forms(ref, grid.replace("___", "Permit") + "\n" + md.splitlines()[1]).score < 1
+    assert score_forms(ref, md + "\nS2 Record 1 — Proof supplied (member 2): Passport").score < 1

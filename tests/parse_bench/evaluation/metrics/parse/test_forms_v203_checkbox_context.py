@@ -263,3 +263,33 @@ def test_detached_no_in_a_numbered_prompt_is_not_a_checkbox_label() -> None:
     assert score_forms(ref, text).score == 1
     assert score_forms(ref, text.replace("<empty>", "2024")).score < 1
     assert score_forms(ref, text.replace("[ ] No go to question 12", "[x] No go to question 12")).score < 1
+
+
+def test_one_conflicting_option_does_not_swap_other_questions() -> None:
+    text = (
+        f"<table><tr><td></td><td>{QUESTIONS[1]}</td></tr>"
+        "<tr><td></td><td>[ ] [x] No</td></tr><tr><td></td><td>[ ] [ ] Yes</td></tr>"
+        f"<tr><td></td><td>{QUESTIONS[2]}</td></tr>"
+        "<tr><td></td><td>[ ] No</td></tr><tr><td></td><td>[x] Yes</td></tr>"
+        f"<tr><td>{QUESTIONS[0]} [ ] No [x] Yes</td><td></td></tr></table>"
+    )
+
+    def losses(markdown: str) -> set[tuple[int, str]]:
+        return {(e.item, e.kind) for e in score_forms(ref(), markdown).events if e.charged}
+
+    for uncertain in ("[ ] [x] No", "No"):
+        assert losses(text.replace("[ ] [x] No", uncertain)) == {(5, "checked state lost")}
+    assert not losses(text.replace("[ ] [x] No", "[x] No"))
+    assert losses(text.replace("[ ] No [x] Yes", "[x] No [ ] Yes")) >= {
+        (1, "box state flipped"),
+        (5, "checked state lost"),
+    }
+
+
+def test_unmarked_option_line_cannot_steal_a_later_questions_tick() -> None:
+    text = f"{QUESTIONS[0]}\nNo\n✓ Yes\n{QUESTIONS[1]}\n✓ No\nYes\n{QUESTIONS[2]}\nNo\n✓ Yes"
+    result = score_forms(ref(), text)
+    assert {e.item for e in result.events if e.charged} == {2, 4}
+    assert all(e.kind.startswith("unchecked state lost") for e in result.events if e.charged)
+    wrong = score_forms(ref(), text.replace("✓ No", "[ ] No"))
+    assert any(e.item == 5 and e.kind == "box state flipped" for e in wrong.events)
