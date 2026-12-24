@@ -274,3 +274,28 @@ def test_repeated_field_dots_are_not_a_second_selected_checkbox() -> None:
     assert "unchecked state lost" in errors(text, options)
     assert "unchecked state lost" in errors(prompts + text + " [x]", options)
     assert "box state flipped" in errors(prompts + text.replace("[ ] German", "[x] German"), options)
+
+
+def test_detached_square_needs_the_siblings_own_trailing_cross() -> None:
+    opts = [(["Available?", "No"], False), (["Available?", "Yes"], True)]
+    pair = "Available?\nNo\n☐\nYes X"
+    assert not errors(pair, opts)
+    assert errors(pair.replace("☐", "☒"), opts) == ["box state flipped"]
+    assert errors(pair.replace(" X", ""), opts)
+    assert errors(pair.replace("Yes X", "Yes\nX"), opts)
+
+
+def test_separated_cross_needs_a_matching_outline_and_printed_instruction() -> None:
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": ["Are you available?", label], "value_type": "checkbox", "value": value}
+            for label, value in (("No", False), ("Yes", True))
+        ]
+    )
+    assert ref
+    ref.page_text = "Are you available?\nNo  Go to Part B\nYes"
+    pair = "Are you available?\nNo\n☐\nYes\nX\n"
+    for tail in ("☒\nGo to Part B", "Go to Part B\n☒"):
+        assert score_forms(ref, pair + tail).score == 1
+        assert score_forms(ref, pair + tail.replace("☒", "☐")).score < 1
+        assert score_forms(ref, pair + tail.replace("Part B", "Part D")).score < 1

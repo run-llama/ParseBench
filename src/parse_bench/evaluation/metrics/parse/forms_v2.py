@@ -5163,7 +5163,7 @@ def _binary_details(ref: Reference, out: Out, occ: list[Occ | None]) -> dict[int
 
 
 def _stacked_binary_marks(ref: Reference, out: Out, occ: list[Occ | None]) -> dict[int, int]:
-    """Pair two mark-only lines with two answer-only lines under one printed question."""
+    """Resolve separate mark lines under an exact pair of binary choices."""
     marks: dict[int, int] = {}
     if ref.source != "rules":
         return marks
@@ -5177,6 +5177,65 @@ def _stacked_binary_marks(ref: Reference, out: Out, occ: list[Occ | None]) -> di
         if {out.toks[a.start].key, out.toks[b.start].key} not in ({"yes", "no"}, {"ja", "nein"}):
             continue
         if _span_keys(out, a) != word_keys(it.label) or _span_keys(out, b) != word_keys(nxt.label):
+            continue
+        # In "No / □ / Yes X" the second mark fixes the direction
+        # of the first. A lone mark between siblings remains ambiguous.
+        cross = b.end + 1
+        if (
+            x
+            and (prompt := occ[x - 1])
+            and ref.items[x - 1].kind == "anchor"
+            and prompt.end + 1 == a.start
+            and b.start == a.end + 2
+            and out.toks[a.end + 1].box
+            and cross < len(out.toks)
+            and out.toks[cross].key == "x"
+        ):
+            left, mark, right, last = (out.cells[out.tcell[j]] for j in range(a.start, cross + 1))
+            if (
+                any(c.table >= 0 for c in (left, mark, right, last))
+                or left.first != left.last
+                or mark.first != mark.last
+                or right.first != b.start
+                or last.last != cross
+                or (cross + 1 < len(out.toks) and out.toks[cross + 1].box == 2)
+            ):
+                continue
+            scope, _, question = it.ctx.rpartition(" — ")
+            if _span_keys(out, prompt) != word_keys(question):
+                continue
+            if scope:
+                # A repeated prompt needs its own numbered record heading.
+                owner = re.search(r"\(([^()]+ \d+)\)$", scope)
+                headings = [
+                    word_keys(c.text.partition("(")[0])
+                    for c in out.cells[: out.tcell[prompt.start]]
+                    if c.text.startswith("#")
+                ]
+                if (
+                    not owner
+                    or not headings
+                    or headings[-1] != word_keys(owner[1])
+                    or headings.count(headings[-1]) != 1
+                ):
+                    continue
+            if last is not right:
+                # A detached cross needs one corroborating check just
+                # before or after a printed routing instruction.
+                pos = cross + 1
+                lead = pos < len(out.toks) and out.toks[pos].box == 1
+                if lead:
+                    pos += 1
+                if pos >= len(out.toks):
+                    continue
+                route = out.cells[out.tcell[pos]]
+                text = route.text.strip()
+                tail = out.toks[route.last + 1].box if route.last + 1 < len(out.toks) else 0
+                if not text.startswith("Go to ") or text not in ref.page_text or tail != (0 if lead else 1):
+                    continue
+            elif cross + 1 < len(out.toks) and out.toks[cross + 1].box:
+                continue
+            marks[x], marks[x + 1] = a.end + 1, cross
             continue
         # A parser may close the first cell just after the second mark:
         # "[ ] No [x] | Yes". Require both exact options and no extra marks.
@@ -6985,8 +7044,9 @@ def _amount_reading(it: Item, out: Out) -> Reading | None:
     return Reading(toks, _span_text(out, toks))
 
 
-def _coded_caption_mark(out: Out, it: Item, loc: FieldLocation, prior: int = -1) -> int:
+def _coded_caption_mark(out: Out, items: list[Item], x: int, loc: FieldLocation, prior: int) -> int:
     """A numbered line can put the answer beside the code instead of in the printed margin."""
+    it = items[x]
     example = bool(loc.number) and it.label.count("☒") == 1
     split = -1
     if example:
@@ -7040,6 +7100,25 @@ def _coded_caption_mark(out: Out, it: Item, loc: FieldLocation, prior: int = -1)
         # omitted. It must not supply the actual leading or trailing state.
         if example:
             marks = [j for j in marks if j != c.first + split + int(bool(out.toks[c.first].box))]
+            # A lone answer below the full instruction cannot be a
+            # leading box for the next numbered text question.
+            if not marks and keys == caption and x + 1 < len(items) and items[x + 1].kind == "text":
+                mid = _next_cell(out, out.tcell[c.first])
+                end = _next_cell(out, mid) if mid >= 0 else -1
+                following = word_keys(items[x + 1].label)
+                if (
+                    end >= 0
+                    and out.cells[mid].first == out.cells[mid].last
+                    and out.toks[out.cells[mid].first].box
+                    and len(loc.number) <= 6
+                    and loc.number.isdecimal()
+                    and following[:1] == [str(int(loc.number) + 1)]
+                    and [t.key for t in out.toks[out.cells[end].first : out.cells[end].last + 1]] == following
+                ):
+                    if marked_copy or prior >= 0:
+                        return -1
+                    marked_copy = True
+                    prior = out.cells[mid].first
         # A conflicting copy may put its answer beside a repeated
         # code in the margin. Count both forms before picking a marker.
         if not marks:
@@ -11329,7 +11408,7 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
         st: bool | None = None
         scoped, mark = _printed_box(out, it.location, ref) if it.location else (False, -1)
         if scoped and it.location:
-            mark = _coded_caption_mark(out, it, it.location, mark)
+            mark = _coded_caption_mark(out, items, x, it.location, mark)
         # A flattened checkbox can repeat the full printed owner
         # at the end of its own caption instead of above the group.
         if scoped and mark < 0 and (loc := it.location) and loc.anchor and loc.option and loc.until:
@@ -11364,7 +11443,8 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
         elif x in stacked_marks and not claimed[stacked_marks[x]]:
             located.add(x)
             claimed[stacked_marks[x]] = True
-            st = out.toks[stacked_marks[x]].box == 1
+            token = out.toks[stacked_marks[x]]
+            st = token.box == 1 or token.key == "x"
         elif o is not None:
             located.add(x)
             g = find_glyph(out, o, el, claimed, used, len(word_keys(it.label)))

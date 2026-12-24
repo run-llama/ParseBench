@@ -490,3 +490,30 @@ def test_repeated_table_copies_cannot_disagree_on_a_scoped_value() -> None:
     other = table.replace("City College", "Other College")
     for copies in (table + "\n" + other, other + "\n" + table):
         assert score_forms(ref, copies).score < 1
+
+
+def test_isolated_answer_after_a_printed_example_needs_an_unambiguous_next_question() -> None:
+    heading = "2. If changes occurred insert ☒ in the box"
+    loc = {"number": "2", "option": "If changes occurred"}
+    following = "3. Date of change"
+    line = f"{heading}\n- [ ]\n{following}"
+
+    def lost(md: str, next_value: bool | str = "") -> bool:
+        ref = forms_reference(
+            {"field_locations": {"change": loc}},
+            [_rule("change", heading, False), _rule("next", following, next_value)],
+        )
+        assert ref
+        return any(e.item == 0 and e.charged for e in score_forms(ref, md).events)
+
+    assert not lost(line)
+    assert lost(line, False)
+    for wrong in (
+        line.replace("[ ]", "[x]"),
+        line.replace("- [ ]", ""),
+        line.replace("- [ ]", "[ ]\n[x]"),
+        line.replace("- [ ]\n", "[ ] "),
+        line.replace("3.", "4."),
+        line + "\n" + heading + " [x]",
+    ):
+        assert lost(wrong)
