@@ -251,3 +251,17 @@ def test_option_mark_is_separate_from_a_mark_after_the_identifier_caption() -> N
     assert charged(text.replace("[x]", "00", 1)) == {"Local Licence No."}
     assert not charged(text.replace("[x]", "[ ]" * 7, 1))
     assert charged(text.replace("[x]", "[ ][x][ ]", 1)) == {"Local Licence No."}
+
+
+def test_two_inward_marks_need_both_options_and_a_unique_question() -> None:
+    labels: list[str | list[str]] = [
+        [question, option] for question in ("Did you contribute?", "Do you qualify?") for option in ("No", "Yes")
+    ]
+    first = "| Did you contribute? | No [x] [ ] Yes |"
+    second = "| Do you qualify? No [ ] [ ] Yes | |"
+    md = first + "\n" + second
+    assert not charged(md, labels)
+    assert charged(md.replace("No [x] [ ] Yes", "No [ ] [x] Yes"), labels) == {1, 2}
+    assert charged(md.replace("No [x] [ ] Yes", "No [x] [ ] Yes No [ ] [x] Yes"), labels)
+    assert charged(md + "\n" + first.replace("[x] [ ]", "[ ] [x]"), labels)
+    assert charged(md.replace("No [x] [ ] Yes", "[ ] No [x] [ ] Yes"), labels)

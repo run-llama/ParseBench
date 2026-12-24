@@ -316,3 +316,80 @@ def test_detached_binary_answers_stay_with_their_questions_in_reverse_rule_order
         "No\n□\nYes\n√\nYes\n□",
     ):
         assert errors(md.replace("No\n□\nYes\n√", wrong), options)
+
+
+def test_two_numbered_prompts_sharing_a_cell_keep_both_answer_rows() -> None:
+    from parse_bench.evaluation.metrics.parse.forms_v2 import forms_reference
+
+    first = "Do you have dependants?"
+    second = "Are they under eighteen?"
+    merged = f"3.4 {first}3.5 {second}"
+    ref = forms_reference(
+        {"printed_text": f"3.4 {first} Yes No\n3.5 {second} Yes No"},
+        [
+            {"type": "form_field", "label": [question, option], "value_type": "checkbox", "value": selected == option}
+            for question, selected in ((first, "No"), (second, "Yes"))
+            for option in ("Yes", "No")
+        ],
+    )
+    assert ref
+    row1 = "<td>Yes □</td><td>No √</td>"
+    row2 = "<td>Yes √</td><td>No □</td>"
+    grid = f'<table><tr><td rowspan="2">{merged}</td>{row1}</tr><tr>{row2}</tr></table>'
+
+    def lost(md: str) -> set[int]:
+        return {e.item for e in score_forms(ref, md).events if e.charged}
+
+    assert not lost(grid)
+    assert lost(grid.replace(row1, row2)) == {1, 2}
+    assert lost(grid.replace(row2, row1)) == {4, 5}
+    for bad in (
+        grid.replace(merged, ""),
+        grid.replace(first, "Where do you live?"),
+        grid.replace(first, second),
+        grid.replace(merged, f"3.5 {second}3.4 {first}"),
+        grid.replace("3.4", "3.6"),
+        grid.replace(row1, "<td>Yes □</td>"),
+        grid.replace(row2, "<td>Yes √</td><td>No</td>"),
+        grid + grid,
+        grid + grid.replace(row2, row1),
+    ):
+        assert lost(bad) == {1, 2, 4, 5}
+
+
+def test_outline_with_a_detached_tick_needs_both_printed_options() -> None:
+    options = [(["Delivery", "Pick up"], True), (["Delivery", "Ship"], False)]
+    lead = "Delivery\n☐ ✓ Pick up ☐ Ship"
+    assert not errors(lead, options)
+    assert not errors(
+        "<table><tr><td>Delivery<br/>☐ Pick up ☐ ✓ Ship</td></tr></table>",
+        [(["Delivery", "Pick up"], False), (["Delivery", "Ship"], True)],
+    )
+    for wrong in (
+        "☐ Pick up ☐ ✓ Ship",
+        "☐ ✓ Pick up ☐ ✓ Ship",
+        "☐ ✓ Pick up",
+        "[ ] ✓ Pick up [ ] Ship",
+        "☐ ✓ Pick up ☐ Ship [x]",
+        "☐ ✓ [ ] Pick up ☐ Ship",
+        "☐ ✓ Pick up ☐ Ship\n[ ] Pick up [x] Ship",
+    ):
+        assert errors("Delivery\n" + wrong, options), wrong
+
+
+def test_split_last_caption_needs_two_complete_pairs_with_ordered_headings() -> None:
+    options = [
+        ([question, label], label == "Air")
+        for question in ("First parcel", "Second parcel")
+        for label in ("Ground", "Air")
+    ]
+    text = (
+        "<table><tr><td>First parcel</td><td>Second parcel</td></tr>"
+        "<tr><td>☐ Ground ☐ ✓</td><td>Air ☐ Ground ☐ ✓ Air</td></tr></table>"
+    )
+    assert not errors(text, options)
+    assert errors(text.replace("☐ ✓", "☐", 1), options) == ["box state flipped"]
+    assert errors(text.replace("✓ Air", "Air"), options) == ["box state flipped"]
+    assert errors(text.replace("Air ☐", "Other ☐"), options)
+    assert errors(text.replace("First parcel", "Second parcel"), options)
+    assert errors(text + text, options)

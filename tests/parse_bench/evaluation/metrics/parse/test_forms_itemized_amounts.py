@@ -479,13 +479,44 @@ def test_detached_lettered_pair_cannot_borrow_a_second_panels_caption_or_zero() 
     assert missing(single.replace("Travel", "Unknown")) - missing(single) == {3}
     assert 0 in missing(single.replace("Postal code", "Postal code 1234"))
     for grid in (single, text):
-        for suffix in (" 9172", " [x]"):
+        for suffix in (" 9172", " [x]", " X"):
             changed = grid.replace("Postal code | 12B", "Postal code" + suffix + " | 12B")
             assert missing(changed) == missing(grid) | {0}
             assert any(e.item == 0 and e.kind == "invented value" for e in score_forms(ref, changed).events)
+        changed = grid.replace("Postal code | 12B", "Postal code NEXT TOWN | 12B")
+        assert missing(changed) == missing(grid) | {0}
+        assert score_forms(ref, changed).score < score_forms(ref, grid).score
         assert missing(grid.replace("Postal code | 12B", "Postal code [ ] | 12B")) == missing(grid)
     assert 0 in missing(single + "\n8A Postal code: 1234")
     assert score_forms(ref, single.replace("Travel", "")).score < score_forms(ref, single).score
+
+
+def test_repeated_side_caption_owns_its_code_but_not_another_numbered_label() -> None:
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": "8 Street", "value": ""},
+            {"type": "form_field", "label": "8A Zone", "value": "V4E 2D"},
+            {"type": "form_field", "label": "12A Rebates (specify)", "value": ""},
+            {"type": "form_field", "label": "12A Rebates — amount", "value": "0.00"},
+            {"type": "form_field", "label": "12B Rebates (specify)", "value": "Travel"},
+            {"type": "form_field", "label": "12B Rebates — amount", "value": "56.00"},
+        ]
+    )
+    assert ref
+    ref.page_text = "12 Rebates (specify)\n12A\n8 Street  8A Zone\n12B"
+
+    def charged(a: str, b: str, extra: str = "") -> set[int]:
+        text = f"| 8 Street | 8A Zone {a} | 12A | | |\n| 8 Street | 8A Zone {b} | 12B Travel | 56.00 | |"
+        return {e.item for e in score_forms(ref, text + extra).events if e.charged}
+
+    for a, b in (("V4E 2D", ""), ("", "V4E 2D"), ("V4E 2D", "V4E 2D")):
+        assert charged(a, b) & {1, 3, 4, 5} == {3}
+    assert 1 in charged("V4E 2D", "RED")
+    assert 1 in charged("RED", "V4E 2D")
+    assert 1 in charged("", "")
+    assert 1 in charged("V4E 2D", "V4E 2D", "\n8A Zone: RED")
+    ref.items[1].value = "8 Street"
+    assert 1 in charged("", "8 Street")
 
 
 def test_lone_subrow_decimal_is_not_an_invented_description() -> None:

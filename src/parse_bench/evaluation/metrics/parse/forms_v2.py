@@ -309,6 +309,7 @@ def _strip(text: str) -> str:
 
 
 _ENTITY = _rx(r"&(#[0-9]{1,7}|#[xX][0-9A-Fa-f]{1,6}|[A-Za-z][A-Za-z0-9]{1,7});")
+_OUTLINE_TICK = _rx(r"[☐□◯○][ \t]+[✓✔]")
 _BR = _rx(r"<br[ \t]*/?>", re.IGNORECASE)
 _INPUT = _rx(r"<input(?:[ \t\n][^<>]*)?>", re.IGNORECASE)
 _TEXT_TYPE = r"""type[ \t]*=[ \t]*(?:"text"|'text'|text)"""
@@ -5282,8 +5283,10 @@ def _binary_details(ref: Reference, out: Out, occ: list[Occ | None]) -> dict[int
 
 
 def _stacked_binary_marks(ref: Reference, out: Out, occ: list[Occ | None]) -> dict[int, int]:
-    """Resolve separate mark lines under an exact pair of binary choices."""
+    """Resolve marks under an exact pair of binary choices."""
     marks: dict[int, int] = {}
+    inward: dict[int, dict[int, int]] = {}
+    text = ""
     if ref.source != "rules":
         return marks
     for x, it in enumerate(ref.items[:-1]):
@@ -5296,6 +5299,37 @@ def _stacked_binary_marks(ref: Reference, out: Out, occ: list[Occ | None]) -> di
         if {out.toks[a.start].key, out.toks[b.start].key} not in ({"yes", "no"}, {"ja", "nein"}):
             continue
         if _span_keys(out, a) != word_keys(it.label) or _span_keys(out, b) != word_keys(nxt.label):
+            continue
+        # In "Yes ☐ ☒ No" the two labels each touch a separate mark.
+        # Require the full unique question in this cell or immediately left.
+        if (
+            x
+            and (prompt := occ[x - 1])
+            and ref.items[x - 1].kind == "anchor"
+            and prompt.end + 1 == a.start
+            and b.start == a.end + 3
+            and out.toks[a.end + 1].box
+            and out.toks[a.end + 2].box
+            and out.tcell[a.start] == out.tcell[b.end]
+        ):
+            ci = out.tcell[a.start]
+            cell, prompt_cell = out.cells[ci], out.cells[out.tcell[prompt.start]]
+            title = word_keys(it.ctx)
+            if (
+                cell.table >= 0
+                and cell.table == prompt_cell.table
+                and cell.row == prompt_cell.row
+                and cell.col in (prompt_cell.col, prompt_cell.col + 1)
+                and out.tcell[prompt.start] == out.tcell[prompt.end]
+                and len(title) >= 3
+                and _span_keys(out, prompt) == title
+            ):
+                if not text:
+                    text = " " + " ".join(t.key for t in out.toks) + " "
+                if text.count(" " + " ".join(title) + " ") == 1:
+                    inward.setdefault(ci, {}).update({x: a.end + 1, x + 1: a.end + 2})
+                else:
+                    marks[x] = marks[x + 1] = -1
             continue
         # In "No / □ / Yes X" the second mark fixes the direction
         # of the first. A lone mark between siblings remains ambiguous.
@@ -5387,6 +5421,13 @@ def _stacked_binary_marks(ref: Reference, out: Out, occ: list[Occ | None]) -> di
         cells = [out.cells[out.tcell[j]] for j in range(t, t + 4)]
         if all(c.table < 0 and c.first == c.last for c in cells):
             marks[x], marks[x + 1] = t, t + 1
+    # Several pairs may share a cell. Any extra mark makes it ambiguous.
+    for ci, pairs in inward.items():
+        cell = out.cells[ci]
+        if sum(bool(t.box) for t in out.toks[cell.first : cell.last + 1]) == len(pairs):
+            marks.update(pairs)
+        else:
+            marks.update(dict.fromkeys(pairs, -1))
     return marks
 
 
@@ -8484,6 +8525,72 @@ def _question_grid_marks(ref: Reference, out: Out) -> dict[int, int]:
             end = line.first
         else:
             hits.update(pending)
+    # Two consecutive questions can share a vertically merged prompt
+    # cell while their labeled marks stay in separate physical rows.
+    if len(pairs) == 2 and ref.page_text:
+        first, second = pairs
+        choices = list(pairs[first])
+        if (
+            len(choices) != 2
+            or list(pairs[second]) != choices
+            or any(len(xs) != 1 for group in pairs.values() for xs in group.values())
+        ):
+            return hits
+        # The printed text can interleave neighboring columns. Verify a
+        # unique numbered start for each complete reference prompt.
+        codes = [
+            re.findall(
+                r"(?<!\S)(\d{1,3}\.\d{1,3})\s+" + r"\s+".join(map(re.escape, q[:3])) + r"\b", ref.page_text, re.I
+            )
+            for q in pairs
+        ]
+        if any(len(numbers) != 1 for numbers in codes):
+            return hits
+        labels = [tuple(word_keys(numbers[0])) + q for numbers, q in zip(codes, pairs, strict=True)]
+        row_owners = [xs[0] for group in pairs.values() for xs in group.values()]
+        for grid in out.grids:
+            if not grid:
+                continue
+            for col, ci in enumerate(grid[0]):
+                if ci < 0:
+                    continue
+                cell = out.cells[ci]
+                span = (
+                    len(grid) >= 2 and col < len(grid[1]) and grid[1][col] >= 0 and out.cells[grid[1][col]].rowspanned
+                )
+                if not span and (len(grid) > 2 or cell.text.count("?") < 2):
+                    continue
+                keys = cell_tokens(ci)
+                cells = [j for row in grid for j in row[col + 1 :]]
+                # Even a damaged or omitted caption can leave two
+                # complete answer rows. Block fallback to reading order.
+                if not any(keys[:2] == label[:2] for label in labels) and not (
+                    len(cells) == 4
+                    and all(j >= 0 for j in cells)
+                    and [tuple(_cell_keys(out, j)) for j in cells] == choices * 2
+                ):
+                    continue
+                duplicate = any(x in hits for x in row_owners)
+                hits.update(dict.fromkeys(row_owners, -1))
+                if (
+                    duplicate
+                    or len(grid) != 2
+                    or not span
+                    or cell.colspanned
+                    or keys != labels[0] + labels[1]
+                    or re.findall(r"\d+\.\d+", cell.text) != [numbers[0] for numbers in codes]
+                    or any(tokens.count(" " + " ".join(q) + " ") != 1 for q in pairs)
+                    or any(len(row) != col + 3 or -1 in row for row in grid)
+                ):
+                    continue
+                if all(
+                    not _merged_cell(out, j)
+                    and cell_tokens(j)[:-1] == caption
+                    and out.toks[out.cells[j].last].box
+                    and "√" not in out.cells[j].text
+                    for j, caption in zip(cells, choices * 2, strict=True)
+                ):
+                    hits.update((x, out.cells[j].last) for x, j in zip(row_owners, cells, strict=True))
     return hits
 
 
@@ -9098,7 +9205,7 @@ def _signature_slot(out: Out, owner: str, header: str, ordinal: str) -> int | No
 
 
 def _lettered_stub(ref: Reference, out: Out, ci: int) -> tuple[int, list[int]] | None:
-    """Identify a complete numbered side caption and its own trailing digits or boxes."""
+    """Identify a complete numbered side caption and its own trailing code or boxes."""
     if ci < 0 or _merged_cell(out, ci):
         return None
     cell = out.cells[ci]
@@ -9112,9 +9219,24 @@ def _lettered_stub(ref: Reference, out: Out, ci: int) -> tuple[int, list[int]] |
         and re.match(r"^\d+[A-Z] ", it.label)
         and (label := word_keys(it.label)) == keys[: len(label)]
     ]
-    if len(fields) == 1 and all(out.toks[j].box or out.toks[j].key.isdigit() for j in fields[0][1]):
+    if len(fields) != 1:
+        return None
+    _, tail = fields[0]
+    if all(out.toks[j].box or out.toks[j].key.isdigit() for j in tail):
         return fields[0]
-    return None
+    # Short codes can be alphanumeric. Keep printed captions and
+    # instructions sharing this cell outside the preceding answer.
+    suffix = cell.text[out.toks[tail[0] - 1].end :].strip()
+    words = [out.toks[j].key for j in tail]
+    if not re.fullmatch(r"[^\W_]+(?:[ -][^\W_]+)?", suffix) and not _is_blank(words, suffix):
+        return None
+    for it in ref.items:
+        label = word_keys(it.label)
+        if label and (label[0] == words[0] or words == label[1:] or (len(label) == 1 and label[0] in words)):
+            return None
+    if len(words) > 1 and " " + " ".join(words) + " " in " " + " ".join(word_keys(ref.page_text)) + " ":
+        return None
+    return fields[0]
 
 
 def _line_reading(out: Out, c: Cell, offset: int) -> Reading:
@@ -11146,6 +11268,7 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
     scoped_readings.update(_binary_details(ref, out, occ))
     scoped_readings.update(_unnumbered_subfields(ref, out, occ, used))
     scoped_readings.update(_scoped_line_readings(ref, out))
+    side_entries: dict[int, Reading] = {}
     # Reserve the complete lettered subrow for its own answer. A
     # preceding caption can otherwise claim it on the first or a repeated reading.
     for y, reading in scoped_readings.items():
@@ -11168,6 +11291,7 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
             # Keep its entries with that caption and out of its neighbors.
             if side_stub := _lettered_stub(ref, out, left):
                 x, side_tail = side_stub
+                prior_tail: list[int] = []
                 if c.row and len(side_prior := out.grids[c.table][c.row - 1]) > c.col:
                     side_first = side_prior[c.col]
                     if (
@@ -11177,11 +11301,19 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
                         and side_above[0] == x
                         and side_above[1]
                     ):
-                        side_tail = side_above[1] + side_tail
+                        prior_tail = side_above[1]
                         owned.add(side_prior[c.col - 1])
-                if side_tail:
+                if combined_tail := prior_tail + side_tail:
                     owned.update((ci, left))
-                    code_slots[x] = side_tail
+                    code_slots[x] = combined_tail
+                    # Keep one reading for identical repeats. Conflicting
+                    # codes must fail even if another copy is correct.
+                    if any(not out.toks[j].box and not out.toks[j].key.isdigit() for j in combined_tail):
+                        side_conflict = bool(prior_tail and side_tail) and [out.toks[j].key for j in prior_tail] != [
+                            out.toks[j].key for j in side_tail
+                        ]
+                        side_entry = combined_tail if side_conflict else prior_tail or side_tail
+                        side_entries[x] = Reading(side_entry, _span_text(out, side_entry), contradicted=side_conflict)
     scoped_readings.update(_interrupted_paragraphs(ref, out, occ, stop))
     scoped_readings.update(_paragraph_amounts(ref, out))
     scoped_readings.update(grid_answers)
@@ -11225,6 +11357,9 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
             if scoped_reading is not None:
                 located.add(x)
                 readings = [scoped_reading]
+        elif o is None and x in side_entries:
+            located.add(x)
+            readings = [side_entries[x]]
         elif x in totals:
             located.add(x)
             ci = totals[x]
@@ -11481,6 +11616,8 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
                 for c in _copies(ref, out, x, o, used, occ)
                 if out.tcell[c.start] < copy_bounds.get(x, len(out.cells)) and out.tcell[c.start] not in grid_stubs
             ]
+            if x in side_entries:
+                versions.append(judge(x, it, o, [side_entries[x]]))
             best = min(versions, key=lambda b: b[0])
             if best[1].kind == "value lost":
                 # the better version states no value (printed form text read where it is due): a copy that does
@@ -11634,6 +11771,8 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
                 st = out.toks[g].box == 1
             elif x in rule_slots and _cell_keys(out, column_cells[x]) == ["x"]:
                 st = True
+        elif stacked_marks.get(x) == -1:
+            located.add(x)
         elif x in stacked_marks and not claimed[stacked_marks[x]]:
             located.add(x)
             claimed[stacked_marks[x]] = True
@@ -12454,6 +12593,56 @@ def _inline_control_labels(ref: Reference) -> dict[str, set[str]]:
     return labels
 
 
+def _paired_outlines(ref: Reference, text: str) -> str:
+    """Combine the printed outline and overlaid tick in a complete pair of options."""
+    labels: dict[str, list[str]] = {}
+    for it in ref.items:
+        if it.kind == "box" and it.ctx:
+            labels.setdefault(it.ctx, []).append(it.label.casefold())
+    pairs = Counter(tuple(names) for names in labels.values() if len(names) == 2 and names[0] != names[1])
+    words = word_keys(text)
+    glyph = re.compile(r"[☐□◯○☒☑]")
+    parts = re.split(r"(\n|\||<br[ \t]*/?>|</?t[hd]>)", text, flags=re.IGNORECASE)
+    for i in range(0, len(parts), 2):
+        line = _OUTLINE_TICK.sub(CHECKED, parts[i])
+        fields = glyph.split(line)
+        if len(fields) != 3 or fields[0].strip():
+            continue
+        captions = [v.strip().casefold() for v in fields[1:]]
+        # An HTML boundary may fall between the last outline and its
+        # caption. Move it only between two complete copies of the pair.
+        split = not captions[1] and parts[i + 1 : i + 4] == ["</td>", "", "<td>"]
+        if split:
+            right = _OUTLINE_TICK.sub(CHECKED, parts[i + 4])
+            if line == parts[i] and right == parts[i + 4]:
+                continue
+            name, *other = glyph.split(right)
+            captions[1] = name.strip().casefold()
+            if pairs[tuple(captions)] != 2 or [v.strip().casefold() for v in other] != captions:
+                continue
+            # A heading may wrap into the next column. Require both
+            # heading starts, in order, in the preceding physical row.
+            titles = [" " + " ".join(word_keys(ctx)[:4]) + " " for ctx, names in labels.items() if names == captions]
+            rows = re.split(r"<tr\b[^<>]*>", "".join(parts[:i]), flags=re.IGNORECASE)
+            if len(rows) < 3:
+                continue
+            prefix = " " + " ".join(word_keys(rows[-2])) + " "
+            if any(prefix.count(title) != 1 for title in titles) or prefix.index(titles[0]) >= prefix.index(titles[1]):
+                continue
+        # A solitary outline and a separate tick may express a
+        # contradiction. Check both labels and reject surplus copies.
+        if tuple(captions) not in pairs or (not split and line == parts[i]):
+            continue
+        phrase = word_keys(" ".join(captions))
+        if sum(words[j : j + len(phrase)] == phrase for j in range(len(words))) != pairs[tuple(captions)]:
+            continue
+        if split:
+            line += " " + name.strip()
+            parts[i + 4] = right[len(name) :]
+        parts[i] = line
+    return "".join(parts)
+
+
 def score_forms(ref: Reference, output_markdown: str) -> FormsResult:
     """Score an output document's Markdown against its forms reference."""
     heads = [tuple("".join(word_keys(ref.items[a].label)) if a >= 0 else "" for a in t.captions) for t in ref.tables]
@@ -12482,6 +12671,8 @@ def score_forms(ref: Reference, output_markdown: str) -> FormsResult:
                 lambda m: m[1] if m[1] in options else m[0],
                 output_markdown,
             )
+    if ("✓" in (output_markdown or "") or "✔" in (output_markdown or "")) and _OUTLINE_TICK.search(output_markdown):
+        output_markdown = _paired_outlines(ref, output_markdown)
     # A printed field-end dot can follow a leading checkbox and its
     # option. Require the same literal separator on distinct text fields
     # and keep any additional checkbox for the conflict check.
