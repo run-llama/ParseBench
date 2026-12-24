@@ -363,7 +363,7 @@ class AnswerComparisonMetric:
             text,
             flags=re.IGNORECASE,
         )
-        text = text.strip()
+        text = text.strip().replace("\N{MINUS SIGN}", "-")
 
         # Try to find number (including decimals, negatives, scientific notation)
         pattern = r"-?(?:\d+(?:,\d{3})*(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?"
