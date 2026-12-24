@@ -654,3 +654,23 @@ def test_letter_after_a_blank_option_note_must_start_the_next_printed_question()
     assert charged(output.replace(note, "1234 " + note))
     assert charged(output.replace(note, note + " 1234"))
     assert charged(output.replace("b)", "k)"))
+
+
+def test_repeated_column_titles_on_a_flat_row_keep_their_own_trailing_boxes() -> None:
+    ref = reference_from_rules(
+        [
+            {
+                "id": "copy",
+                "type": "form_field",
+                "label": ["Task 2", "Applicant"],
+                "value_type": "checkbox",
+                "value": True,
+            }
+        ],
+        locations={"copy": {"row": "Task 2", "header": "Applicant"}},
+    )
+    assert ref
+    for good in ("Agent [ ] Applicant [x]", "Applicant [x] Agent [ ]"):
+        assert score_forms(ref, "Task 2 " + good).score == 1
+    for wrong in ("Agent [x] Applicant [ ]", "Applicant [x] Applicant [ ]", "Agent [x]", "[x]", "Applicant [x] [ ]"):
+        assert score_forms(ref, "Task 2 " + wrong).score < 1

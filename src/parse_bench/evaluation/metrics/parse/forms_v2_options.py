@@ -609,6 +609,85 @@ def _repeated_routing_marks(ref: Reference, out: Out) -> dict[int, int]:
     return result
 
 
+def _circled_option_marks(ref: Reference, out: Out) -> dict[int, int]:
+    """Bind circled alternatives transcribed as explicit checked and unchecked boxes."""
+    groups: dict[str, dict[tuple[str, ...], list[int]]] = {}
+    for x, it in enumerate(ref.items):
+        if it.kind != "box" or it.ctx or it.location or it.table >= 0:
+            continue
+        if m := re.fullmatch(r"(.+) ([一-鿿ぁ-ヿ]+)（○）", it.label):
+            groups.setdefault(m[1], {}).setdefault(tuple(word_keys(m[2])), []).append(x)
+    if not groups:
+        return {}
+    # Wider spaces separate printed columns. Include intervening choices
+    # even if the sparse reference labels only the outer alternatives.
+    rows = [[tuple(word_keys(p)) for p in re.split(r"\s{2,}", line.strip())] for line in ref.page_text.splitlines()]
+    keys = tuple(t.key for t in out.toks)
+    assigned = Counter(label for group in groups.values() for label in group)
+    result: dict[int, int] = {}
+    for owners in groups.values():
+        if len(owners) < 2 or any(assigned[label] > 1 or len(xs) != 1 for label, xs in owners.items()):
+            continue
+        hits = [row for row in rows if row[-1] in owners and all(row.count(option) == 1 for option in owners)]
+        if len(hits) != 1:
+            continue
+        row = hits[0]
+        first = min(row.index(option) for option in owners)
+        labels = row[first:]
+        if len(set(labels)) != len(labels) or not all(labels):
+            continue
+        # Ignore occurrences inside prose. A second marked copy or
+        # standalone label makes its position ambiguous.
+        starts = []
+        for label in labels:
+            positions = [
+                j
+                for j in range(len(keys) - len(label) + 1)
+                if keys[j : j + len(label)] == label
+                and (
+                    (j and out.toks[j - 1].box)
+                    or (j + len(label) < len(keys) and out.toks[j + len(label)].box)
+                    or tuple(_cell_keys(out, out.tcell[j])) == label
+                )
+            ]
+            if len(positions) != 1:
+                break
+            starts.append(positions[0])
+        if len(starts) != len(labels):
+            continue
+        if any(b != a + len(label) + 1 for a, b, label in zip(starts, starts[1:], labels, strict=False)):
+            continue
+        left, right = starts[0], starts[-1] + len(labels[-1])
+        leading = left > 0 and bool(out.toks[left - 1].box)
+        if leading == (right < len(keys) and bool(out.toks[right].box)):
+            continue
+        left -= int(leading)
+        right += int(not leading)
+        cells = out.cells[out.tcell[left] : out.tcell[right - 1] + 1]
+        if right != cells[-1].last + 1 or (len(cells) > 1 and any(c.table >= 0 for c in cells)):
+            continue
+        # A heading sharing a line with the first choice must match
+        # the end of the printed heading and have no competing marks.
+        prefix = keys[cells[0].first : left]
+        heading = tuple(w for part in row[:first] for w in part)
+        if prefix and prefix != heading[-len(prefix) :]:
+            continue
+        if (left and out.toks[left - 1].box) or (right < len(keys) and out.toks[right].box):
+            continue
+        marks = [j - 1 if leading else j + len(label) for j, label in zip(starts, labels, strict=True)]
+        if any(
+            not out.toks[m].box or out.tcell[m] != out.tcell[j] or out.tcell[m] != out.tcell[j + len(label) - 1]
+            for m, j, label in zip(marks, starts, labels, strict=True)
+        ):
+            continue
+        if any(out.toks[m].box == 1 and label not in owners for label, m in zip(labels, marks, strict=True)):
+            continue
+        for label, mark in zip(labels, marks, strict=True):
+            if label in owners:
+                result[owners[label][0]] = mark
+    return result
+
+
 def printed_option_marks(ref: Reference, out: Out) -> dict[int, int]:
     """Read 'option (note) 3 [ ]' when the printed order is 'option 3 (note)'."""
     if not ref.page_text:
@@ -620,6 +699,7 @@ def printed_option_marks(ref: Reference, out: Out) -> dict[int, int]:
     result = _letter_marks(ref, out)
     result.update(_paired_input_marks(ref, out))
     result.update(_embedded_alternatives(ref, out))
+    result.update(_circled_option_marks(ref, out))
     # A list of alternatives can share one trailing mark before the next
     # heading. Require every word of the multi-line caption in order.
     lists = [

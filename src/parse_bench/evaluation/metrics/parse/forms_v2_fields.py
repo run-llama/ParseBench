@@ -63,6 +63,38 @@ def _anchored_line_columns(ref: Reference, out: Out) -> dict[int, Reading | None
         fields = []
         pattern = ""
         if list(groups) == [""]:
+            xs = groups[""]
+            loc = ref.items[xs[0]].location
+            if loc and loc.inline and loc.until:
+                # A checkbox can introduce a row of write-ins. Bound its
+                # answer by the next printed caption on this or the next line.
+                first = xs[0]
+                if not first or ref.items[first - 1].kind != "box" or ref.items[first - 1].label != anchor:
+                    continue
+                if any(
+                    not (q := ref.items[x].location) or (q.column, q.width, q.until) != (j, len(xs), loc.until)
+                    for j, x in enumerate(xs, 1)
+                ):
+                    continue
+                title = r"\s+".join(map(re.escape, anchor.split()))
+                owner = re.compile(r"[☒☐]\s+" + title + r"(?!\w):?", re.I)
+                rows = [(i, m.end()) for i, line in enumerate(bodies) for m in owner.finditer(line)]
+                if len(rows) != 1:
+                    if rows:
+                        results.update(dict.fromkeys(xs))
+                    continue
+                i, cut = rows[0]
+                tail, mark, next_label = bodies[i][cut:].replace("☒", "☐").partition("☐")
+                following = _next_cell(out, i)
+                stop = word_keys(loc.until)
+                continuation = word_keys(next_label) if mark else _cell_keys(out, following) if following >= 0 else []
+                if stop and continuation[: len(stop)] == stop:
+                    slots = list(re.finditer(r"\S+", tail))
+                    results.update(dict.fromkeys(xs))
+                    if len(slots) == len(xs):
+                        for x, v in zip(xs, slots, strict=True):
+                            results[x] = _explicit_slot(out, out.cells[i], cut + v.start(), v[0])
+                continue
             # Width describes the printed run, even when only some of
             # those positions are annotated. Each entry must be explicit.
             positions = {p.column: x for x in groups[""] if (p := ref.items[x].location)}

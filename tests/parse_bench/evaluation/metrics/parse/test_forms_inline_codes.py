@@ -197,3 +197,18 @@ def test_separate_terminal_code_keeps_the_entire_address_and_its_own_value() -> 
     reordered = "Depot address: 47 Maple Street, Bristol, Zone 6061, England Contact number"
     for wrong in ("[___] 6061", "6061 6061", "6061, France"):
         assert score_forms(ref, reordered.replace("6061", wrong)).score < 1
+
+
+def test_extra_address_lines_before_a_printed_boundary_cannot_be_dropped() -> None:
+    loc = FieldLocation(anchor="Depot address", until="Zone", body_span=3)
+    ref = Reference(
+        [Item("text", "Depot address", "47 Maple Street\nBristol", location=loc), Item("text", "Zone", "6061")],
+        [],
+        "rules",
+    )
+    for caption in ("Zone", "## Zone"):
+        layout = "Depot address: 47 Maple Street\nBristol{}\n" + caption + ": 6061"
+        assert score_forms(ref, layout.format("")).score == 1
+        for extra in ("\nSheffield", "\n\n## Sheffield", "\n[ ] Bad", "\nA\nB\nC"):
+            result = score_forms(ref, layout.format(extra))
+            assert {e.item for e in result.events if e.charged} == {0}

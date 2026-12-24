@@ -232,6 +232,7 @@ def test_two_lettered_options_in_a_cell_cannot_use_the_neighbor_column_or_mark()
     for other in ["(a) [x] Gold (b) [ ] Platinum", "(a) [x] Gold (b) Platinum", "(a) [ ] Gold (c) [x] Platinum"]:
         assert score_forms(ref, md[: md.rfind("(a)")] + other + " |").score < 1
     assert score_forms(ref, md.replace("T1", "T2")).score < 1
+    assert score_forms(ref, md.replace("Platinum", "Platinum [ ]")).score < 1
 
 
 def test_colspan_field_is_owned_by_the_matching_header_span() -> None:

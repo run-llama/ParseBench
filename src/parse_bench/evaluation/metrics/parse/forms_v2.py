@@ -5745,6 +5745,29 @@ def _printed_box(out: Out, loc: FieldLocation) -> tuple[bool, int]:
     if loc.row:
         row = word_keys(loc.row)
         rows = [c for c in out.cells if c.table >= 0 and row and word_keys(c.text)[: len(row)] == row]
+        # In a flattened row with explicit column titles, the box before
+        # a title can belong to the previous owner. Require trailing marks
+        # and a unique title, rejecting conflicting copies of the row.
+        if not rows and row and loc.header and not (loc.option or loc.body_row):
+            flat = [
+                c
+                for c in out.cells
+                if c.table < 0
+                and c.first + len(row) <= c.last + 1
+                and keys[c.first : c.first + len(row)] == row
+                and any(t.box for t in out.toks[c.first : c.last + 1])
+            ]
+            if flat:
+                if len(flat) != 1:
+                    return True, -1
+                lo, hi = flat[0].first + len(row), flat[0].last + 1
+                labels = starts(loc.header)
+                if len(labels) != 1 or not out.toks[hi - 1].box:
+                    return True, -1
+                mark = labels[0] + len(word_keys(loc.header))
+                if mark >= hi or not out.toks[mark].box or (mark + 1 < hi and out.toks[mark + 1].box):
+                    return True, -1
+                return True, mark
         if len(rows) != 1:
             return bool(rows), -1
         marker = rows[0]
@@ -5881,6 +5904,15 @@ def _printed_box(out: Out, loc: FieldLocation) -> tuple[bool, int]:
                 return True, lo + loc.column - 1
             if all(marked(j) for j in range(lo, end)):
                 return True, -1
+    if loc.row and loc.option and not (loc.number or loc.after):
+        # A leading box needs one unambiguous caption in this cell.
+        # Taking the nearest of two marks would hide a conflicting state.
+        copies = starts(loc.option)
+        if len(copies) != 1:
+            return True, -1
+        left = copies[0] - 1
+        if marked(left) and marked(left - 1) and (out.toks[left].box == 2) != (out.toks[left - 1].box == 2):
+            return True, -1
     if loc.header:
         if loc.option and not loc.number:
             label = word_keys(loc.option)
@@ -5891,7 +5923,9 @@ def _printed_box(out: Out, loc: FieldLocation) -> tuple[bool, int]:
         # mark and caption must all be adjacent within the named column.
         if loc.number and loc.option:
             hits = [t - 1 for t in starts(loc.option) if t >= lo + 2 and keys[t - 2] == loc.number and marked(t - 1)]
-            return True, hits[0] if len(hits) == 1 else -1
+            if len(hits) == 1 and not marked(hits[0] + 1 + len(word_keys(loc.option))):
+                return True, hits[0]
+            return True, -1
         return True, lo if hi == lo + 1 and marked(lo) else -1
     if loc.choices:
         options = word_keys(loc.choices)

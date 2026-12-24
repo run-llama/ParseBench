@@ -1265,6 +1265,15 @@ def _anchored_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
         ci, offset, end = matches[0]
         cell = out.cells[ci]
         tail = cell.text[offset:end]
+        if loc.inline and until and not loc.number:
+            # Printed text can abut both sides of an inline entry. Only
+            # a standalone marker inside these boundaries proves a blank.
+            ts = [j for j in range(cell.first, cell.last + 1) if offset <= out.toks[j].start < end]
+            if re.fullmatch(r"\s*\[_{2,}\]\s*", tail):
+                results[x] = Reading([], "")
+            else:
+                results[x] = Reading(ts, tail.strip()) if ts and not _BLANK_MARK.search(tail) else None
+            continue
         if loc.number and loc.after:
             # A colon can introduce details, with the amount on a separate
             # line. Require the exact repeated identifier on that next line.

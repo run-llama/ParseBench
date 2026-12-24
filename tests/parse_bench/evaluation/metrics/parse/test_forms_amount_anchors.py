@@ -360,3 +360,35 @@ def test_parenthesized_description_ends_before_a_separately_numbered_amount() ->
     assert charges("92", "[___]") == {0}
     assert charges("92", "37") == {0, 1}
     assert 1 in charges("92 7c 37", "[___]")
+
+
+def test_printed_inline_boundaries_exclude_neighbors_but_preserve_conflicts() -> None:
+    loc = {"anchor": "年度年末調整の", "until": "申告書", "inline": True}
+    rule = {"type": "form_field", "id": "p", "label": "＿申告書（種類）", "value_type": "text", "value": ""}
+    ref = forms_reference({"field_locations": {"p": loc}}, [rule])
+    assert ref
+    heading = "令和7年度年末調整の[___]申告書"
+    assert score_forms(ref, heading).score == 1
+    for value in ("　", "確定", "確定 [___]", "[___] 5"):
+        assert score_forms(ref, heading.replace("[___]", value)).score < 1
+    assert score_forms(ref, heading + "\n" + heading.replace("[___]", "確定")).score < 1
+
+
+def test_checkbox_writeins_require_every_slot_and_their_own_caption() -> None:
+    options = [
+        {"id": "owner", "type": "form_field", "label": "Other", "value_type": "checkbox", "value": False},
+        *[
+            {"id": str(j), "type": "form_field", "label": f"Other ({j})", "value_type": "text", "value": ""}
+            for j in range(1, 4)
+        ],
+    ]
+    limits = {"anchor": "Other", "until": "Next address", "width": 3, "inline": True}
+    ref = forms_reference({"field_locations": {str(j): dict(limits, column=j) for j in range(1, 4)}}, options)
+    assert ref
+    line = "[ ] Other [___] [___] [___]\nNext address"
+    assert score_forms(ref, line).score == 1
+    assert score_forms(ref, line.replace("\n", " [ ] ")).score == 1
+    wrong = line.replace("] [___] [", "] 7 [")
+    assert {e.item for e in score_forms(ref, wrong).events if e.charged} == {2}
+    for bad in (line.replace("[___] ", "", 1), line + "\n" + wrong, line.replace("[___]\n", "[___]\nExtra\n")):
+        assert score_forms(ref, bad).score < 1

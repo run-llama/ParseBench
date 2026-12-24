@@ -75,3 +75,31 @@ def test_side_by_side_history_columns_cannot_borrow_a_second_record() -> None:
     assert score_forms(ref, md).score == 1
     assert score_forms(ref, md.replace("森", "橋")).score < 1
     assert score_forms(ref, md.replace("森</td><td></td><td>", "</td><td></td><td>森")).score < 1
+
+
+def test_circled_alternatives_keep_their_marks_across_an_unlabelled_choice() -> None:
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": "支払方法 現金（○）", "value_type": "checkbox", "value": True},
+            {"type": "form_field", "label": "支払方法 振込（○）", "value_type": "checkbox", "value": False},
+        ]
+    )
+    assert ref
+    ref.page_text = "Payment method  現 金  カード  振込"
+    lead = "[x] 現金 [ ] カード [ ] 振込"
+    assert score_forms(ref, "Payment method " + lead).score == 1
+    assert score_forms(ref, "現金 [x]\nカード [ ]\n振込 [ ]").score == 1
+    flipped = score_forms(ref, "[ ] 現金 [ ] カード [x] 振込")
+    assert {event.item for event in flipped.events if event.charged} == {0, 1}
+    for wrong in (
+        "現金 カード 振込",
+        "[x] 現金 [x] カード [ ] 振込",
+        "[x] 現金 [ ] カード [x] 振込",
+        "[x] 現金 [ ] 振込",
+        "[x] 現金 [ ] 振込 [ ] カード",
+        lead + " [x]",
+        "[ ] " + lead,
+        lead + "\n[x] 振込",
+        lead + "\n" + lead,
+    ):
+        assert score_forms(ref, wrong).score < 1

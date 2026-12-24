@@ -1496,6 +1496,20 @@ def _bounded_blocks(ref: Reference, out: Out) -> dict[int, Reading | None]:
             ):
                 result[x], result[x + 1] = pair
                 continue
+        # A complete address between consecutive printed fields cannot
+        # fall back to a shorter prefix if a mark or extra line interrupts it.
+        if (
+            x + 1 < len(ref.items)
+            and ref.items[x + 1].kind == "text"
+            and ref.items[x + 1].ctx == it.ctx
+            and word_keys(ref.items[x + 1].label) == stop
+            and out.cells[anchor].table < 0
+            and any(
+                c.table < 0 and _cell_keys(out, ci)[: len(stop)] == stop
+                for ci, c in enumerate(out.cells[anchor + 1 :], anchor + 1)
+            )
+        ):
+            result[x] = None
         tables: set[int] = set()
         lines: set[int] = set()
         for j in range(first, len(out.toks)):
@@ -1503,13 +1517,18 @@ def _bounded_blocks(ref: Reference, out: Out) -> dict[int, Reading | None]:
             c = out.cells[ci]
             if c.table >= 0:
                 tables.add(c.table)
+            boundary = [t.key for t in out.toks[j : j + len(stop)]] == stop and out.tcell[j + len(stop) - 1] == ci
+            if len(tables) > 1 or out.toks[j].box:
+                break
             if (
-                len(tables) > 1
-                or out.toks[j].box
-                or (ci != anchor and j != first and c.text.lstrip().startswith("#") and out.tcell[j - 1] != ci)
+                ci != anchor
+                and j != first
+                and c.text.lstrip().startswith("#")
+                and out.tcell[j - 1] != ci
+                and not boundary
             ):
                 break
-            if [t.key for t in out.toks[j : j + len(stop)]] == stop and out.tcell[j + len(stop) - 1] == ci:
+            if boundary:
                 tokens = list(range(first, j))
                 # When the next panel starts in the same column, its
                 # margin notes belong to the next row, outside this answer.

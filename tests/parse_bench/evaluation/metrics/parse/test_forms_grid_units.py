@@ -157,3 +157,36 @@ def test_last_named_cell_survives_splitting_an_earlier_merged_column() -> None:
     assert score_forms(ref, table.replace("<td></td>", "<td>Rome</td>")).score < 1
     assert score_forms(ref, table.replace("<td></td>", "")).score < 1
     assert score_forms(ref, table.replace("<td>Train</td><td></td>", '<td colspan="2"></td>')).score < 1
+
+
+def test_row_options_reject_contradictory_marks_in_the_same_cell() -> None:
+    loc = {"row": "2.7", "width": 2, "column": 1}
+    options = {"Rent": True, "Fuel": False}
+    ref = forms_reference(
+        {"field_locations": {name: {**loc, "option": name} for name in options}},
+        [
+            {"type": "form_field", "id": name, "label": name, "value_type": "checkbox", "value": state}
+            for name, state in options.items()
+        ],
+    )
+    assert ref
+    table = "| Row | Payments | Notes |\n|---|---|---|\n| 2.7 | [x] Rent 100 USD [ ] Fuel [___] USD | [x] Fuel |"
+    assert score_forms(ref, table).score == 1
+    assert score_forms(ref, table.replace("[x] Rent", "X ☒ Rent")).score == 1
+    for wrong in ("[x] [ ] Fuel", "[ ] Fuel [x] Fuel", "Fuel", "[x] Fuel"):
+        assert {e.item for e in score_forms(ref, table.replace("[ ] Fuel", wrong)).events if e.charged} == {1}
+    swapped = table.replace("[x] Rent", "[ ] Rent").replace("[ ] Fuel", "[x] Fuel")
+    assert {e.item for e in score_forms(ref, swapped).events if e.charged} == {0, 1}
+
+
+def test_incomplete_choice_pair_rejects_an_extra_box_before_the_recognized_option() -> None:
+    loc = {"row": "3.2", "width": 2, "column": 1, "choices": "Yes No", "option": "Yes"}
+    ref = forms_reference(
+        {"field_locations": {"y": loc}},
+        [{"type": "form_field", "id": "y", "label": "Yes", "value_type": "checkbox", "value": True}],
+    )
+    assert ref
+    table = "| Row | Covered | Details |\n|---|---|---|\n| 3.2 | {} | [ ] |"
+    for answer in ("[x] Yes No", "Yes No [x] [ ]", "[x] Yes [ ] No"):
+        assert score_forms(ref, table.format(answer)).score == 1
+    assert score_forms(ref, table.format("[ ] [x] Yes No")).score < 1
