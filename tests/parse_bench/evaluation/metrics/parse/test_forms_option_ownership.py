@@ -190,3 +190,37 @@ def test_inline_empty_identifier_does_not_cancel_next_checked_option() -> None:
     assert errors(row.replace("[ ] [x]", "B3147R [x]")) == {"Business Licence No."}
     assert errors(row.replace("[ ] [x]", "[x] [ ]"))
     assert errors(row + "\n" + row.replace("[x]", "[ ]"))
+
+
+def test_omitting_a_binary_pair_does_not_shift_the_other_column() -> None:
+    prompts = ("Receive a grant?", "Inherit money?", "Own stock?", "Pay rent?")
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": [prompt, opt], "value_type": "checkbox", "value": (opt == "Yes") == (n < 2)}
+            for n, prompt in enumerate(prompts)
+            for opt in (("No", "Yes") if n == 0 else ("Yes", "No"))
+        ]
+    )
+    assert ref
+
+    def lost(first: str, stock: str = "[x] No") -> set[int]:
+        md = (
+            "| | Own stock? |\n"
+            f"| | {stock} |\n"
+            "| | [ ] Yes |\n"
+            "| | Pay rent? |\n"
+            "| | [x] No |\n"
+            "| | [ ] Yes |\n"
+            f"| Receive a grant? {first} | |\n"
+            "| Inherit money? [ ] No [x] Yes | |"
+        )
+        return {e.item for e in score_forms(ref, md).events if e.charged}
+
+    assert not lost("[ ] No [x] Yes")
+    assert lost("") == {1, 2}
+    assert lost("No Yes") == {1, 2}
+    assert lost("[x] Yes") == {1}
+    assert lost("[ ] No [x] Yes", "") == {8}
+    assert lost("", "[ ] No") == {1, 2, 8}
+    assert lost("[x] [ ] No [x] Yes", "") == {1, 8}
+    assert lost("[ ] No [ ] [x] Yes", "") == {2, 8}

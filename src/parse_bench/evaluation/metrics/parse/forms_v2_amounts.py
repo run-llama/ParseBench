@@ -324,6 +324,86 @@ def _spanning_numbered_amounts(ref: Reference, out: Out) -> dict[int, Reading | 
     return result
 
 
+def _panel_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
+    """Two panels can flatten as a run of numbered captions followed by answers in panel order."""
+    decimal = re.compile(r"[-+−]?\d[\d,]*\.\d{2}")
+    cells = [c for c in out.cells if c.text.strip()]
+    lines = [c.text.strip() for c in cells]
+    if not ref.page_text or sum(bool(decimal.fullmatch(line)) for line in lines) < 2:
+        return {}
+    labels: dict[str, int] = {}
+    for x, it in enumerate(ref.items):
+        if it.kind == "text" and not it.location and not it.indexed_cell and it.table < 0:
+            if re.fullmatch(r"\d+[A-Z]? .+", it.label):
+                labels[it.label] = x if it.label not in labels else -1
+    counts = Counter(line.partition(" ")[0] for line in lines)
+    paper = " " + " ".join(word_keys(ref.page_text)) + " "
+    # Index a row by the first line of its left panel. The next
+    # repeated layout and consecutive right-hand number confirm it.
+    runs: dict[int, tuple[int, int, bool, list[int]]] = {}
+    incomplete: dict[int, tuple[int, int]] = {}
+    for j in range(1, len(lines) - 2):
+        right = lines[j]
+        code = right.partition(" ")[0]
+        if labels.get(right, -1) < 0 or not re.fullmatch(r"\d{1,4}", code) or counts[code] != 1:
+            continue
+        start = j - 1
+        left = lines[start]
+        number = left.partition(" ")[0]
+        if not re.fullmatch(r"\d{1,4}[A-Z]?", number) or counts[number] != 1:
+            continue
+        title = left + " " + lines[j + 1]
+        wrapped = bool(decimal.fullmatch(lines[j + 2])) and " " + " ".join(word_keys(title)) + " " in paper
+        if wrapped:
+            # One printed caption wraps around its neighbor. Both
+            # complete captions must be present in the source.
+            left = title if title in labels else title.partition(" (")[0]
+            names = [left, right]
+            if j + 3 >= len(lines) or not decimal.fullmatch(lines[j + 3]):
+                if left in labels:
+                    incomplete[start] = (int(code), labels[right])
+                continue
+        else:
+            if start and number[-1].isalpha() and lines[start - 1] in labels:
+                other = lines[start - 1].partition(" ")[0]
+                pair = " ".join(word_keys(lines[start - 1] + " " + left))
+                if re.sub(r"[A-Z]$", "", other) != number[:-1] or counts[other] != 1 or " " + pair + " " not in paper:
+                    continue
+                start -= 1
+            names = lines[start : j + 1]
+        end = j + len(names) + int(wrapped)
+        if (
+            end >= len(lines)
+            or not decimal.fullmatch(lines[end])
+            or any(c.table >= 0 for c in cells[start : end + 1])
+            or any(labels.get(v, -1) < 0 or " " + " ".join(word_keys(v)) + " " not in paper for v in names)
+            or (end + 1 < len(lines) and not re.match(r"\d+[A-Z]? [^\d]", lines[end + 1]))
+            or len(set(names)) != len(names)
+            or (
+                not wrapped
+                and (
+                    not any(k.isalpha() for k in lines[j + 1])
+                    or lines[j + 1] in labels
+                    or re.search(r"\d[\d,]*\.\d{2}", lines[j + 1])
+                )
+            )
+            or (len(names) == 3 and not lines[end - 1].isdigit())
+        ):
+            continue
+        runs[start] = (end, int(code), wrapped, [labels[v] for v in names])
+    results: dict[int, Reading | None] = {}
+    for run in runs.values():
+        end, row_number, wrapped, _ = run
+        following = runs.get(end + 1)
+        if following and following[1:3] == (row_number + 1, wrapped):
+            for last, _, _, fields in (run, following):
+                for i, x in enumerate(reversed(fields)):
+                    results[x] = _line_reading(out, cells[last - i], 0)
+            if wrapped and (gap := incomplete.get(following[0] + 1)) and gap[0] == row_number + 2:
+                results[gap[1]] = None
+    return results
+
+
 def _lettered_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
     """Under a numbered heading, '12A [___] 0.00' separates a description from an amount."""
     amounts: dict[str, list[tuple[int, str]]] = {}
@@ -490,6 +570,47 @@ def _lettered_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
                     title = " ".join(out.cells[k].text for k in prior_cells[-3:-1]).strip()
                     if word_keys(title) == [first.lower(), *labels[first][0][1]]:
                         heads.append(code[:-1] + " " + title[len(first) :].strip())
+            # A repeated left panel can displace the shared title.
+            # Require both unique row IDs around those exact printed
+            # captions, a text entry, a decimal and an empty padding cell.
+            if (
+                not heads
+                and previous
+                and code.endswith("B")
+                and len(labels.get(first, [])) == len(amounts.get(first, [])) == 1
+                and occurrences[first.lower()] == occurrences[code.lower()] == 1
+                and len(cells) == 3
+                and c.col > 0
+                and not any(re.match(rf"^\s*{code[:-1]}(?:\s|$)", cell.text) for cell in out.cells)
+                and (not tail or re.fullmatch(r"[^\W\d_][^\d\[\]]*", tail))
+            ):
+                first_row, second_row = previous[-1], grid[c.row]
+                if (
+                    len(first_row) == len(second_row) == c.col + 3
+                    and min(first_row + second_row) >= 0
+                    and not any(_merged_cell(out, j) for j in first_row + second_row)
+                    and out.cells[first_row[-3]].text.strip() == first
+                    and not any(out.cells[j].text.strip() for j in [*first_row[-2:], second_row[-1]])
+                    and all(
+                        _cell_keys(out, v) == _cell_keys(out, w)
+                        for v, w in zip(first_row[:-3], second_row[:-3], strict=True)
+                    )
+                ):
+                    left_caption = [k for j in first_row[:-3] for k in _cell_keys(out, j)]
+                    printed_group = [code[:-1], *labels[first][0][1], first.lower(), *left_caption, code.lower()]
+                    if (
+                        len(left_caption) >= 2
+                        and " " + " ".join(printed_group) + " " in " " + " ".join(word_keys(ref.page_text)) + " "
+                    ):
+                        results[amounts[first][0][0]] = None
+                        if not tail:
+                            results[x] = None
+                            continue
+                        value = out.cells[cells[1]]
+                        results[x] = _line_reading(out, value, 0) if re.fullmatch(number, value.text.strip()) else None
+                        if len(labels.get(code, [])) == 1 and labels[code][0][1] == labels[first][0][1]:
+                            results[labels[code][0][0]] = _line_reading(out, c, row.end())
+                        continue
             if not named and len(heads) != 1:
                 continue
             # A padded row can end in a spare column after the decimal.
@@ -538,6 +659,18 @@ def _lettered_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
                         results[y] = _line_reading(out, out.cells[cells[1]], 0)
                     elif tail:
                         results[y] = _line_reading(out, c, row.end())
+                    elif (
+                        code.endswith("B")
+                        and not seen[first]
+                        and not c.blank_parts
+                        and re.fullmatch(number, value.text.strip())
+                        and previous
+                        and previous[-1][-1] >= 0
+                        and re.fullmatch(number, out.cells[previous[-1][-1]].text.strip())
+                    ):
+                        # An amount beside the parent does not establish
+                        # a missing A row. The B decimal has one owner.
+                        results[y] = None
             results[x] = _line_reading(out, value, 0) if re.fullmatch(number, value.text.strip()) else None
             continue
         if word_keys(heading.partition("(")[0]) != caption and code.endswith("B") and len(labels.get(code, [])) == 1:
@@ -2053,6 +2186,7 @@ AMOUNTS_READERS = (
     _coded_grid_rows,
     _coded_amount_lines,
     _lettered_total_readings,
+    _panel_amounts,
     _lettered_amounts,
     _spanning_numbered_amounts,
     _trailing_code_amounts,

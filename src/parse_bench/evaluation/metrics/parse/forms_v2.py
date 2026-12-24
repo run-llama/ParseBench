@@ -3043,6 +3043,7 @@ def _repair_question_options(
         return _standalone(out, q, True) or (q.end < c.last and bool(out.toks[q.end + 1].box))
 
     proposals: dict[int, dict[int, Occ]] = {}
+    incomplete_table: dict[int, dict[int, Occ | None]] = {}
     for a, members in groups.items():
         candidate_heading = occ[a]
         if candidate_heading is None or any(len(word_keys(items[x].label)) > 4 for x in members):
@@ -3115,6 +3116,19 @@ def _repair_question_options(
                 ci = next(iter(option_cells))
                 lo = min(q.start for q in chosen.values())
                 hi = max(q.end for q in chosen.values())
+                # A doubled leading glyph can make one answer uncertain
+                # while leaving its physical ownership clear.
+                if (
+                    mode == "cell"
+                    and exact.get(a) == heading
+                    and {items[x].label.lower() for x in members} == {"yes", "no"}
+                    and hi == heading.end + 5
+                    and lo in (hi - 2, hi - 3)
+                    and all(out.toks[j].box for j in range(heading.end + 1, hi) if j != lo)
+                    and not (hi < hc.last and out.toks[hi + 1].box)
+                ):
+                    proposals[a] = chosen
+                    break
                 if lo > out.cells[ci].first and out.toks[lo - 1].box:
                     lo -= 1
                 if hi < out.cells[ci].last and out.toks[hi + 1].box:
@@ -3167,6 +3181,49 @@ def _repair_question_options(
                 continue
             proposals[a] = chosen
             break
+        # In a table, deleting one binary response can shift all the
+        # labels across columns. A surviving option must directly follow
+        # the question or use an answer-only cell immediately beneath it.
+        if hc.table < 0 or a in proposals or exact.get(a) != heading or len(members) != 2:
+            continue
+        if {items[x].label.lower() for x in members} != {"yes", "no"}:
+            continue
+        partial: dict[int, Occ | None] = {}
+        for x in members:
+            options = [q for q in per_item[x] if local(q, "row") or local(q, "column")]
+            if not options:
+                partial[x] = None
+            elif len(options) == 1 and options[0].q >= 1:
+                q = options[0]
+                ci = out.tcell[q.start]
+                c = out.cells[ci]
+                if ci == out.tcell[heading.end] and q.start <= heading.end + 2:
+                    if sum(bool(t.box) for t in out.toks[heading.end + 1 : c.last + 1]) <= 1:
+                        partial[x] = q
+                elif c.col == hc.col and c.row in (hc.row + 1, hc.row + 2):
+                    if 1 <= c.last - c.first <= 2 and _cell_keys(out, ci) == word_keys(items[x].label):
+                        partial[x] = q
+        if len(partial) == len(members) and (
+            None in partial.values() or not any(t.box for t in out.toks[heading.end + 1 : hc.last + 1])
+        ):
+            incomplete_table[a] = partial
+
+    # Release a displaced pair only if every other question in the
+    # table has its own complete, nonoverlapping local proposal.
+    if len(incomplete_table) == 1 and len(proposals) + 1 == len(groups) == len(exact):
+        partial = next(iter(incomplete_table.values()))
+        occupied = {q.start for group in proposals.values() for q in group.values()}
+        if (
+            all(occ[a] == h for a, h in exact.items())
+            and all(len(xs) == 2 and {items[x].label.lower() for x in xs} == {"yes", "no"} for xs in groups.values())
+            and len({out.cells[out.tcell[h.end]].table for h in exact.values()}) == 1
+            and len(occupied) == sum(map(len, proposals.values()))
+            and any((p := occ[x]) and p.start in occupied for x in partial)
+            and not any(q and q.start in occupied for q in partial.values())
+        ):
+            for x, option in partial.items():
+                occ[x] = option
+
     # A missing option may have been attached to the next question.
     # Only a complete group below a unique prompt may displace a claim
     # from an earlier question with no local copy of that label.
@@ -5449,7 +5506,17 @@ def find_glyph(
         other = g + 1 if trailing else g - 1
         if (
             c.first <= other <= c.last
-            and out.toks[c.last if trailing else c.first].box
+            and (
+                out.toks[c.last if trailing else c.first].box
+                or (
+                    c.table >= 0
+                    and not trailing
+                    and o.start == o.end
+                    and g + 1 == o.start
+                    and out.toks[o.start].key in {"yes", "no"}
+                    and sum(1 for _, kind, _ in elems if kind == 1) == 2
+                )
+            )
             and not claimed[other]
             and {out.toks[g].box, out.toks[other].box} == {1, 2}
         ):
@@ -11046,6 +11113,23 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
     scoped_readings.update(_binary_details(ref, out, occ))
     scoped_readings.update(_unnumbered_subfields(ref, out, occ, used))
     scoped_readings.update(_scoped_line_readings(ref, out))
+    # A copied caption in the preceding column cannot claim an
+    # entire subrow that starts with its own lettered ID.
+    for y, reading in scoped_readings.items():
+        if not reading or not reading.toks or not re.fullmatch(r"\d+B [^—]+ \([^)]+\)", items[y].label):
+            continue
+        ci = out.tcell[reading.toks[0]]
+        c = out.cells[ci]
+        if (
+            c.table >= 0
+            and c.col > 0
+            and reading.toks[0] == c.first + 1
+            and reading.toks[-1] == c.last
+            and out.toks[c.first].key == items[y].label.split()[0].lower()
+        ):
+            left = out.grids[c.table][c.row][c.col - 1]
+            if left >= 0 and any(_cell_keys(out, left) == word_keys(i.label) for i in items if i.kind == "text"):
+                grid_stubs.add(left)
     scoped_readings.update(_interrupted_paragraphs(ref, out, occ, stop))
     scoped_readings.update(_paragraph_amounts(ref, out))
     scoped_readings.update(grid_answers)

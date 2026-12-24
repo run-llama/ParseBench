@@ -439,3 +439,86 @@ def test_split_lettered_pair_cannot_take_a_caption_from_an_unrelated_group() -> 
     assert not missing(grid) & {2, 3}
     assert 2 in missing(grid.replace("12A", "13A"))
     assert 2 in missing(grid.replace("Travel", "Unknown"))
+
+
+def test_detached_lettered_pair_cannot_borrow_a_second_panels_caption_or_zero() -> None:
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": "8A Postal code", "value": ""},
+            {"type": "form_field", "label": "12A Rebates (specify)", "value": ""},
+            {"type": "form_field", "label": "12A Rebates — amount", "value": "0.00"},
+            {"type": "form_field", "label": "12B Rebates (specify)", "value": "Travel"},
+            {"type": "form_field", "label": "12B Rebates — amount", "value": "56.00"},
+        ]
+    )
+    assert ref
+    ref.page_text = "12 Rebates (specify)\n12A\n8 Street  8A Postal code\n12B"
+    text = "| 8 Street | 8A Postal code | 12A | | |\n| 8 Street | 8A Postal code | 12B Travel | 56.00 | |"
+
+    def missing(output: str) -> set[int]:
+        return {e.item for e in score_forms(ref, output).events if e.charged}
+
+    assert not missing(text) & {3, 4}
+    assert 2 in missing(text)
+    assert 3 in missing(text.replace("Travel", "Unknown"))
+    assert 4 in missing(text.replace("56.00", "0.00"))
+    for wrong in (
+        text.replace("12A", "13A"),
+        text.replace("12B", "12A"),
+        text.replace("56.00 | |", "56.00 | 34.00 |"),
+        text + "\n| 8 Street | 8A Postal code | 12B Travel | 50.00 | |",
+    ):
+        assert 4 in missing(wrong)
+
+
+def test_lone_subrow_decimal_is_not_an_invented_description() -> None:
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": "12A Rebates — amount", "value": "9.00"},
+            {"type": "form_field", "label": "12B Rebates (specify)", "value": ""},
+            {"type": "form_field", "label": "12B Rebates — amount", "value": "5.00"},
+        ]
+    )
+    assert ref
+    text = "| 12 Rebates (specify) | 9.00 |\n| 12B | 5.00 |"
+    events = {e.item: e.kind for e in score_forms(ref, text).events if e.charged}
+    assert events.get(1) == "empty field omitted"
+    assert 2 not in events
+    assert 2 in {e.item for e in score_forms(ref, text.replace("5.00", "4.00")).events if e.charged}
+
+
+def test_interleaved_captions_keep_both_columns_in_order() -> None:
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": name, "value": v}
+            for name, v in [
+                ("2 Office", "Central"),
+                ("3 Address", "South Road"),
+                ("3A Zone", "309"),
+                ("10 Rental", "0.00"),
+                ("11 Travel", "32.00"),
+                ("20 Annual gross", "215.00"),
+                ("21 Annual net", "150.00"),
+                ("22 Bonus", "92.00"),
+                ("23 Commission", "54.00"),
+            ]
+        ]
+    )
+    assert ref
+    ref.page_text = (
+        "2 Office 10 Rental\n3 Address 3A Zone 11 Travel\n20 Annual gross\n22 Bonus\n21 Annual net\n23 Commission"
+    )
+    text = (
+        "2 Office\n10 Rental\nCentral\n0.00\n3 Address\n3A Zone\n11 Travel\nSouth Road\n309\n32.00\n"
+        "20 Annual\n22 Bonus\ngross\n215.00\n92.00\n21 Annual\n23 Commission\nnet\n150.00\n54.00"
+    )
+    assert score_forms(ref, text).score == 1
+    for wrong in (
+        text.replace("0.00\n3", "7.00\n3"),
+        text.replace("309\n32.00", "32.00\n309"),
+        text.replace("215.00\n92.00", "92.00\n215.00"),
+        text.replace("150.00\n", ""),
+        text.replace("11 Travel", "11 Transport"),
+        text + "\n23 Commission\n77.00",
+    ):
+        assert score_forms(ref, wrong).score < 1

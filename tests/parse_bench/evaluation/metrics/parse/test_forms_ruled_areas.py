@@ -465,3 +465,33 @@ def test_a_caption_without_its_address_still_counts_as_located() -> None:
     result = score_forms(ref, "## 14 Contact address\n\n## 16 Name of contact")
     assert result.located == 2
     assert {e.item for e in result.events if e.charged} == {0, 1}
+
+
+def test_swapped_postcode_and_next_question_cannot_extend_multiline_answer() -> None:
+    address = "6 Postal address"
+    next_question = "7 Relationship to the applicant"
+    labels = [address, "Postcode", next_question]
+    values = ["72 Park Lane\nYork", "YO11AA", "Friend"]
+    ref = reference_from_rules(
+        [
+            {"id": name, "type": "form_field", "label": name, "value": value}
+            for name, value in zip(labels, values, strict=True)
+        ],
+        locations={
+            address: {"anchor": address, "until": "Postcode", "body_span": 3},
+            next_question: {"anchor": next_question, "after": True},
+        },
+    )
+    assert ref
+    start = f"{address}\n72 Park Lane\nYork\n"
+    right = f"Postcode YO11AA\n{next_question} Friend"
+    assert score_forms(ref, start + right).score == 1
+    swapped = f"{next_question} YO11AA\n\nPostcode Friend"
+    assert {e.item for e in score_forms(ref, start + swapped).events if e.charged} == {1, 2}
+    for extra in (
+        "Annex",
+        "7 Relationship",
+        "7 Relationship to another person",
+        "7 Relationship to the applicant extra",
+    ):
+        assert any(e.item == 0 and e.charged for e in score_forms(ref, start + extra + "\n" + right).events)

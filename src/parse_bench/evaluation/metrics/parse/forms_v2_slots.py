@@ -1706,6 +1706,33 @@ def _bounded_blocks(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 if first_as_heading and (len(lines) != p.body_span or j != c.first):
                     break
                 tokens = list(range(first, j))
+                # If two prompts trade places, stop at the next numbered
+                # question. Require its exact, unique caption immediately
+                # above the normal boundary so a partial title stays visible.
+                if (
+                    c.table < 0
+                    and j == c.first
+                    and j > first
+                    and start[0].isdecimal()
+                    and x + 2 < len(ref.items)
+                    and word_keys(ref.items[x + 1].label) == stop
+                    and (nxt := ref.items[x + 2].location)
+                    and nxt.after
+                    and len(title := word_keys(nxt.anchor)) >= 3
+                    and title[0].isdecimal()
+                    and title == word_keys(ref.items[x + 2].label)
+                ):
+                    previous = out.tcell[j - 1]
+                    prev = out.cells[previous]
+                    if (
+                        prev.table < 0
+                        and first < prev.first
+                        and not any(g.text.strip() for g in out.cells[previous + 1 : ci])
+                        and prev.last - prev.first >= len(title)
+                        and _cell_keys(out, previous)[: len(title)] == title
+                        and sum(_cell_keys(out, k)[: len(title)] == title for k in range(len(out.cells))) == 1
+                    ):
+                        tokens = list(range(first, prev.first))
                 # When the next panel starts in the same column, its
                 # margin notes belong to the next row, outside this answer.
                 start_cell = out.cells[anchor]
