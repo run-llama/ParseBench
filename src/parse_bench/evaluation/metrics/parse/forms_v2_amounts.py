@@ -1278,7 +1278,15 @@ def _anchored_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
             if inline:
                 offset += inline.start(1)
                 tail = inline[1]
-            elif re.fullmatch(r"[\s.):*☐☒—]*(?:\[_{2,}\])?", tail) or re.match(r"\s*:\s+", tail):
+            elif (
+                re.fullmatch(r"[\s.):*☐☒—]*(?:\[_{2,}\])?", tail)
+                or re.match(r"\s*:\s+", tail)
+                or (
+                    loc.anchor.endswith(")")
+                    and re.match(r"\)\s*:\s+", tail)
+                    and loc.number.casefold() not in word_keys(tail)
+                )
+            ):
                 ci = _next_cell(out, ci)
                 if ci < 0:
                     continue

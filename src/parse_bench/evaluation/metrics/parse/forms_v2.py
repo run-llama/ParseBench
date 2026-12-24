@@ -4295,7 +4295,7 @@ def _compare_value(
     literal = len(exp) == 1 and (exp[0] in HINT_WORDS or exp[0] in ("00", "000"))
     blank_exp = _is_blank(exp, expected or "") and not literal
     blank_got = _is_blank(keys, got) and not (literal and "".join(keys) == exp[0])
-    if _illegible(keys):
+    if _illegible(keys) or (blank_exp and got.strip().casefold() == "[redacted]"):
         # the parser marked the value unreadable: nothing false is claimed, the value is lost
         if blank_exp:
             return Verdict("minor", "illegible mark in a blank field")

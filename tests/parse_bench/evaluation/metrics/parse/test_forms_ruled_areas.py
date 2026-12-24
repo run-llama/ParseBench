@@ -404,3 +404,23 @@ def test_a_code_with_a_terminal_cross_needs_independent_instruction_evidence() -
         md + "\n7AD tick [ ]",
     ):
         assert any(e.charged and e.item == 2 for e in score_forms(ref, wrong).events)
+
+
+def test_separate_blank_line_cannot_hide_a_value_before_the_next_heading() -> None:
+    for label, lead in (("Explanations", "## "), ("Give full details", "Yes [ ] ")):
+        loc = FieldLocation(anchor=label, after=True, until="Supporting evidence")
+        ref = Reference([Item("text", label, location=loc)], [], "rules")
+        text = f"{lead}{label}\n\n[___]\n\n## Supporting evidence\nOther answer"
+        assert score_forms(ref, text).score == 1
+        for description in ("[Figure: Empty text box]", "[Blank explanation field]"):
+            assert score_forms(ref, text.replace("[___]", description)).score == 1
+        for entered in ("4217", "[___]\nM. Brown", "M. Brown\n[___]", "[Figure: Empty text box]\n4217"):
+            assert score_forms(ref, text.replace("[___]", entered)).score < 1
+
+
+def test_redaction_marker_in_empty_area_is_not_a_fabricated_answer() -> None:
+    loc = FieldLocation(anchor="Comments", after=True, until="Footer")
+    ref = Reference([Item("text", "Comments", location=loc)], [], "rules")
+    text = "Comments\n[Redacted]\nFooter"
+    assert score_forms(ref, text).score == score_forms(ref, text.replace("Redacted", "Illegible")).score < 1
+    assert score_forms(ref, text.replace("Redacted", "Redacted 72")).score < score_forms(ref, text).score

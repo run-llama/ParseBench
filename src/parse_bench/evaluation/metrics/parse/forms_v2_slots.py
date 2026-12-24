@@ -758,7 +758,23 @@ def _adjacent_subfields(ref: Reference, out: Out) -> dict[int, Reading | None]:
                     results[x] = Reading([c.last - 1], m[2]) if x not in results else None
                     results[y] = Reading([c.last], m[3]) if y not in results else None
         elif continuation and (not continuation[1] or word_keys(continuation[1]) == word_keys(a.label)):
-            for c in out.cells:
+            title = word_keys(a.label)
+            owners = [i for i, c in enumerate(out.cells) if _cell_keys(out, i)[: len(title)] == title]
+            for i, c in enumerate(out.cells):
+                # The continuation can be the only blank after a written
+                # first answer. A paragraph break must end this pair.
+                if (
+                    c.table < 0
+                    and len(title) >= 2
+                    and owners == [i]
+                    and (detail := re.fullmatch(r"\s*\*{1,2}([^*]+)\*{1,2}\s+([^:\[\]]+)\s+\[_{2,}\]\s*", c.text))
+                    and word_keys(detail[1]) == title
+                    and word_keys(detail[2])
+                    and not any(t.box for t in out.toks[c.first : c.last + 1])
+                    and (i + 1 == len(out.cells) or not out.cells[i + 1].text.strip())
+                ):
+                    results[y] = Reading([], "") if y not in results else None
+                    continue
                 if c.table >= 0 or (blank := re.search(r"\[_{2,}\]\s+", c.text)) is None:
                     continue
                 if word_keys(c.text[: blank.start()]) == word_keys(a.label) and c.text[blank.end() :].strip():
@@ -1514,6 +1530,50 @@ def _bounded_blocks(ref: Reference, out: Out) -> dict[int, Reading | None]:
     return result
 
 
+def _detached_entry(ref: Reference, out: Out, prefix: list[str], end_keys: list[str]) -> Reading | None:
+    """Read text between a printed prompt and a separate closing line.
+
+    A checkbox can introduce the prompt. Explicit blank markers cannot hide
+    text on either side. An empty interval keeps the usual blank handling.
+    """
+    starts = []
+    ends = []
+    for ci, cell in enumerate(out.cells):
+        if cell.table >= 0:
+            continue
+        keys = _cell_keys(out, ci)
+        if keys[: len(end_keys)] == end_keys:
+            ends.append(cell.first)
+        pos = cell.first
+        if pos <= cell.last and out.toks[pos].box:
+            pos += 1
+        elif pos < cell.last and out.toks[pos + 1].box:
+            pos += 2
+        first_answer = pos + len(prefix)
+        if first_answer <= cell.last + 1 and [t.key for t in out.toks[pos:first_answer]] == prefix:
+            starts.append(first_answer)
+    if len(starts) == len(ends) == 1 and starts[0] < ends[0]:
+        entered = list(range(starts[0], ends[0]))
+        if any(out.toks[j].box or out.cells[out.tcell[j]].table >= 0 for j in entered):
+            return None
+        first = out.tcell[entered[0]]
+        text = out.cells[first].text.strip()
+        # A figure description can stand in for the whole empty area.
+        # An answer on a separate line must still be inspected.
+        if first == out.tcell[entered[-1]] and re.fullmatch(r"\[(?:figure:|blank |empty )[^\]\d]+\]", text, re.I):
+            return None
+        # A flattened form can insert another section between the prompts.
+        # A complete printed label or note starts a different reading.
+        leading = [out.toks[j].key for j in entered[:4]]
+        if len(leading) == 4 and " " + " ".join(leading) + " " in " " + " ".join(word_keys(ref.page_text)) + " ":
+            return None
+        # Retain markup such as [Redacted] on a standalone response line.
+        if out.cells[first].first == entered[0] and first == out.tcell[entered[-1]]:
+            return Reading(entered, text)
+        return Reading(entered, _span_text(out, entered))
+    return None
+
+
 def _bounded_inputs(ref: Reference, out: Out) -> dict[int, Reading | None]:
     """Read an entry enclosed by two annotated pieces of the printed sentence."""
     result: dict[int, Reading | None] = {}
@@ -1532,6 +1592,10 @@ def _bounded_inputs(ref: Reference, out: Out) -> dict[int, Reading | None]:
         ):
             continue
         prefix = word_keys(p.anchor)
+        if p.after and prefix and not p.option and (end_keys := word_keys(p.until)):
+            if entry := _detached_entry(ref, out, prefix, end_keys):
+                result[x] = entry
+                continue
         if len(prefix) < 2:
             continue
         for ci, c in enumerate(out.cells):

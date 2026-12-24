@@ -1400,7 +1400,9 @@ def _continuation_blanks(ref: Reference, out: Out) -> dict[int, Reading | None]:
                     and re.fullmatch(r"\s*\[_{2,}\]\s*", out.cells[j].text)
                 ):
                     boundary = out.cells[k]
-                    if any(t.box for t in out.toks[boundary.first : min(boundary.first + 2, boundary.last + 1)]):
+                    if re.match(r"^#+ +[^\W\d_]", boundary.text) or any(
+                        t.box for t in out.toks[boundary.first : min(boundary.first + 2, boundary.last + 1)]
+                    ):
                         result[lines[0][1]] = Reading([], "")
                         continue
         starts = [i for i, c in enumerate(out.cells) if c.table < 0 and word_keys(c.text.partition(":")[0]) == title]
@@ -1438,11 +1440,19 @@ def _continuation_blanks(ref: Reference, out: Out) -> dict[int, Reading | None]:
                     result[x] = _line_reading(out, row, 0)
             continue
         text = out.cells[i].text
-        if not re.fullmatch(r"\s*\[_{2,}\]\s*", text.partition(":")[2]) and not (
-            ":" not in text and text.count("[") == 1 and re.search(r"\[_{2,}\]\s*$", text)
+        rows = out.cells[i + 1 : i + 1 + len(lines)]
+        # A first answer after the colon leaves the following lines
+        # empty only when each has its own explicit marker.
+        if not (
+            re.fullmatch(r"\s*\[_{2,}\]\s*", text.partition(":")[2])
+            or (":" not in text and text.count("[") == 1 and re.search(r"\[_{2,}\]\s*$", text))
+            or (
+                word_keys(tail)
+                and re.fullmatch(r"[^:\[\]]+", tail)
+                and all(re.fullmatch(r"\s*\[_{2,}\]\s*", row.text) for row in rows)
+            )
         ):
             continue
-        rows = out.cells[i + 1 : i + 1 + len(lines)]
         if len(rows) != len(lines) or any(row.table >= 0 or not row.text.strip() or ":" in row.text for row in rows):
             continue
         stop = i + 1 + len(lines)

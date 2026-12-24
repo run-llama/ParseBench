@@ -340,3 +340,23 @@ def test_detached_image_placeholder_is_an_omission_not_an_invented_answer() -> N
     ):
         result = score_forms(ref, "Reporting period\n" + payload)
         assert [e.cls for e in result.events if e.charged] == [severity]
+
+
+def test_parenthesized_description_ends_before_a_separately_numbered_amount() -> None:
+    loc = {"anchor": "c Credit details (see guide)", "number": "7c"}
+    ref = forms_reference(
+        {"field_locations": {"p": loc}},
+        [
+            {"type": "form_field", "label": "Credit details (see guide):", "value": ""},
+            {"type": "form_field", "id": "p", "label": "7c Credit details", "value": ""},
+        ],
+    )
+    assert ref
+
+    def charges(detail: str, amount: str) -> set[int]:
+        md = f"**c** Credit details (see guide): {detail}\n7c: {amount}"
+        return {e.item for e in score_forms(ref, md).events if e.charged}
+
+    assert charges("92", "[___]") == {0}
+    assert charges("92", "37") == {0, 1}
+    assert 1 in charges("92 7c 37", "[___]")

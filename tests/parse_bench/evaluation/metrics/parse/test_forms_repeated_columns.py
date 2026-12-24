@@ -135,3 +135,18 @@ def test_repeated_dates_require_distinct_record_captions_and_complete_unit_legen
         md.replace("2017", "2017 2"),
     ):
         assert score_forms(ref, wrong).score < 1, wrong
+
+
+def test_written_first_line_keeps_explicit_continuation_blanks_only() -> None:
+    prompt = "Enter current postal address"
+    ref = reference_from_rules(
+        [_field(prompt), _field("Current postal address (line 2)"), _field("Current postal address (line 3)")]
+    )
+    assert ref
+
+    def charged(tail: str) -> set[int]:
+        return {e.item for e in score_forms(ref, prompt + ": Main Street\n" + tail).events if e.charged}
+
+    assert charged("[___]\n[___]") == {0}
+    assert 2 in charged("[___]\nFloor 5")
+    assert charged("[___]") != {0}

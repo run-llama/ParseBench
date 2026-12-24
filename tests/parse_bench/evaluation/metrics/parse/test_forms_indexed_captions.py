@@ -120,3 +120,22 @@ def test_wrong_period_does_not_take_the_amount_from_the_neighboring_period() -> 
     swapped = text.replace("90", "36").replace("Mar 2025 | 36", "Mar 2025 | 90")
     assert set(errors(fields, swapped)) == {1, 5}
     assert errors(fields, text + "\n\n" + swapped)
+
+
+def test_written_detail_keeps_only_its_explicit_continuation_blank() -> None:
+    ref = forms_reference(
+        {"printed_text": "Other postal details\nNext section"},
+        [
+            {"type": "form_field", "label": "Other postal details", "value": ""},
+            {"type": "form_field", "label": "Other postal details (continued)", "value": ""},
+        ],
+    )
+    assert ref
+
+    def charged(text: str) -> set[int]:
+        return {e.item for e in score_forms(ref, text).events if e.charged}
+
+    for md in ("*Other postal details* 123 [___]", "*Other postal details* 123\n[___]\n\n## Next section"):
+        assert charged(md) == {0}
+        assert 1 in charged(md.replace("[___]", "Extra"))
+        assert 1 in charged(md.replace("[___]", ""))
