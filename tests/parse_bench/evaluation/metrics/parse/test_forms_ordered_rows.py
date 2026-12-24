@@ -91,3 +91,6 @@ def test_split_row_under_plain_or_nested_section_keeps_exact_owner_and_cells() -
         "40 Payer 2\n42 Payer 3\n" + grid,
     ):
         assert score_forms(ref, wrong).score < 1
+    combined = grid.replace("| | |", "| |").replace("411 | Amount", "411 Amount")
+    assert score_forms(ref, "40 Payer 3\n" + combined).score < 1
+    assert score_forms(ref, "42 Payer 2\n" + combined).score < 1

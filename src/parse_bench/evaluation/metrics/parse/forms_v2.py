@@ -2853,7 +2853,7 @@ def _copies(ref: Reference, out: Out, x: int, placed: Occ, used: list[bool], occ
         and (
             _field_line(out, o, used, len(full))
             or (masked and amount_line(o))
-            or (loc and loc.code_entry and _code_entry_tokens(out, o, ref.items[x].label, used))
+            or (loc and loc.code_entry and _code_entry_tokens(out, o, ref, used))
         )
     ]
 
@@ -4996,9 +4996,10 @@ def _code_caption_fragment(items: list[Item], x: int, out: Out, rd: Reading) -> 
     return False
 
 
-def _code_entry_tokens(out: Out, o: Occ, label: str, used: list[bool]) -> list[int]:
+def _code_entry_tokens(out: Out, o: Occ, ref: Reference, used: list[bool]) -> list[int]:
     """Locate the code and any competing marks in one printed response area."""
     ci = out.tcell[o.start]
+    label = ref.items[o.item].label
     if ci != out.tcell[o.end] or _span_keys(out, o) != word_keys(label):
         return []
     cell = out.cells[ci]
@@ -5013,6 +5014,26 @@ def _code_entry_tokens(out: Out, o: Occ, label: str, used: list[bool]) -> list[i
         return []
 
     if cell.first < o.start or cell.last > o.end:
+        # A numeric suffix may wrap past its checkbox into the next cell.
+        # Require both trailing marks and the previous option's full wording.
+        if o.item > 0 and cell.first + 1 == o.start and cell.last == o.end + 1 and out.toks[cell.last].box:
+            prev = ref.items[o.item - 1]
+            j = _grid_cell(out, cell.table, cell.row, cell.col - 1)
+            code = out.toks[cell.first].key
+            if j >= 0 and prev.kind == "box" and prev.ctx and prev.ctx == ref.items[o.item].ctx:
+                left = out.cells[j]
+                words = word_keys(prev.label)
+                if (
+                    len(words) >= 3
+                    and re.fullmatch(r"[0-9]{3,}", code)
+                    and cell.text.lstrip().startswith(code + " ")
+                    and left.last - left.first == len(words) - 1
+                    and out.toks[left.last].box
+                    and _cell_keys(out, j) + [code] == words
+                    and not _merged_cell(out, j)
+                    and not _merged_cell(out, ci)
+                ):
+                    return [cell.last]
         leading = list(range(cell.first, o.start))
         if leading:
             first = out.toks[leading[-1]]
@@ -10292,7 +10313,7 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
         if it.kind == "text" and it.value is None and (x in code_slots or (it.location and it.location.code_entry)):
             positions = code_slots.get(x)
             if positions is None:
-                positions = _code_entry_tokens(out, o, it.label, used) if o else []
+                positions = _code_entry_tokens(out, o, ref, used) if o else []
             elif not any(out.toks[t].box == 1 for t in positions):
                 # Longer answers, including ordinary empty markers like N/A,
                 # retain the usual text comparison.

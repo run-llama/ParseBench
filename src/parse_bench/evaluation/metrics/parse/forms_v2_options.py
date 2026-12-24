@@ -788,6 +788,48 @@ def circled_option_marks(ref: Reference, out: Out) -> tuple[dict[int, int], set[
     return result, unmarked
 
 
+def _trailing_square_marks(ref: Reference, out: Out, labels: dict[tuple[str, ...], list[int]]) -> dict[int, int]:
+    """Bind the tick in '□ A (note) ✓ □ B' to A when both squares are printed."""
+    result: dict[int, int] = {}
+    for c in out.cells:
+        if c.text.count("□") != 2 or not ("✓" in c.text or "✔" in c.text):
+            continue
+        lead, first, last = c.text.split("□")
+        if lead.strip() or not first.strip() or not last.strip():
+            continue
+        # The complete line including the printed notes must survive.
+        # Compare words alone so the reference's marks cannot supply a state.
+        words = word_keys(c.text)
+        if sum(line.count("□") == 2 and word_keys(line) == words for line in ref.page_text.splitlines()) != 1:
+            continue
+        pair: dict[int, int] = {}
+        marks = [j for j in range(c.first, c.last + 1) if out.toks[j].box]
+        if len(marks) != 2 + sum(part.rstrip().endswith(("✓", "✔")) for part in (first, last)):
+            continue
+        for part in (first.strip(), last.strip()):
+            tick = part.endswith(("✓", "✔"))
+            label = part[:-1].strip() if tick else part
+            bare = re.sub(r"[(（][^()（）]*[)）]$", "", label)
+            ids = labels.get(tuple(word_keys(bare)), [])
+            if len(ids) != 1 or any(ch in CHECKED_CHARS + UNCHECKED_CHARS for ch in label):
+                break
+            mark = marks.pop(0)
+            pair[ids[0]] = marks.pop(0) if tick else mark
+        if len(pair) != 2 or len({ref.items[x].ctx for x in pair}) != 1:
+            continue
+        # A second marked copy could contradict either alternative.
+        titles = [word_keys(ref.items[x].label) for x in pair]
+        duplicate = any(
+            other is not c
+            and any(t.box for t in out.toks[other.first : other.last + 1])
+            and any(_cell_keys(out, j)[: len(title)] == title for title in titles)
+            for j, other in enumerate(out.cells)
+        )
+        for x, mark in pair.items():
+            result[x] = -1 if duplicate or x in result else mark
+    return result
+
+
 def printed_option_marks(ref: Reference, out: Out) -> dict[int, int]:
     """Read 'option (note) 3 [ ]' when the printed order is 'option 3 (note)'."""
     if not ref.page_text:
@@ -827,6 +869,7 @@ def printed_option_marks(ref: Reference, out: Out) -> dict[int, int]:
                     result[x] = c.first if x not in result else -1
     if not labels:
         return result
+    result.update(_trailing_square_marks(ref, out, labels))
     paper = ""
     for c in out.cells:
         # An action may follow both labelled boxes, as in "2. Allow [ ]

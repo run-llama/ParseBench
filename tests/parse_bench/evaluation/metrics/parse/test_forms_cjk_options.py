@@ -190,3 +190,23 @@ def test_complete_unmarked_row_locates_the_captions_but_loses_every_state() -> N
         }
     assert score_forms(ref, "現金\n振込").located < 3
     assert score_forms(ref, "案内 現金 カード・電子 振込 受付").located < 3
+
+
+def test_trailing_tick_belongs_to_the_preceding_printed_square_and_label() -> None:
+    labels = ["首次登记", "变更登记"]
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": ["登记类型", label], "value_type": "checkbox", "value": j == 0}
+            for j, label in enumerate(labels)
+        ]
+    )
+    assert ref
+    ref.page_text = "登记类型\n□首次登记（参见第 3 项）  □变更登记"
+    line = "□首次登记（参见第 3 项） ✓ □变更登记"
+    for text in (line, f"<table><tr><td>{line}</td></tr></table>"):
+        assert score_forms(ref, text).score == 1
+        moved = text.replace(" ✓ □变更登记", " □变更登记 ✓")
+        assert {e.item for e in score_forms(ref, moved).events if e.charged} == {1, 2}
+        assert score_forms(ref, text.replace("✓", "")).score < 1
+        assert score_forms(ref, text.replace("✓", "[x]")).score < 1
+        assert score_forms(ref, text + "\n[ ] 首次登记 [x] 变更登记").score < 1

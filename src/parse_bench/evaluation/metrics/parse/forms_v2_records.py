@@ -398,6 +398,7 @@ def _ordered_grid_readings(ref: Reference, out: Out) -> dict[int, Reading | None
                     parent = ()
                 else:
                     nested[parent].add(words)
+        prefixes = {(len(title[0]), title[1]) for title in nested}
         heading: list[str] = []
         for ci, c in enumerate(out.cells):
             if c.table >= 0:
@@ -413,7 +414,7 @@ def _ordered_grid_readings(ref: Reference, out: Out) -> dict[int, Reading | None
                     nxt = out.cells[j]
                     if nxt.table == c.table and (c.table < 0 or (nxt.row == c.row and nxt.col == 1)):
                         keys = keys + _cell_keys(out, j)
-                if tuple(keys) in nested:
+                if len(keys) > 1 and (len(keys[0]), keys[1]) in prefixes:
                     heading = keys
                     continue
                 # A peer section ends the previous scope, even when
@@ -487,8 +488,11 @@ def _ordered_grid_readings(ref: Reference, out: Out) -> dict[int, Reading | None
             paper = " " + " ".join(word_keys(ref.page_text)) + " " if start == 2 else ""
             section = sections.get(table, [])
             if section and _isdigits(section[0]):
-                if start == 2 and printed and tuple(section) not in printed:
-                    section = []
+                if printed and tuple(section) not in printed:
+                    # For a single stub, an absent section is optional.
+                    # A conflicting one must still prevent a match.
+                    if start == 2:
+                        section = []
                 else:
                     section = section[1:]
             targets = {}
