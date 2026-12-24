@@ -101,3 +101,21 @@ def test_leading_codes_keep_distinct_answers_after_their_captions() -> None:
         text + "\n3AX Business income: 250",
     ):
         assert score_forms(ref, wrong).score < 1
+
+
+def test_printed_code_after_its_caption_does_not_consume_the_amount() -> None:
+    caption = "Monthly rent including local utilities and service charges (excluding deposits)"
+    ref = reference_from_rules([{"type": "form_field", "label": f"R40 {caption} :", "value": "756"}])
+    assert ref
+    ref.page_text = f"{caption} : R40 $"
+    line = f"{caption} : R40 7 5 6"
+    assert score_forms(ref, line).score == 1
+    for wrong in (
+        line.replace("7 5 6", "7 6 5"),
+        line.replace("7 5 6", ""),
+        line.replace("R40", "R41"),
+        line + f"\n{caption} : R40 8 0 0",
+        line + f"\nR40 {caption} : 800",
+        line + f"\n{caption} : 800",
+    ):
+        assert score_forms(ref, wrong).score < 1, wrong

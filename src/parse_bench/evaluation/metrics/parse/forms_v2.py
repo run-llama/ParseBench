@@ -5366,6 +5366,28 @@ def _repeated_id_reading(ref: Reference, out: Out, occ: list[Occ | None], x: int
     if out.tcell[o.start] != cell:
         return None
     keys = word_keys(it.label)
+    # A rule may lead with a code that the form places after the caption.
+    # Require the exact printed order and a single numeric answer on that line.
+    if (
+        ref.source == "rules"
+        and c.table < 0
+        and not (it.ctx or it.location or it.indexed_cell or it.printed_value_prefix)
+        and c.first == o.start
+        and len(keys) >= 3
+        and re.fullmatch(r"[A-Z]\d{1,3} .*:", it.label)
+        and _span_keys(out, o) == keys[1:]
+        and o.end + 1 < c.last
+        and out.toks[o.end + 1].key == keys[0]
+    ):
+        tail = c.text[out.toks[o.end].end :]
+        form = [*keys[1:], keys[0]]
+        if (
+            re.fullmatch(r"[*)\s]*:\s*[A-Z]\d{1,3}\s+(?:\d+|(?:\d\s+)+\d)\s*", tail)
+            and sum(word_keys(line) == form for line in ref.page_text.splitlines()) == 1
+            and sum(t.key == keys[0] for t in out.toks) == 1
+            and sum(_cell_keys(out, ci)[: len(keys) - 1] == keys[1:] for ci in range(len(out.cells))) == 1
+        ):
+            return _line_reading(out, c, out.toks[o.end + 1].end)
     pid = it.pid or (keys[0] if len(keys) > 1 and _BOX_CODE.fullmatch(keys[0]) else "")
     if not pid or not any(ch.isdigit() for ch in pid):
         return None
