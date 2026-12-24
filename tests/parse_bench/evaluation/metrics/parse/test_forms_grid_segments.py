@@ -448,3 +448,21 @@ def test_repeated_short_subheadings_are_not_data_and_do_not_create_absent_rows()
     assert 3 in failed(padded.replace("Fair</td><td>", "Fair</td><td>Stray"))
     assert failed(merged) == set(range(4, 12))
     assert 1 in failed(merged.replace("2005", "2009"))
+
+
+def test_detached_multiword_component_does_not_hide_under_a_blank_in_either_record() -> None:
+    locs = {
+        str(i): {"anchor": "Dependants", "option": "Date and place of birth", "body_rows": 2, "body_row": i}
+        for i in [1, 2]
+    }
+    rules = [
+        {"type": "form_field", "id": str(i), "label": f"Dependant — Date and place of birth ({i})", "value": ""}
+        for i in [1, 2]
+    ]
+    ref = forms_reference({"field_locations": locs}, rules)
+    assert ref
+    lines = ["Dependants", "Date and place of birth ... [___]", "Date and place of birth ... [___]"]
+    assert score_forms(ref, "\n".join(lines + ["Place of work: Cardiff"])).score == 1
+    for i in (0, 1):
+        output = "\n".join(lines[: i + 2] + ["\nPlace of birth: Cardiff"] + lines[i + 2 :])
+        assert {e.item for e in score_forms(ref, output).events if e.charged} == {i}

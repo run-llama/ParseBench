@@ -194,6 +194,10 @@ def test_separate_terminal_code_keeps_the_entire_address_and_its_own_value() -> 
             assert idx in {e.item for e in result.events if e.charged}
         assert score_forms(ref, output.replace("England", "")).score < 1
     assert score_forms(ref, "Depot address: 47 Maple Street Bristol England 6061 Contact number").score < 1
+    code_lines = "Depot address: 47 Maple Street Bristol England\nZone {}\nZone {}\nContact number"
+    assert score_forms(ref, code_lines.format("6061", "6061")).score == 1
+    for wrong in (code_lines.format("6061", "5102"), code_lines.format("5102", "6061")):
+        assert {e.item for e in score_forms(ref, wrong).events if e.charged} == {1}
     reordered = "Depot address: 47 Maple Street, Bristol, Zone 6061, England Contact number"
     for wrong in ("[___] 6061", "6061 6061", "6061, France"):
         assert score_forms(ref, reordered.replace("6061", wrong)).score < 1

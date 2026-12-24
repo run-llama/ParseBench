@@ -55,6 +55,7 @@ has an authoritative FormNode tree, the tree describes its structure.
 | Repeated text or checkbox option | Use the section's `anchor`, the exact `option`, and a closing `until` caption when it bounds the response. A row and column can also locate a repeated option. |
 | Multiple physical lines of one entry | Set `line_of` to the single shared caption and `until` to the next printed field. Use consecutive `body_row` indices, the same `body_rows` total, and an `anchor` when the caption repeats. Keep each widget separate. The scorer checks surviving breaks and the order of collapsed text. |
 | Short text code in a small square | When the printed instructions require a code, use a text rule with `code_entry`. A checked glyph in an empty code field counts as an invented value. Verify the input type in the instructions, since neighboring checkboxes may have the same appearance. |
+| Character boxes above a row of captions | Use the same printed `prefix` line and the one-based starting box in `column` for each entry. Count the last numeric entry as one unit. Matching requires the complete caption row and the following printed line in order. |
 | Inline write-ins between prompts | Set `inline`, the printed `anchor` and the closing `until` caption. For separate write-ins after a checkbox, include each `column` and the full `width` of the run. |
 | One numbered date and signature strip | Set `shared_signature` on the date and `until` to the printed signing instruction. Keep the date and signature presence as separate rules. A shared, unruled signature area on a blank page gives no evidence about the number or identity of signers. |
 | Components of one input | `part_of` names the full printed prompt, with `column` and `width` describing the components. A single visible blank can represent the complete undivided input. |
@@ -72,6 +73,21 @@ area, such as a country code or an instruction before the input. Preserve the
 entered portion in `value`. A prefix by itself cannot supply a missing filled
 answer. A continuation after a printed instruction can still add a value to
 an empty field.
+
+## When a selection control disappears
+
+Some PDF exports preserve the printed instruction but drop the selection
+widget. Verify the rendered release and the original template before
+removing a checkbox rule. For a sparse reference, `metadata.unmarked_options`
+can list the complete printed prompts that have no visible mark or control.
+Repeat a prompt once per occurrence on the page.
+
+This list adds no fields or points to the denominator. An explicit selection
+on a matching, otherwise unclaimed line is a critical extra claim. Marking
+several choices on one such line costs at most one claim for that line.
+Omitted and unchecked marks are neutral. A detached mark or incomplete
+caption may lack enough evidence to assign the claim. Keep the usual
+checkbox rule for every visible control.
 
 ## Verifying a change
 

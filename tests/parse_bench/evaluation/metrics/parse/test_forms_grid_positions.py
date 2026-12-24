@@ -62,3 +62,24 @@ def test_numbered_table_columns_keep_first_body_row_and_footer_distinct() -> Non
     assert score_forms(ref, output.replace("[___]", "42")).score < 1
     assert score_forms(ref, output.replace("(3)", "(2)")).score < 1
     assert score_forms(ref, output + output.replace(">90<", ">85<")).score < 1
+
+
+def test_checked_amount_cell_cannot_supply_an_adjacent_option() -> None:
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": "Approved", "value_type": "checkbox", "value": True},
+            {"type": "form_field", "id": "tax", "label": "Total due — Tax", "value": ""},
+        ],
+        locations={"tax": {"row": "Total due", "anchor": "Status", "header": "Tax", "column": 4, "width": 4}},
+    )
+    assert ref
+    output = (
+        '<table><tr><th></th><th colspan="2">Status</th><th>Tax</th></tr>'
+        '<tr><td colspan="2">Total due</td><td>[x] Approved</td><td>[___]</td></tr></table>'
+    )
+    assert score_forms(ref, output).score == 1
+    assert score_forms(ref, output.replace("[___]", "[ ]")).score == 1
+    wrong = score_forms(ref, output.replace("[___]", "[x]"))
+    assert [(e.item, e.kind) for e in wrong.events if e.charged] == [(1, "invented value")]
+    moved = output.replace("[x] Approved", "Approved").replace("[___]", "☑")
+    assert {e.item for e in score_forms(ref, moved).events if e.charged} == {0, 1}

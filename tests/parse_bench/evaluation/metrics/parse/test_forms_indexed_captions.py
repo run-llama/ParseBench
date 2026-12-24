@@ -69,6 +69,10 @@ def test_repeated_caption_cycles_require_distinct_block_headings() -> None:
     assert 4 in errors(fields, md.replace("Ann", "Ray"))
     assert errors(fields, md.replace("Second", "First"))
     assert errors(fields, md.replace("Name ... Tim\n", ""))
+    fields[-1] = ("Second — Town (2)", "")
+    output = md.removesuffix("Paris") + "[___]"
+    assert not errors(fields, output + "\nOther town: Lyon")
+    assert set(errors(fields, output + "\nTown: Lyon")) == {7}
 
 
 def test_unqualified_first_date_part_precedes_month_and_year_in_one_owner() -> None:

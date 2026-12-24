@@ -507,6 +507,22 @@ def _signed_lines(ref: Reference, out: Out) -> dict[int, Reading]:
             if ci < 0:
                 continue
             text = out.cells[ci].text.strip()
+            # A collective panel can be transcribed with an added signer
+            # number. Require the existing title words and an explicit mark
+            # so a witness or the next field cannot sign this panel.
+            if heading == word_keys(a.ctx) and heading and sum(t.kind == "sig" for t in ref.items) == 1:
+                claim = _next_cell(out, ci) if _BLANK_MARK.fullmatch(text) else ci
+                if claim >= 0 and (
+                    m := re.fullmatch(r"(.*?)\[(?:(signed)|signature:\s*([^\[\]]*))\]\s*", out.cells[claim].text, re.I)
+                ):
+                    prefix = word_keys(m[1])
+                    titles = {key.removesuffix("s") for key in heading}
+                    if prefix[:1] == heading[:1] and all(
+                        key.removesuffix("s") in titles or key.isdigit() for key in prefix
+                    ):
+                        offset = m.start(2) if m[2] else m.start(3)
+                        result[x] = _line_reading(out, out.cells[claim], offset)
+                        continue
             # An undivided panel may contain a blank line and a signature.
             # Stop at the next caption or a separately scored signer.
             if (

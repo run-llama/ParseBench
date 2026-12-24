@@ -747,7 +747,22 @@ def _repeated_line_blocks(ref: Reference, out: Out) -> dict[int, Reading | None]
             return {}
         for (x, _, _), (_, _, rd) in zip(fields, block, strict=True):
             results[x] = rd
-        start = block[-1][0] + 1
+        # A colon-labelled copy after the dotted run can contradict its
+        # final field without interrupting the two complete cycles.
+        last, keys, answer = block[-1]
+        start = last + 1
+        j = _next_cell(out, last)
+        if j >= 0 and not any(g.text.strip() for g in out.cells[start:j]):
+            claim = out.cells[j]
+            name, colon, value = claim.text.partition(":")
+            if (
+                colon
+                and tuple(word_keys(name)) == keys
+                and word_keys(value)
+                and word_keys(value) != word_keys(answer.text)
+            ):
+                x = fields[-1][0]
+                results[x] = _line_reading(out, claim, len(name) + 1) if not answer.toks else None
     return results
 
 

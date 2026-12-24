@@ -47,3 +47,43 @@ def test_marks_under_code_headings_stay_in_their_column_or_delimited_paragraph()
         assert {e.label for e in duplicate.events if e.charged} == {"Office code"}
         flipped = output.replace("[ ]", "☑").replace("[x]", "[___]")
         assert {e.label for e in score_forms(ref, flipped).events if e.charged} == {"Reason code"}
+
+
+def test_misspelled_next_column_is_a_caption_error_not_an_entered_code() -> None:
+    rules = [
+        {"type": "form_field", "label": "Reason code", "id": "reason", "value": ""},
+        {"type": "form_field", "label": "Temporary work status", "value_type": "checkbox", "value": False},
+    ]
+    ref = reference_from_rules(rules, locations={"reason": {"code_entry": True}})
+    assert ref
+
+    def severity(t: str) -> set[str]:
+        return {e.cls for e in score_forms(ref, t).events if e.item == 0 and e.charged}
+
+    md = "<table><tr><th>Reason code</th><th>Temprry work status</th></tr></table>"
+    assert severity(md) == {"minor"}
+    for answer in ("3", "[x]", "99"):
+        assert "critical" in severity(md.replace("Reason code", f"Reason code {answer}"))
+    assert "critical" in severity("Reason code: Temprry")
+
+
+def test_misread_citation_cannot_hide_a_changed_reference_or_extra_digit() -> None:
+    rules = [
+        {"type": "form_field", "label": "Correction status", "id": "reason", "value": ""},
+        {
+            "type": "form_field",
+            "label": "Correction status (article 2, DPR 311/44)",
+            "value_type": "checkbox",
+            "value": False,
+        },
+    ]
+    ref = reference_from_rules(rules, locations={"reason": {"code_entry": True}})
+    assert ref
+
+    def severity(t: str) -> set[str]:
+        md = f"Correction status {t}"
+        return {e.cls for e in score_forms(ref, md).events if e.item == 0 and e.charged}
+
+    assert severity("DRK 311/44") == {"minor"}
+    assert severity("DRK 711/44") == {"critical"}
+    assert severity("DRK 311/44 9") == {"critical"}

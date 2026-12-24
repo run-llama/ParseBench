@@ -437,7 +437,7 @@ class Cell:
     colspanned: bool = False  # a slot a colspan cell to its left covers
     first: int = 0  # first token index
     last: int = -1  # last token index (inclusive); last < first = no tokens
-    blank_parts: int = 0  # trailing empty tags on a colon-labelled composite answer
+    blank_parts: int = 0  # explicit trailing empty tags after a caption or subrow ID
     blank_tag: bool = False  # standalone empty tag before markup cleanup
     blank_input: bool = False  # explicit HTML text control after its caption
     image_stub: bool = False  # standalone Markdown crop with a generic alternative text
@@ -726,6 +726,9 @@ def read_output(
         ):
             cell.blank_parts = raw.count("<")
         cell.text = clean_text(raw)
+        if cell.table >= 0 and "<" in raw and re.fullmatch(r"\s*\d+[A-Z]\s*", cell.text):
+            if re.search(r"\s<empty>(?:</empty>)?\s*$", raw, re.I) and raw.lower().count("<empty>") == 1:
+                cell.blank_parts = 1
         if cell.table >= 0 and "<" in raw and (br := _BR.search(raw)) and not _BR.search(raw, br.end()):
             left = clean_text(raw[: br.start()])
             if cell.text.startswith(left + " "):
@@ -843,6 +846,9 @@ class Reference:
     # The page's printed text (its PDF text layer), when the test case records it: a reading made only of
     # printed form text is not a claimed value (see ``_form_text_reading``).
     page_text: str = ""
+    # Audited lines without a visible selection control. Repeated
+    # captions represent distinct printed occurrences on the page.
+    unmarked_options: tuple[str, ...] = ()
 
 
 def _is_empty_value(v: Any) -> bool:
@@ -1204,6 +1210,9 @@ def forms_reference(metadata: Any, rules: Sequence[Any] | None = None) -> Refere
     ref_rules = reference_from_rules(rules, locations=locations if isinstance(locations, dict) else None)
     if ref_rules is not None:
         ref_rules.page_text = page_text
+        labels = meta.get("unmarked_options")
+        if isinstance(labels, list):
+            ref_rules.unmarked_options = tuple(s for s in labels if isinstance(s, str) and len(word_keys(s)) >= 3)
     return ref_rules
 
 
@@ -4474,6 +4483,51 @@ def _compare_value(
 # ---------------------------------------------------------------------------
 
 
+def _code_caption_fragment(items: list[Item], x: int, out: Out, rd: Reading) -> bool:
+    """Distinguish a corrupted printed caption from an entered code."""
+    if not rd.toks or out.tcell[rd.toks[0]] != out.tcell[rd.toks[-1]]:
+        return False
+    cell = out.cells[out.tcell[rd.toks[0]]]
+    if any(t.box for t in out.toks[cell.first : cell.last + 1]):
+        return False
+    keys = word_keys(rd.text.replace("\u00ad", ""))
+    if not keys or not keys[0].isalpha() or len(keys[0]) < 3:
+        return False
+    current = word_keys(items[x].label)
+    text = word_keys(cell.text.replace("\u00ad", ""))
+    # A misread last word may have fallen outside its own caption.
+    if len(keys) == 1 and len(current) >= 3 and text == current[:-1] + keys:
+        return len(keys[0]) >= 6 and _lev(keys[0], current[-1]) <= 2
+    if x + 1 >= len(items):
+        return False
+    following = word_keys(items[x + 1].label.rsplit(" — ", 1)[-1])
+    if len(following) < 3:
+        return False
+    # A damaged first word in the next caption can be left behind
+    # when the remaining words were matched to their own field.
+    if len(keys) == 1 and len(keys[0]) >= 6:
+        tail = word_keys(cell.text[out.toks[rd.toks[-1]].end :])
+        for j, word in enumerate(following[:-2]):
+            rest = following[j + 1 :]
+            if len(word) >= 6 and tail[: len(rest)] == rest:
+                return _ratio(keys[0], word) >= 0.6
+    # A legal citation can be attached to a neighbouring copy of
+    # this caption. The printed reference numbers must be intact.
+    if (
+        len(keys) == 3
+        and len(keys[0]) == 3
+        and "/" in rd.text
+        and len(current) >= 2
+        and text[: len(current)] == current
+        and following[: len(current)] == current
+        and len(following) >= len(current) + 3
+        and all(k.isdigit() for k in keys[1:])
+        and keys[1:] == following[-2:]
+    ):
+        return len(following[-3]) == 3 and keys[0][0] == following[-3][0]
+    return False
+
+
 def _code_entry_tokens(out: Out, o: Occ, label: str, used: list[bool]) -> list[int]:
     """Locate the code and any competing marks in one printed response area."""
     ci = out.tcell[o.start]
@@ -5288,7 +5342,7 @@ class FormsResult:
     source: str
     unscorable: int = 0
     states: list[dict[str, Any]] = field(default_factory=list)
-    extras: int = 0  # field lines the output wrote that the reference does not have (tree references only)
+    extras: int = 0  # invented fields or selections on explicitly audited lines
     ids_found: int = 0  # located fields whose printed id came back with the caption
     ids_total: int = 0  # located fields that have a printed id
 
@@ -7586,9 +7640,10 @@ def _captioned_row_slot(out: Out, code: str, column: str, caption: str, header: 
     return matches[0] if len(matches) == 1 else (-1, 0) if matches else None
 
 
-def _stacked_column(out: Out, row_id: str, column: str, caption: str) -> int | None:
+def _stacked_column(out: Out, row_id: str, column: str, caption: str, code_entry: bool) -> tuple[int, int] | None:
     """Map 'AA2 col. 3 — Net' through a numbered header to a stacked data row."""
     matches = []
+    caption_keys = word_keys(caption)
     for grid in out.grids:
         # A blank, vertically merged stub spans the header. Each data stub
         # spans its own block, whose subrows share the header's bottom edge.
@@ -7617,29 +7672,48 @@ def _stacked_column(out: Out, row_id: str, column: str, caption: str) -> int | N
                     if col >= len(grid[top]) or grid[top][col] < 0:
                         continue
                     title = _cell_keys(out, grid[top][col])
-                    if title[:1] != [column]:
-                        continue
                     target = targets[col]
+                    # Some grids put the number in superscript inside each
+                    # code cell. Keep a plain digit as a potential answer.
+                    prefix = code_entry and title == caption_keys
+                    if prefix:
+                        cell = out.cells[target]
+                        if (
+                            _merged_cell(out, target)
+                            or cell.first > cell.last
+                            or out.toks[cell.first].key != column
+                            or not cell.text.lstrip().startswith(column.translate(_SUPERSCRIPT))
+                        ):
+                            matches.append((-1, 0))
+                            continue
+                        title = [column, *title]
+                    elif title[:1] != [column]:
+                        continue
                     if out.cells[target].rowspanned or out.cells[target].colspanned:
                         continue
                     # A split header can place a shared caption above the
                     # number. A percent sign identifies a unit, whereas a strip
                     # of bare numbers may be repeated as IDs in the body.
                     ancestors = _header_path(out, grid, top, col)
-                    if title[1:] != word_keys(caption) and (
-                        not ancestors or ancestors[-1] + title[1:] != word_keys(caption)
-                    ):
+                    if title[1:] != caption_keys and (not ancestors or ancestors[-1] + title[1:] != caption_keys):
                         continue
                     if len(title) == 1 and not (caption.endswith("%") and "%" in out.cells[grid[top][col]].text):
-                        matches.append(-1)
+                        matches.append((-1, 0))
                         continue
                     if any(
                         out.cells[a].colspanned != out.cells[b].colspanned
                         for a, b in zip(grid[h], targets, strict=True)
                     ):
                         continue
-                    matches.append(target)
-    return matches[0] if len(matches) == 1 else -1 if matches else None
+                    matches.append((target, int(prefix)))
+    # A bare column heading in a damaged grid cannot certify a blank row.
+    if (
+        code_entry
+        and not matches
+        and any(c.table >= 0 and _cell_keys(out, ci) == caption_keys for ci, c in enumerate(out.cells))
+    ):
+        return -1, 0
+    return matches[0] if len(matches) == 1 else (-1, 0) if matches else None
 
 
 def _band_title(headers: list[list[str]], columns: list[str]) -> bool:
@@ -8534,7 +8608,18 @@ def _rule_table_slots(ref: Reference, out: Out) -> tuple[dict[int, int], set[int
             if it.kind in ("text", "box") and (
                 numbered_col := re.fullmatch(r"([A-Za-z]+[0-9]+) col\. ([0-9]+[A-Za-z]?) — (.+)", path)
             ):
-                target = _stacked_column(out, numbered_col[1].casefold(), numbered_col[2].casefold(), numbered_col[3])
+                stacked = _stacked_column(
+                    out,
+                    numbered_col[1].casefold(),
+                    numbered_col[2].casefold(),
+                    numbered_col[3],
+                    bool(it.location and it.location.code_entry),
+                )
+                if stacked is not None:
+                    target, skip = stacked
+                    if it.kind == "text":
+                        slots[x], id_tokens[x] = target, skip
+                        continue
                 if it.kind == "box" and target is not None and target >= 0:
                     cell = out.cells[target]
                     if cell.first != cell.last or not out.toks[cell.first].box:
@@ -8985,6 +9070,50 @@ def _infer_exclusive_siblings(
             got_state[other] = False
 
 
+def _unmarked_claims(ref: Reference, out: Out, claimed: list[bool], used: list[bool]) -> list[Event]:
+    """Report only positive claims on exact, independently audited lines.
+
+    An absent control is not a scorable atom. An invented selection can
+    affect the severity floor, like a spurious field on an exhaustive form.
+    """
+    if ref.source != "rules" or not ref.unmarked_options:
+        return []
+    labels = {tuple(word_keys(s)): s for s in ref.unmarked_options}
+    remaining = Counter(ref.unmarked_options)
+    events = []
+    for ci, first in enumerate(out.cells):
+        words: list[str] = []
+        mark = ""
+        # A printed prompt and its options may wrap across a short list
+        # or consecutive cells of one row. A detached mark has no owner.
+        for cell in out.cells[ci : ci + 4]:
+            if (cell.table, cell.row) != (first.table, first.row):
+                break
+            span = range(cell.first, cell.last + 1)
+            if any(claimed[j] or used[j] for j in span):
+                break
+            tokens = out.toks[cell.first : cell.last + 1]
+            keys = [t.key for t in tokens if not t.box and t.key != "x"]
+            if keys and keys[-1] in ("checked", "selected"):
+                mark = keys.pop()
+            if not keys:
+                break
+            mark = next((t.key for t in tokens if t.box == 1 or t.key == "x"), mark)
+            words.extend(keys)
+            label = labels.get(tuple(words))
+            if label:
+                # A line may describe multiple options without enough
+                # evidence to name a particular owner or count its ticks.
+                if mark and remaining[label]:
+                    remaining[label] -= 1
+                    kind = "invented selection"
+                    events.append(Event(kind, "critical", "extra", label, "no visible selection", mark, kind))
+                break
+            if not any(seq[: len(words)] == tuple(words) for seq in labels):
+                break
+    return events
+
+
 def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mirrored in JavaScript
     items = ref.items
     occ, used = locate(ref, out)
@@ -9131,7 +9260,7 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
         """The most favourable reading of item ``x`` among ``readings``: (severity rank, verdict, reading)."""
         # most favourable reading among the candidates
         best: tuple[int, Verdict, Reading] | None = None
-        if it.location and it.location.code_entry and it.kind == "text" and it.value is None:
+        if it.kind == "text" and it.value is None and (x in code_slots or (it.location and it.location.code_entry)):
             positions = code_slots.get(x)
             if positions is None:
                 positions = _code_entry_tokens(out, o, it.label, used) if o else []
@@ -9428,6 +9557,7 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
                 century = bool(year) and any(k in DATE_UNITS or k == "date" for k in own_words)
                 if v.kind == "invented value" and (
                     _printed_reading(keys, printed)
+                    or (it.location and it.location.code_entry and _code_caption_fragment(items, x, out, rd))
                     or form_text
                     or prose_after_blank
                     or century
@@ -9678,9 +9808,19 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
                 o = None
             located.add(x)
             toks = _cell_tokens(out, column_cells[x])
-            if it.location and it.location.code_entry and x in rule_slots:
-                code_cell = out.cells[column_cells[x]]
-                code_slots[x] = list(range(code_cell.first, code_cell.last + 1))
+            if x in rule_slots:
+                # A uniquely mapped text cell containing only check marks
+                # owns those marks. Keep them out of adjacent choice fields.
+                ci = rule_slots[x]
+                slot_cell = out.cells[ci]
+                isolated = (
+                    not toks
+                    and slot_cell.first <= slot_cell.last
+                    and not _merged_cell(out, ci)
+                    and not (it.location and (it.location.option or it.location.body_span > 1))
+                )
+                if isolated or (it.location and it.location.code_entry):
+                    code_slots[x] = list(range(slot_cell.first + id_tokens.get(x, 0), slot_cell.last + 1))
             if (
                 x in rule_slots
                 and it.location
@@ -9715,6 +9855,17 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
             ck = word_keys(it.label)
             if [out.toks[t].key for t in toks[: len(ck)]] == ck:
                 readings.append(Reading(toks[len(ck) :], _span_text(out, toks[len(ck) :])))
+        elif (
+            o is not None
+            and it.table < 0
+            and (subrow := re.fullmatch(r"(\d+[A-Z]) [^—]+ — amount", it.label, re.I))
+            and (owner_cell := out.cells[out.tcell[o.start]]).table >= 0
+            and owner_cell.text.strip().casefold() == "amount"
+            and not any(tok.key == subrow[1].casefold() for tok in out.toks)
+        ):
+            # A bare column title cannot identify a lettered amount. The
+            # first value under it may belong to a different line entirely.
+            o = None
         elif o is not None:
             located.add(x)
             readings = read_slot(out, o, stop, owned, ref_neighbours.get(x, (False, False)), ids_at, values=values)
@@ -10161,6 +10312,9 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
     for key_text, val_text in extras:
         events.append(Event("extra field", "minor", "extra", key_text, "", val_text, "extra field", -1))
 
+    selections = _unmarked_claims(ref, out, claimed, used)
+    events.extend(selections)
+
     # ---- aggregation ----
     scored = [x for x, it in enumerate(items) if it.kind != "anchor"]
     n_atoms = len(scored)
@@ -10245,7 +10399,7 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
         source=ref.source,
         unscorable=ref.unscorable,
         states=states,
-        extras=len(extras),
+        extras=len(extras) + len(selections),
         ids_found=ids_found,
         ids_total=len(with_pid),
     )

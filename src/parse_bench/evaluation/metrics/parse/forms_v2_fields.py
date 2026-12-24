@@ -866,18 +866,24 @@ def _anchored_text(ref: Reference, out: Out) -> dict[int, Reading | None]:
             and len(label) > 1
             and not tokens
             and active_blank
-            and (j := _next_cell(out, ci)) == ci + 1
+            and (j := _next_cell(out, ci)) >= 0
+            and not any(g.text.strip() for g in out.cells[ci + 1 : j])
         ):
             name, sep, answer = out.cells[j].text.partition(":")
             part = word_keys(name)
             if (
                 sep
-                and len(part) == 1
-                and len(part[0]) >= 3
-                and part[0] in label
+                and 0 < len(part) < len(label)
+                and (
+                    (len(part) == 1 and len(part[0]) >= 3 and part[0] in label)
+                    or (len(part) > 1 and (label[: len(part)] == part or label[-len(part) :] == part))
+                )
                 and word_keys(answer)
                 and out.cells[j].text.strip() not in ref.page_text
-                and not any(word_keys(item.label) == part for item in ref.items)
+                and not any(
+                    word_keys(item.label) == part or (item.location and word_keys(item.location.option) == part)
+                    for item in ref.items
+                )
             ):
                 result[x] = _line_reading(out, out.cells[j], len(name) + 1)
                 continue

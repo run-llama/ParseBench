@@ -254,6 +254,8 @@ def _lettered_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
     number = r"[-+−]?\d[\d,]*\.\d{2}"
     occurrences = Counter(t.key for t in out.toks)
     packed = re.compile(rf"\b(\d+)\s+([^\s()\d][^()\d]*\([^()]+\))\s+\1A\s+({number})\s+\1B\b")
+    numbered = {it.label for it in ref.items if it.kind == "text" and re.match(r"\d+ ", it.label)}
+    recent: list[str] = []
     detached = -1
     code_pattern = re.compile(r"\s*(?:-\s+)?\**(\d+[A-Z]):?\**(?:\s+|$)")
     for ci, c in enumerate(out.cells):
@@ -261,6 +263,7 @@ def _lettered_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
         # preserve the same numbered heading for the next lettered code.
         if ci == detached or not c.text.strip():
             continue
+        recent = [*recent[-3:], c.text.strip()] if c.table < 0 else []
         row = code_pattern.match(c.text)
         if not row and c.table < 0:
             inline_title = re.match(
@@ -341,6 +344,24 @@ def _lettered_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
             named = word_keys(inline.partition("(")[0]) == caption[1:]
             if not named and len(heads) != 1:
                 continue
+            # A padded row can end in a spare column after the decimal.
+            # Require the description slot separately, in a cell or as a
+            # marked blank beside its code, before trimming that column.
+            if not named and c.col == 0 and len(labels.get(code, [])) == 1 and len(cells) >= 3:
+                y, description = labels[code][0]
+                inline_slot = bool(c.blank_parts or tail)
+                if (inline_slot or len(cells) >= 4) and word_keys(heads[0])[1:] == description:
+                    results[x] = None
+                    if (
+                        len(cells) != (3 if inline_slot else 4)
+                        or out.cells[cells[-1]].text.strip()
+                        or any(_merged_cell(out, j) for j in cells)
+                        or any(k.isdigit() for k in word_keys(tail))
+                    ):
+                        continue
+                    if inline_slot:
+                        results[y] = _line_reading(out, c, row.end())
+                    cells = cells[:-1]
             if len(cells) == 1 and re.fullmatch(number, tail):
                 results[x] = _line_reading(out, c, row.end())
                 continue
@@ -361,7 +382,21 @@ def _lettered_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
             results[x] = _line_reading(out, value, 0) if re.fullmatch(number, value.text.strip()) else None
             continue
         if word_keys(heading.partition("(")[0]) != caption:
-            continue
+            # One other numbered entry can intervene when two panels
+            # alternate. Require its exact caption, and the original full
+            # heading immediately before it, for a detached subrow ID.
+            prior = recent[:-1]
+            if prior and re.fullmatch(number, prior[-1]):
+                prior.pop()
+            if (
+                tail
+                or len(prior) < 2
+                or prior[-1] not in numbered
+                or prior[-1].startswith(code[:-1] + " ")
+                or len(labels.get(code, [])) != 1
+                or word_keys(prior[-2]) != [code[:-1], *labels[code][0][1]]
+            ):
+                continue
         # A heading and subrow can share one line. The code and amount
         # belong to that subrow. Only an explicit slot supplies a description.
         if row.start():

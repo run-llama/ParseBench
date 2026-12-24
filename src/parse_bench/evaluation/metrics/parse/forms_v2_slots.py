@@ -1434,7 +1434,9 @@ def _shared_details_blank(ref: Reference, out: Out, anchor: int, stop: list[str]
     return len(marked_rows) >= 2
 
 
-def _last_row_code(out: Out, first: int, span: int, code: str, until: list[str]) -> tuple[Reading, Reading] | None:
+def _last_row_code(
+    out: Out, first: int, span: int, code: str, until: list[str]
+) -> tuple[Reading, Reading | None] | None:
     """Split an independently scored code from the last row of a bounded multiline entry."""
     ends = [
         i
@@ -1453,7 +1455,17 @@ def _last_row_code(out: Out, first: int, span: int, code: str, until: list[str])
         return None
     labels = [i for i in range(first, end) if out.toks[i].key == code]
     cells = set(out.tcell[first:end])
-    if len(cells) > span or len(labels) > 1:
+    if len(labels) > 1:
+        # A conflicting copy between the same two anchors must not
+        # fall back to the first number. The preceding entry is intact.
+        cut = labels[0]
+        if labels == list(range(cut, end, 2)) and end == labels[-1] + 2 and len(set(out.tcell[first:cut])) <= span:
+            claims = {out.toks[j + 1].key for j in labels}
+            if len(claims) > 1 and all(k.isdecimal() for k in claims):
+                entry = list(range(first, cut))
+                return Reading(entry, _span_text(out, entry)), None
+        return None
+    if len(cells) > span:
         return None
     if not labels:
         # Without a caption require the complete printed row count and an

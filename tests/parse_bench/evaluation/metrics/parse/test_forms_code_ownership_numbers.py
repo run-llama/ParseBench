@@ -59,3 +59,28 @@ def test_numbered_checkbox_in_legend_table_owns_only_its_column() -> None:
     for wrong in ("7 [x]", "[ ]", "[___]", "[x] [ ]"):
         assert score_forms(ref, table.replace("8 [x]", wrong)).score < 1
     assert score_forms(ref, table.replace("S | [ ]", "S | [x]")).score < 1
+
+
+def test_stacked_code_number_inside_answer_cell_does_not_hide_wrong_entries() -> None:
+    labels = [f"AA{n} col. 4 — Owner code" for n in (1, 2)]
+    ref = reference_from_rules(
+        [{"type": "form_field", "label": k, "id": k, "value": ""} for k in labels],
+        locations={k: {"code_entry": True} for k in labels},
+    )
+    assert ref
+    output = (
+        "<table><tr><th></th><th>Name</th><th>Approved</th></tr>"
+        "<tr><th></th><th>Year</th><th>Owner code</th></tr>"
+        '<tr><td rowspan="2">AA1</td><td>Joe</td><td>[x]</td></tr>'
+        "<tr><td>2024</td><td><sup>4</sup> [ ]</td></tr>"
+        '<tr><td rowspan="2">AA2</td><td>Ada</td><td>[ ]</td></tr>'
+        "<tr><td>2025</td><td><sup>4</sup> ___</td></tr></table>"
+    )
+    assert score_forms(ref, output).score == 1
+    for wrong in ("[x]", "1", "[ ] 2", "4", "[ ] [x]"):
+        result = score_forms(ref, output.replace("[ ]", wrong, 1))
+        assert [e.label for e in result.events if e.charged] == labels[:1]
+    for conflict in ("<sup>3</sup>", "4", ""):
+        assert score_forms(ref, output.replace("<sup>4</sup>", conflict, 1)).score < 1
+    assert score_forms(ref, output.replace("AA1", "AA2")).score < 1
+    assert score_forms(ref, "| AA1 | Owner code |\n| 1 | 4 [x] |").score == 0

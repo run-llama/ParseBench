@@ -191,3 +191,59 @@ def test_deleting_a_zero_cannot_repair_the_neighboring_description() -> None:
         changed = score_forms(ref, line + amount)
         assert changed.score < complete.score
         assert {e.item for e in changed.events if e.charged} == {0, 1}
+
+
+def test_trailing_padding_cannot_move_a_decimal_into_a_description() -> None:
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": "12A Rebates (specify)", "value": ""},
+            {"type": "form_field", "label": "12A Rebates — amount", "value": "0.00"},
+            {"type": "form_field", "label": "12B Rebates (specify)", "value": ""},
+            {"type": "form_field", "label": "12B Rebates — amount", "value": "56.00"},
+        ]
+    )
+    assert ref
+    for desc in (" | ", " <empty></empty>"):
+        md = f"| 12 Rebates (specify) | | |\n| 12A{desc} | 0.00 | |\n| 12B{desc} | 56.00 | |"
+        assert score_forms(ref, md).score == 1
+        for wrong in (
+            md.replace("0.00", "56.00"),
+            md.replace("0.00", ""),
+            md.replace("0.00 | |", "0.00 | 8.00 |"),
+            md.replace(f"12A{desc}", "12A"),
+        ):
+            assert score_forms(ref, wrong).score < 1
+
+
+def test_amount_header_cannot_supply_a_missing_lettered_subrow() -> None:
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": "12A Rebates (specify)", "value": ""},
+            {"type": "form_field", "label": "12A Rebates — amount", "value": "0.00"},
+        ]
+    )
+    assert ref
+    output = "| Item | Notes | Amount |\n| 11 Travel | | 0.00 |\n| 12 Rebates (specify) | | |\n| 12A | | 0.00 |"
+    assert score_forms(ref, output).score == 1
+    assert 1 in {e.item for e in score_forms(ref, output.replace("12A", "13C")).events if e.charged}
+
+
+def test_numbered_item_in_another_panel_cannot_steal_a_lettered_amount() -> None:
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": "12A Rebates (specify)", "value": ""},
+            {"type": "form_field", "label": "12A Rebates — amount", "value": "0.00"},
+            {"type": "form_field", "label": "4 Tax accrued", "value": "44.00"},
+        ]
+    )
+    assert ref
+
+    def missing(output: str) -> set[int]:
+        return {e.item for e in score_forms(ref, output).events if e.charged}
+
+    text = "12 Rebates (specify)\n4 Tax accrued\n44.00\n12A\n0.00"
+    assert 1 not in missing(text)
+    assert 1 in missing(text.replace("0.00", "44.00"))
+    assert 1 in missing(text.replace("0.00", ""))
+    assert 1 in missing(text.replace("12 Rebates", "13 Rebates"))
+    assert 1 in missing(text.replace("12A", "13A"))
