@@ -642,6 +642,70 @@ def _paired_owner_readings(ref: Reference, out: Out) -> dict[int, Reading | None
     return results
 
 
+def _fragmented_record_fields(ref: Reference, out: Out) -> dict[int, Reading]:
+    """Collect characters stacked vertically between captions of a repeated record."""
+    if not ref.page_text or not any("  " in line and line.count(":") >= 3 for line in ref.page_text.splitlines()):
+        return {}
+    fields: dict[tuple[str, ...], list[tuple[int, int]]] = {}
+    for x, it in enumerate(ref.items):
+        if it.kind != "text" or it.location or it.indexed_cell or it.table >= 0:
+            continue
+        if m := re.search(r" (\d+) — ([^—]+)$", _rule_path(it)):
+            fields.setdefault(tuple(word_keys(m[2])), []).append((int(m[1]), x))
+    if not fields:
+        return {}
+    result: dict[int, Reading] = {}
+    for line, count in Counter(ref.page_text.splitlines()).items():
+        if count < 2 or line.count(":") < 3:
+            continue
+        titles = [tuple(word_keys(s)) for s in re.split(r"\s{2,}", line.strip())]
+        if len(titles) < 3 or not all(titles) or len(set(titles)) != len(titles) or titles[0] not in fields:
+            continue
+        # The first caption starts the records. Earlier parts of the page
+        # may already contain an unrelated use of a later caption.
+        hits: list[tuple[int, int]] = []
+        for ci in range(len(out.cells)):
+            keys = tuple(_cell_keys(out, ci))
+            for col, title in enumerate(titles):
+                if (hits or col == 0) and keys[: len(title)] == title:
+                    hits.append((ci, col))
+        if [col for _, col in hits] != list(range(len(titles))) * count:
+            continue
+        # Explicit record headings can contradict implicit row order.
+        _, first = fields[titles[0]][0]
+        owner = word_keys(_rule_path(ref.items[first]).rpartition(" — ")[0])
+        labels = [
+            next((word_keys(p.text) for p in reversed(out.cells[:ci]) if p.text.strip()), [])
+            for ci, _ in hits[:: len(titles)]
+        ]
+        if any(
+            len(label) >= 2 and label[-2:-1] == owner[-2:-1] and label[-1].isdigit() and label[-1] != str(number)
+            for number, label in enumerate(labels, 1)
+        ):
+            continue
+        for j, (ci, col) in enumerate(hits):
+            if col == len(titles) - 1:
+                continue
+            owners = fields.get(titles[col], [])
+            if [num for num, _ in owners] != list(range(1, count + 1)):
+                continue
+            end = hits[j + 1][0]
+            c = out.cells[ci]
+            if c.last - c.first + 1 != len(titles[col]) or _BLANK_MARK.search(c.text):
+                continue
+            if any(cell.table >= 0 for cell in out.cells[ci : end + 1]):
+                continue
+            parts = [cell for cell in out.cells[ci + 1 : end] if cell.text.strip()]
+            if len(parts) < 2 or not all(re.fullmatch(r"\s*(?:[-*]\s+:?\s*)?[^\W_]\s*", u.text) for u in parts):
+                continue
+            if any(u.first != u.last or out.toks[u.first].box for u in parts):
+                continue
+            _, x = owners[j // len(titles)]
+            ts = [u.first for u in parts]
+            result[x] = Reading(ts, "".join(out.toks[t].key for t in ts), stacked_code=True)
+    return result
+
+
 def _repeated_line_blocks(ref: Reference, out: Out) -> dict[int, Reading | None]:
     """Match adjacent caption cycles with explicit ordinals under separate headings."""
     rows: dict[str, list[tuple[int, tuple[str, ...], int]]] = {}
@@ -1832,6 +1896,7 @@ RECORDS_READERS = (
     _continuation_areas,
     _section_form_slots,
     _repeated_row_ids,
+    _fragmented_record_fields,
     _repeated_line_blocks,
     _numbered_cjk_readings,
     _printed_id_columns,

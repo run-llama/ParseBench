@@ -93,7 +93,7 @@ def legend_slots(ref: Reference, out: Out) -> dict[int, tuple[int, int]]:
                         hits.append(ci)
                 if hits:
                     results[x] = (hits[0], 0) if len(hits) == 1 else (-1, 0)
-            elif ref.items[x].kind == "text" and _isdigits(keys[0]):
+            elif _isdigits(keys[0]):
                 # A numeric ID is printed only once, in the first
                 # applicable data cell under the matching header.
                 cols = []
@@ -108,6 +108,14 @@ def legend_slots(ref: Reference, out: Out) -> dict[int, tuple[int, int]]:
                     continue
                 ci = row[cols[0]]
                 words = _cell_keys(out, ci)
+                if ref.items[x].kind == "box":
+                    # An optional printed field number can precede the
+                    # single checkbox under its matching column heading.
+                    cell = out.cells[ci]
+                    marks = [t for t in range(cell.first, cell.last + 1) if out.toks[t].box]
+                    matched = len(marks) == 1 and marks[0] == cell.last and words in ([], keys[:1])
+                    results[x] = (ci if matched else -1, 0)
+                    continue
                 first = next((r[cols[0]] for r in grid[1:] if out.cells[r[cols[0]]].text.strip()), -1)
                 prefix = ci == first and words[:1] == keys[:1] and (len(words) > 1 or "[__" in out.cells[ci].text)
                 results[x] = (ci, int(prefix))

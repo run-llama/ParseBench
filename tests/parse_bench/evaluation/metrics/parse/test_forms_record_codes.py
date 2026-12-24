@@ -136,3 +136,30 @@ def test_omitted_followup_cannot_borrow_a_near_duplicate_question() -> None:
     assert score_forms(ref, first + last.replace("[___]", "2017")).score < 1
     swapped = first.replace("part a", "part b") + last.replace("part b", "part a")
     assert score_forms(ref, swapped).score < 1
+
+
+def test_separated_digits_require_complete_repeated_caption_order() -> None:
+    fields = [
+        {"type": "form_field", "label": f"Unit {i} — {key}", "value": val}
+        for i, (prefix, code) in enumerate([("000", "AB"), ("309", "CD"), ("", "")], 1)
+        for key, val in [("Prefix", prefix), ("Group", code), ("Location", "")]
+    ]
+    ref = reference_from_rules(fields)
+    assert ref
+    ref.page_text = "Prefix :  Group :  Location :\n" * 3
+    first = "**Prefix**\n- : 0\n- : 0\n- : 0\nGroup:\nA\nB\nLocation: [___]\n"
+    second = "Prefix:\n3\n0\n9\nGroup:\nC\nD\nLocation: [___]\n"
+    third = "Prefix: [___]\nGroup: [___]\nLocation: [___]"
+    out = first + second + third
+    assert score_forms(ref, out).score == 1
+    for wrong in (
+        out.replace("- : 0\n", "", 1),
+        out.replace("- : 0", "- : 1", 1),
+        out.replace("3\n0\n9", "3\n0\n9\n1"),
+        out.replace("C\nD", "A\nB"),
+        second + first + third,
+        "Unit 2\n" + first + "Unit 1\n" + second + third,
+        out.replace("Prefix: [___]", "Prefix:\n0\n0\n0"),
+        out.replace("Group:\nA", "A"),
+    ):
+        assert score_forms(ref, wrong).score < 1

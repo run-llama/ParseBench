@@ -2837,6 +2837,7 @@ class Reading:
     after_blank: bool = False  # follows a blank marker ([___]) in its cell, no digit outside a (hint)
     exact: bool = False  # past printed instructions: taken only when it reads the value exactly (ok)
     date_order: str = ""  # explicit unit labels interleaved with a whole date
+    stacked_code: bool = False  # individual characters bounded by printed record captions
     token_fragment: bool = False  # the answer shares a token with a printed caption or a sibling digit
     padding_only: bool = False  # prose fills a merged cell with no separate answer cell
 
@@ -5563,20 +5564,23 @@ def _repeated_id_reading(ref: Reference, out: Out, occ: list[Occ | None], x: int
     return matches[0] if len(matches) == 1 else None
 
 
-def _rule_subfield_reading(it: Item, out: Out) -> Reading | None:
+def _rule_subfield_reading(it: Item, out: Out) -> tuple[bool, Reading | None]:
     """Read an explicit section/column path from a flattened form block.
 
     A unique section heading owns numbered subfields until the next section.
     A standalone subfield ID must be followed by a numeric value cell; prose
-    and duplicate sections remain ambiguous. Expected answers are not consulted.
+    and duplicate sections remain ambiguous. The flag prevents fallback to
+    a bare heading when the output distinguishes numbered code entries.
     """
     path = re.fullmatch(r"([A-Za-z]+[0-9]+) col\. ([0-9]+) — (.+)", it.label)
     if path is None:
-        return None
+        return False, None
+    code = bool(it.location and it.location.code_entry)
     heading = word_keys(f"{path[1]} {path[3]}")
     heads = [i for i, c in enumerate(out.cells) if c.table < 0 and word_keys(c.text) == heading]
     if len(heads) != 1:
-        return None
+        return code and bool(heads), None
+    numbered = False
     matches: list[Reading] = []
     for i in range(heads[0] + 1, len(out.cells)):
         cell = out.cells[i]
@@ -5584,12 +5588,25 @@ def _rule_subfield_reading(it: Item, out: Out) -> Reading | None:
         if cell.table >= 0 or (keys and re.fullmatch(r"[a-z]+[0-9]+", keys[0])):
             break
         field = _FIELD_LINE.match(cell.text)
+        if field and field["key"].strip().isdigit():
+            numbered = True
         if field is not None and word_keys(field["key"]) == [path[2]]:
-            toks = [t for t in _cell_tokens(out, i) if out.toks[t].start >= field.start("val")]
+            # A selected glyph in a code field is itself a claim.
+            raw = range(cell.first, cell.last + 1) if code else _cell_tokens(out, i)
+            toks = [t for t in raw if out.toks[t].box or out.toks[t].start >= field.start("val")]
             matches.append(Reading(toks, _span_text(out, toks)))
         elif keys[:1] == [path[2]] and (m := re.fullmatch(r"\d+\s+([-+−]?\d[\d.]*|\[_{2,}\])\s+,00\s*", cell.text)):
             tokens = [t for t in _cell_tokens(out, i) if m.start(1) <= out.toks[t].start < m.end(1)]
             matches.append(Reading(tokens, m[1]))
+        elif (
+            code
+            and keys[:1] == [path[2]]
+            and re.fullmatch(rf"\s*\d+\s+(?:\[_{{2,}}\]|[{CHECKED_CHARS}{UNCHECKED_CHARS}]|\d+)\s*", cell.text)
+        ):
+            # A numbered marker can omit its colon. The next numbered
+            # amount is a separate field, not a continuation of this one.
+            toks = list(range(cell.first + 1, cell.last + 1))
+            matches.append(Reading(toks, _span_text(out, toks)))
         elif keys == [path[2]]:
             following = next((j for j in range(i + 1, len(out.cells)) if out.cells[j].last >= out.cells[j].first), -1)
             if following < 0 or out.cells[following].table >= 0:
@@ -5597,7 +5614,7 @@ def _rule_subfield_reading(it: Item, out: Out) -> Reading | None:
             toks = _cell_tokens(out, following)
             if toks and all(_isdigits(out.toks[t].key) for t in toks):
                 matches.append(Reading(toks, _span_text(out, toks)))
-    return matches[0] if len(matches) == 1 else None
+    return code and (numbered or bool(matches)), matches[0] if len(matches) == 1 else None
 
 
 def _numbered_choice_cell(label: str, out: Out) -> int | None:
@@ -8204,7 +8221,7 @@ def _rule_table_slots(ref: Reference, out: Out) -> tuple[dict[int, int], set[int
                 continue
         if x in slots:
             continue
-        if out.grids and not it.location and not it.indexed_cell:
+        if out.grids and (not it.location or it.location.code_entry) and not it.indexed_cell:
             path = _rule_path(it)
             if it.kind == "text" and (paired := _paired_id_slot(out, path)) is not None:
                 slots[x], id_tokens[x] = paired, 0
@@ -8810,13 +8827,22 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
     )
 
     code_marks: set[int] = set()
+    code_slots: dict[int, list[int]] = {}
 
     def judge(x: int, it: Item, o: Occ | None, readings: list[Reading]) -> tuple[int, Verdict, Reading]:
         """The most favourable reading of item ``x`` among ``readings``: (severity rank, verdict, reading)."""
         # most favourable reading among the candidates
         best: tuple[int, Verdict, Reading] | None = None
-        if it.location and it.location.code_entry and it.kind == "text" and it.value is None and o:
-            positions = _code_entry_tokens(out, o, it.label, used)
+        if it.location and it.location.code_entry and it.kind == "text" and it.value is None:
+            positions = code_slots.get(x)
+            if positions is None:
+                positions = _code_entry_tokens(out, o, it.label, used) if o else []
+            elif not any(out.toks[t].box == 1 for t in positions):
+                # Longer answers, including ordinary empty markers like N/A,
+                # retain the usual text comparison.
+                code_words = [out.toks[t].key for t in positions if not out.toks[t].box]
+                if not all(k.isdigit() for k in code_words) and not (len(code_words) == 1 and len(code_words[0]) == 1):
+                    positions = [t for t in positions if out.toks[t].box]
             code_marks.update(j for j in positions if out.toks[j].box)
             if any(out.toks[j].box != 2 for j in positions):
                 code_reading = Reading(positions, _span_text(out, positions))
@@ -8867,6 +8893,10 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
                 ):
                     continue
             words = [t for t in rd.toks if not out.toks[t].box]
+            # Individually transcribed characters inside a code belong to the
+            # answer even when their concatenation resembles a cents mask.
+            if rd.stacked_code and it.value is None:
+                return SEV_ORDER["critical"], Verdict("critical", "invented value"), rd
             keys = word_keys(rd.text) if rd.token_fragment else [out.toks[t].key for t in words]
             variants.append((rd, keys, rd.text))
             # A date can precede a signature on the same ruled line.
@@ -9321,7 +9351,9 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
             continue
         readings: list[Reading] = []
         o = occ[x]
-        subfield = _rule_subfield_reading(it, out) if ref.source == "rules" and it.kind == "text" else None
+        required, subfield = False, None
+        if ref.source == "rules" and it.kind == "text":
+            required, subfield = _rule_subfield_reading(it, out)
         amount = _amount_reading(it, out)
         if amount is None and ref.source == "rules" and it.kind == "text":
             amount = _range_total(it, out)
@@ -9337,11 +9369,18 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
         elif subfield is not None:
             located.add(x)
             readings = [subfield]
+            if it.location and it.location.code_entry:
+                code_slots[x] = subfield.toks
+        elif required:
+            o = None
         elif x in column_cells:
             if x in id_tokens and it.kind == "sig":
                 o = None
             located.add(x)
             toks = _cell_tokens(out, column_cells[x])
+            if it.location and it.location.code_entry and x in rule_slots:
+                code_cell = out.cells[column_cells[x]]
+                code_slots[x] = list(range(code_cell.first, code_cell.last + 1))
             if (
                 x in rule_slots
                 and it.location
