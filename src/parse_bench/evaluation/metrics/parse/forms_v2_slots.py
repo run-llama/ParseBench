@@ -800,7 +800,7 @@ def _period_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
             ):
                 continue
             for index, row in enumerate(grid):
-                if not row or row[0] < 0 or (index and out.cells[row[0]].text.strip()):
+                if not row or row[0] < 0 or (index and row[0] != stub and out.cells[row[0]].text.strip()):
                     break
                 for col, ci in enumerate(row[1:], 1):
                     if ci < 0 or _cell_keys(out, ci)[:1] != [period]:
@@ -808,7 +808,7 @@ def _period_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
                     cell = out.cells[ci]
                     duplicate = y in results or x in results
                     results[y] = results[x] = None
-                    year = re.match(r"\s*\w+\s+(\d{4}|\[_{2,}\])", cell.text)
+                    year = re.match(r"\s*\w+(?:\s+(?:year|yr)[:.]?)?\s+(\d{4}|\[_{2,}\])", cell.text, re.I)
                     if duplicate or not year:
                         continue
                     target = cell
@@ -820,17 +820,30 @@ def _period_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
                         if (
                             len(below) != len(row)
                             or -1 in below
-                            or out.cells[below[0]].text.strip()
+                            or (below[0] != stub and out.cells[below[0]].text.strip())
                             or _merged_cell(out, ci)
                             or _merged_cell(out, below[col])
                         ):
                             continue
                         target = out.cells[below[col]]
                         start = 0
-                    amount = re.fullmatch(r"\s*([$£€])\s*([-+−]?\d[\d,.]*|\[_{2,}\])\s*", target.text[start:])
+                    amount = re.fullmatch(
+                        r"\s*(?:amount[:.]?\s*)?([$£€])\s*([-+−]?\d[\d,.]*|\[_{2,}\])\s*",
+                        target.text[start:],
+                        re.I,
+                    )
                     if not amount or amount[1] != unit:
                         continue
-                    results[y] = Reading([] if year[1].startswith("[") else [cell.first + 1], year[1])
+                    yr_toks = (
+                        []
+                        if year[1].startswith("[")
+                        else [
+                            t
+                            for t in range(cell.first, cell.last + 1)
+                            if year.start(1) <= out.toks[t].start < year.end(1)
+                        ]
+                    )
+                    results[y] = Reading(yr_toks, year[1])
                     results[x] = _line_reading(out, target, start + amount.start(2))
     return results
 
@@ -854,10 +867,17 @@ def _ordered_grid_readings(ref: Reference, out: Out) -> dict[int, Reading | None
 
     sections: dict[int, list[str]] = {}
     if named:
+        owner_set = {tuple(word_keys(o)) for _, o, _ in named}
         heading: list[str] = []
         for c in out.cells:
-            if c.table < 0 and c.text.startswith("#"):
-                heading = word_keys(c.text)
+            if c.table < 0:
+                if c.text.startswith("#"):
+                    heading = word_keys(c.text)
+                else:
+                    ks = word_keys(c.text)
+                    tail = ks[1:] if ks and _isdigits(ks[0]) else ks
+                    if tuple(tail) in owner_set:
+                        heading = ks
             elif c.table >= 0:
                 sections[c.table] = heading
     results: dict[int, Reading | None] = {}
@@ -920,9 +940,13 @@ def _ordered_grid_readings(ref: Reference, out: Out) -> dict[int, Reading | None
                 for row in grid[1:]:
                     if not row or row[0] < 0 or _cell_keys(out, row[0])[: len(caption)] != caption:
                         continue
+                    named_pairs = [
+                        (key, ci) for key, ci in zip(top[1:], row[1:], strict=True) if key or out.cells[ci].text.strip()
+                    ]
+                    named_keys = [key for key, _ in named_pairs]
                     if (
-                        len(cols) != width
-                        or set(top[1:]) != cols.keys()
+                        len(cols) != len(named_pairs)
+                        or set(named_keys) != cols.keys()
                         or (section and section != word_keys(owner))
                         or len(row) != len(top)
                         or -1 in row
@@ -930,7 +954,7 @@ def _ordered_grid_readings(ref: Reference, out: Out) -> dict[int, Reading | None
                     ):
                         results.update({xs[0]: None for xs in cols.values()})
                         continue
-                    for key, ci in zip(top[1:], row[1:], strict=True):
+                    for key, ci in named_pairs:
                         x = cols[key][0]
                         if x in targets:
                             results[x] = None
@@ -3697,6 +3721,7 @@ def structured_readings(
         _lettered_rows(ref, out),
         _numbered_date_readings(ref, out),
         _ordinal_table_readings(ref, out),
+        _inline_swapped_code_readings(ref, out),
     ):
         for x, reading in proposal.items():
             if x not in results or results[x] == reading:
@@ -3774,3 +3799,98 @@ def _unit_date_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
             for x, values in zip(xs, dates, strict=True):
                 result[x] = values[unit]
     return result
+
+
+def _inline_swapped_code_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
+    """Match '[Line ]8521 Advertising' to printed '<Caption> 8521 <value|[___]>' lines or table rows."""
+    rules: list[tuple[int, str, list[str]]] = []
+    for x, it in enumerate(ref.items):
+        if it.kind != "text" or it.location or it.indexed_cell or it.table >= 0:
+            continue
+        m = re.fullmatch(r"(?:Line\s+)?(\d{4,5})\s+(.+)", it.label, re.I)
+        if not m or " — " in m[2]:
+            continue
+        cap = word_keys(m[2])
+        if not cap:
+            continue
+        rules.append((x, m[1], cap))
+    if not rules:
+        return {}
+    code_counts = Counter(code for _, code, _ in rules)
+    slot_re = re.compile(
+        r"(?:^|\s)(?:\*\*)?(\d{4,5})(?:\*\*)?\s+(?:[$£€]\s*)?"
+        r"(\[_{2,}\]|[-+−]?\d+(?:[.,]\d+)*(?:\s*%)?)\s*$"
+    )
+    prose_re = re.compile(r"^(?:report|enter|see|add|if|note|for|do not|line\s+\d+)\b", re.I)
+    # Each candidate: (prefix_keys, Reading)
+    candidates: dict[str, list[tuple[list[str], Reading]]] = {}
+
+    # 1. Non-table lines: '<Caption> 8521 1,457.29' or '<Caption> 8590 [___]'
+    for c in out.cells:
+        if c.table >= 0:
+            continue
+        text = c.text.strip()
+        if not text or text.startswith("#") or prose_re.match(text):
+            continue
+        m = slot_re.search(text)
+        if not m or m[1] not in code_counts:
+            continue
+        prefix_keys = word_keys(text[: m.start(1)])
+        if not prefix_keys:
+            continue
+        val_str = m[2].strip()
+        if val_str.startswith("["):
+            rd = Reading([], val_str)
+        else:
+            val_off = c.text.rindex(m[2])
+            toks = [t for t in range(c.first, c.last + 1) if val_off <= out.toks[t].start < val_off + len(m[2])]
+            rd = Reading(toks, val_str)
+        candidates.setdefault(m[1], []).append((prefix_keys, rd))
+
+    # 2. Table rows: <td>Advertising</td><td>8521</td><td>1,457.29</td>
+    for grid in out.grids:
+        for row in grid:
+            for c_i in range(1, len(row) - 1):
+                ci_code = row[c_i]
+                ci_val = row[c_i + 1]
+                ci_cap = row[c_i - 1]
+                if ci_code < 0 or ci_val < 0 or ci_cap < 0:
+                    continue
+                if ci_code == ci_cap or ci_code == ci_val:
+                    continue
+                code_txt = out.cells[ci_code].text.strip().strip("*")
+                if code_txt not in code_counts:
+                    continue
+                prefix_keys = _cell_keys(out, ci_cap)
+                if not prefix_keys:
+                    continue
+                val_cell = out.cells[ci_val]
+                val_txt = val_cell.text.strip()
+                if not val_txt or re.fullmatch(r"\[_{2,}\]", val_txt):
+                    rd = Reading([], val_txt)
+                elif re.fullmatch(r"(?:[$£€]\s*)?[-+−]?\d+(?:[.,]\d+)*(?:\s*%)?", val_txt):
+                    rd = _line_reading(out, val_cell, 0)
+                else:
+                    continue
+                candidates.setdefault(code_txt, []).append((prefix_keys, rd))
+
+    results: dict[int, Reading | None] = {}
+    for x, code, cap in rules:
+        if code_counts[code] != 1:
+            continue
+        hits = candidates.get(code, [])
+        if len(hits) != 1:
+            continue
+        prefix_keys, rd = hits[0]
+        pos = 0
+        matched = 0
+        for kw in cap:
+            try:
+                pos = prefix_keys.index(kw, pos) + 1
+                matched += 1
+            except ValueError:
+                break
+        if matched < min(len(cap), 2) or (len(cap) >= 3 and matched < len(cap) * 0.6):
+            continue
+        results[x] = rd
+    return results
