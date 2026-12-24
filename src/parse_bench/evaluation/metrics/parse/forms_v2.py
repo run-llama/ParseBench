@@ -775,6 +775,7 @@ class FieldLocation:
     body_rows: int = 0
     line_of: str = ""  # shared printed caption for consecutive unlabelled lines of one entry
     part_of: str = ""  # complete printed caption shared by the digit groups of one input
+    code_entry: bool = False  # a short text code printed in a checkbox-sized cell
     shared_signature: bool = False  # a separately signed area shares this date caption
     exclusive_pair: str = ""  # two widget appearances of the same single-valued control
     blank_tail: int = 0  # count of completely empty final rows on the printed form
@@ -2541,7 +2542,10 @@ def _copies(ref: Reference, out: Out, x: int, placed: Occ, used: list[bool], occ
         if o.q >= 1 - 1e-9
         and (o.start, o.end) != (placed.start, placed.end)
         and not any(used[y] for y in range(o.start, o.end + 1))
-        and _field_line(out, o, used, len(full))
+        and (
+            _field_line(out, o, used, len(full))
+            or (loc and loc.code_entry and _code_entry_tokens(out, o, ref.items[x].label, used))
+        )
     ]
 
     # Some forms print one caption over separate date and signature
@@ -4359,6 +4363,63 @@ def _compare_value(
 # ---------------------------------------------------------------------------
 # Boxes
 # ---------------------------------------------------------------------------
+
+
+def _code_entry_tokens(out: Out, o: Occ, label: str, used: list[bool]) -> list[int]:
+    """Locate the code and any competing marks in one printed response area."""
+    ci = out.tcell[o.start]
+    if ci != out.tcell[o.end] or _span_keys(out, o) != word_keys(label):
+        return []
+    cell = out.cells[ci]
+
+    def entry(tokens: list[int]) -> list[int]:
+        # Marks can accompany a typed answer. Keep them together, but
+        # stop if another prompt shares the cell.
+        if any(used[j] for j in tokens):
+            return []
+        if all(out.toks[j].box or out.toks[j].key.isdigit() or len(out.toks[j].key) == 1 for j in tokens):
+            return tokens
+        return []
+
+    if cell.first < o.start or cell.last > o.end:
+        leading = list(range(cell.first, o.start))
+        if leading:
+            first = out.toks[leading[-1]]
+            gap = cell.text[first.end : out.toks[o.start].start]
+            # A leading list number ("1. Code") does not fill the slot.
+            if not first.box and (gap.strip() or _BLANK_MARK.search(cell.text)):
+                return []
+        return entry(leading + list(range(o.end + 1, cell.last + 1)))
+    if _BLANK_MARK.search(cell.text):
+        return []
+    if cell.table < 0:
+        # A detached mark can belong to the following option. Require
+        # a two-line paragraph delimited on both sides.
+        if ci + 1 >= len(out.cells) or out.cells[ci + 1].table >= 0:
+            return []
+        if any(out.cells[j].text.strip() for j in (ci - 1, ci + 2) if 0 <= j < len(out.cells)):
+            return []
+        target = ci + 1
+    else:
+        grid = out.grids[cell.table]
+        row = grid[cell.row]
+        if _merged_cell(out, ci):
+            return []
+        if len(grid) == 1 and len(row) % 2 == 0 and cell.col % 2 == 0:
+            # Alternating caption/answer pairs in one row.
+            if not all(j >= 0 and _cell_tokens(out, j) and used[out.cells[j].first] for j in row[::2]):
+                return []
+            target = row[cell.col + 1]
+        elif cell.row == 0 and len(grid) == 2 and len(row) == len(grid[1]) and _header_row(out, cell, used):
+            if any(j < 0 or any(used[t] for t in _cell_tokens(out, j)) for j in grid[1]):
+                return []
+            target = grid[1][cell.col]
+        else:
+            return []
+        if target < 0 or _merged_cell(out, target):
+            return []
+    answer = out.cells[target]
+    return entry(list(range(answer.first, answer.last + 1)))
 
 
 def _stacked_binary_marks(ref: Reference, out: Out, occ: list[Occ | None]) -> dict[int, int]:
@@ -8748,10 +8809,18 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
         [_cell_keys(out, i) for i, c in enumerate(out.cells) if re.match(r"[ #*]*\d", c.text)] if repeated else []
     )
 
+    code_marks: set[int] = set()
+
     def judge(x: int, it: Item, o: Occ | None, readings: list[Reading]) -> tuple[int, Verdict, Reading]:
         """The most favourable reading of item ``x`` among ``readings``: (severity rank, verdict, reading)."""
         # most favourable reading among the candidates
         best: tuple[int, Verdict, Reading] | None = None
+        if it.location and it.location.code_entry and it.kind == "text" and it.value is None and o:
+            positions = _code_entry_tokens(out, o, it.label, used)
+            code_marks.update(j for j in positions if out.toks[j].box)
+            if any(out.toks[j].box != 2 for j in positions):
+                code_reading = Reading(positions, _span_text(out, positions))
+                return SEV_ORDER["critical"], Verdict("critical", "invented value"), code_reading
         variants: list[tuple[Reading, list[str], str]] = []
         ids = _printed_ids(it, out, o)
         inserted_answer = False
@@ -9539,6 +9608,8 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
     # ---- boxes ----
     el = _box_elements(out, occ, ref)
     claimed = [False] * len(out.toks)
+    for pos in code_marks:
+        claimed[pos] = True
     bound_marks = _coded_instruction_marks(ref, out)
     crosses = {m for m in bound_marks.values() if m >= 0 and out.toks[m].key == "x"}
     # Preserve coverage for a located caption whose instruction lacks a
