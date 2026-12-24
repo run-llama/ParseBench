@@ -17,7 +17,10 @@ def test_repeated_row_numbers_are_not_answers_or_evidence_for_a_missing_row() ->
     md = "<table>" + header + "".join(rows) + "</table>"
     assert score_forms(ref, md).score == 1
     assert score_forms(ref, md.replace(rows[1], rows[0])).score < 1
-    assert score_forms(ref, md.replace("2 [___]", "2 4521", 1)).score < 1
+    for old, new, idx in (("2 [___]", "2 4521", 3), ("1 [___]<br>", "1 2026<br>", 1)):
+        result = score_forms(ref, md.replace(old, new, 1))
+        assert [(e.item, e.kind) for e in result.events] == [(idx, "invented value")]
+    assert score_forms(ref, md.replace("2 [___]", "1 4521", 1)).score < 1
     assert score_forms(ref, md.replace("<td></td>", "<td>extra</td>", 1)).score < 1
 
 

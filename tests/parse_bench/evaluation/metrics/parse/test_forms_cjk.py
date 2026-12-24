@@ -81,3 +81,23 @@ def test_page_number_under_an_empty_form_cannot_supply_a_missing_amount() -> Non
     ref = reference_from_rules([{"type": "form_field", "label": "第8行 费用", "value_type": "text", "value": "1.00"}])
     assert ref
     assert score_forms(ref, "费用\n8\n1").score < 1
+
+
+def test_invalid_phonetic_text_does_not_hide_the_name_below_a_line_break() -> None:
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": "2 申請人1 (5) 氏名（署名）", "value_type": "signature", "value": True},
+            {"type": "form_field", "label": "2 申請人1 (5) フリガナ", "value_type": "text", "value": "イノウエ"},
+        ]
+    )
+    assert ref
+    text = (
+        "<table><tr><td>2 申請人</td><td>(5) 氏名 (署名)</td>"
+        "<td>フリガナ <span>Wrong</span><br/>井上</td><td>フリガナ モリ<br/>森</td></tr></table>"
+    )
+    assert {e.item for e in score_forms(ref, text).events if e.item >= 0} == {1}
+    erased = text.replace("Wrong", "イノウエ").replace("井上", "[___]")
+    assert {e.item for e in score_forms(ref, erased).events if e.item >= 0} == {0}
+    for wrong in ("[___]", "", "イノウエ"):
+        assert 0 in {e.item for e in score_forms(ref, text.replace("井上", wrong)).events}
+    assert 0 in {e.item for e in score_forms(ref, text.replace("<br/>", " ")).events}

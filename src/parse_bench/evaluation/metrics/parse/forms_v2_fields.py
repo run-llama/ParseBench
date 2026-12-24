@@ -414,12 +414,55 @@ def _mail_pair(ref: Reference, out: Out, ci: int, start: int) -> tuple[Reading |
     return first, last
 
 
-def _anchored_text(ref: Reference, out: Out) -> dict[int, Reading | None]:
-    """Read an explicit field between two printed labels, or within a unique section."""
+def _numbered_owner_inputs(ref: Reference, out: Out) -> dict[int, Reading | None]:
+    """A numbered input can put the owner in parentheses before or after the response."""
     result: dict[int, Reading | None] = {}
     for x, it in enumerate(ref.items):
         loc = it.location
-        if loc and loc.inline:
+        if it.kind != "text" or not loc or not loc.anchor or loc.option != it.label:
+            continue
+        owner = re.fullmatch(r"(\d+)\.\s*\(([^()]+)\)", it.label)
+        if not owner:
+            continue
+        number, name = owner[1], re.escape(owner[2])
+        title = word_keys(loc.anchor)
+        # Another numbered prompt closes the current slot, including
+        # when both people share a single line of output.
+        entry = re.compile(
+            rf"(?<!\w)(?:{number}\.\s*([^()]*)\({name}\)|\({number}\.\s*{name}\))"
+            r"([^()]*?)(?=\s+\d+\.\s*[^()]*\(|$)",
+            re.I,
+        )
+        active = False
+        for ci, c in enumerate(out.cells):
+            if c.table >= 0 or c.text.startswith("#"):
+                active = False
+            if c.table >= 0:
+                continue
+            keys = _cell_keys(out, ci)
+            active |= any(keys[j : j + len(title)] == title for j in range(len(keys) - len(title) + 1))
+            if not active:
+                continue
+            for hit in entry.finditer(c.text.replace("*", " ").replace(":", " ")):
+                sides = [j for j in (1, 2) if hit[j] and hit[j].strip()]
+                if x in result or len(sides) > 1:
+                    result[x] = None
+                elif sides:
+                    part = sides[0]
+                    if answer := _explicit_slot(out, c, hit.start(part), hit[part]):
+                        if not answer.toks and hit.end() == len(c.text) and _following_fragment(out, ci):
+                            result[x] = None
+                        else:
+                            result[x] = answer
+    return result
+
+
+def _anchored_text(ref: Reference, out: Out) -> dict[int, Reading | None]:
+    """Read an explicit field between two printed labels, or within a unique section."""
+    result = _numbered_owner_inputs(ref, out)
+    for x, it in enumerate(ref.items):
+        loc = it.location
+        if x in result or (loc and loc.inline):
             continue
         if (
             it.kind != "text"

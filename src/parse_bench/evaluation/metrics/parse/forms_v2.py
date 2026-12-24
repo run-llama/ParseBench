@@ -440,6 +440,7 @@ class Cell:
     blank_tag: bool = False  # standalone empty tag before markup cleanup
     blank_input: bool = False  # explicit HTML text control after its caption
     image_stub: bool = False  # standalone Markdown crop with a generic alternative text
+    line_break: int = -1  # offset of a single HTML line break in the cleaned table cell
 
 
 @dataclass
@@ -718,6 +719,10 @@ def read_output(
     for ci, cell in enumerate(cells):
         raw = cell.text
         cell.text = clean_text(raw)
+        if cell.table >= 0 and "<" in raw and (br := _BR.search(raw)) and not _BR.search(raw, br.end()):
+            left = clean_text(raw[: br.start()])
+            if cell.text.startswith(left + " "):
+                cell.line_break = len(left)
         if "![" in raw and (image := _IMAGE.fullmatch(raw.strip())):
             cell.image_stub = image[1].strip().casefold() in {"picture", "image", "figure"}
         cell.blank_input = cell.text.rstrip().endswith("[___]") and "<" in raw and bool(_TEXT_CONTROL.search(raw))
@@ -5379,10 +5384,10 @@ def _repeated_id_reading(ref: Reference, out: Out, occ: list[Occ | None], x: int
         and o.end + 1 < c.last
         and out.toks[o.end + 1].key == keys[0]
     ):
-        tail = c.text[out.toks[o.end].end :]
+        code_and_value = c.text[out.toks[o.end].end :]
         form = [*keys[1:], keys[0]]
         if (
-            re.fullmatch(r"[*)\s]*:\s*[A-Z]\d{1,3}\s+(?:\d+|(?:\d\s+)+\d)\s*", tail)
+            re.fullmatch(r"[*)\s]*:\s*[A-Z]\d{1,3}\s+(?:\d+|(?:\d\s+)+\d)\s*", code_and_value)
             and sum(word_keys(line) == form for line in ref.page_text.splitlines()) == 1
             and sum(t.key == keys[0] for t in out.toks) == 1
             and sum(_cell_keys(out, ci)[: len(keys) - 1] == keys[1:] for ci in range(len(out.cells))) == 1
@@ -8655,6 +8660,19 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
             # with that literal so trailing answers remain visible.
             if rd.padding_only and it.printed_value_prefix:
                 continue
+            # A digit at the end of an entry can merge with the first
+            # word of an adjacent instruction. Require the complete caption
+            # and the remaining clause to be contiguous in the source.
+            if rd.padding_only and o and o.q >= CLEAN_Q and ref.page_text:
+                cell = out.cells[out.tcell[o.end]]
+                caption_prefix = " " + " ".join(t.key for t in out.toks[o.start : o.end + 1]) + " "
+                clause = [t.key for t in out.toks[o.end + 1 : cell.last + 1]]
+                if caption_prefix + " ".join(clause) + " " not in form and any(
+                    (joined := re.fullmatch(r"\d+([^\W\d_]{3,})", key))
+                    and caption_prefix + joined[1] + " " + " ".join(clause[i + 1 :]) + " " in form
+                    for i, key in enumerate(clause[:-6])
+                ):
+                    continue
             words = [t for t in rd.toks if not out.toks[t].box]
             keys = word_keys(rd.text) if rd.token_fragment else [out.toks[t].key for t in words]
             variants.append((rd, keys, rd.text))

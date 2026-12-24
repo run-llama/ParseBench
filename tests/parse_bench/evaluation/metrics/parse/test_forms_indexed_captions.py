@@ -99,3 +99,24 @@ def test_spaced_digits_belong_to_code_before_name() -> None:
     assert not errors(fields, md)
     assert 0 in errors(fields, md.replace("1 2", "2 1"))
     assert 1 in errors(fields, md.replace("Example", "Another"))
+
+
+def test_wrong_period_does_not_take_the_amount_from_the_neighboring_period() -> None:
+    data = [("Jan", "90"), ("Feb", "27"), ("Mar", "36"), ("Apr", "45")]
+    fields = [
+        pair
+        for j, (month, value) in enumerate(data, 1)
+        for pair in ((f"Salary — Month of ({j})", month + " 2025"), (f"Salary gross — {month} 2025", value))
+    ]
+    text = (
+        "| Salary gross history | | | |\n"
+        "| Month of Jan 2025 | 90 | Month of Mar 2025 | 36 |\n"
+        "| Month of Feb 2025 | 27 | Month of Apr 2025 | 45 |"
+    )
+    assert not errors(fields, text)
+    assert set(errors(fields, text.replace("Jan", "May"))) == {0}
+    assert set(errors(fields, text.replace("Feb", "Apr"))) == {2}
+    assert set(errors(fields, text.replace("90", "36"))) == {1}
+    swapped = text.replace("90", "36").replace("Mar 2025 | 36", "Mar 2025 | 90")
+    assert set(errors(fields, swapped)) == {1, 5}
+    assert errors(fields, text + "\n\n" + swapped)

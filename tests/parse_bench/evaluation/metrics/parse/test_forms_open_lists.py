@@ -101,6 +101,7 @@ def test_colspan_padding_cannot_hide_entry_before_an_adjacent_printed_instructio
     md = f'<table><tr><td colspan="3">{caption}<br/>{instruction}</td></tr></table>'
     assert score_forms(ref, md).score == 1
     assert score_forms(ref, md.replace(instruction, "Approved 18.06.2026 " + instruction)).score < 1
+    assert score_forms(ref, md.replace(instruction, "Approved 18.06.2026" + instruction)).score < 1
 
 
 def test_multiline_address_requires_an_uninterrupted_table_tail() -> None:

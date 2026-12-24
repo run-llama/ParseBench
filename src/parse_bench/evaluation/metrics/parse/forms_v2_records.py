@@ -817,6 +817,16 @@ def _numbered_cjk_readings(ref: Reference, out: Out) -> dict[int, Reading | None
                 c = out.cells[row[start + int(owner[2]) - 1]]
                 text = c.text
                 # Resolve subfields inside a single owner's cell by printed units or component order.
+                # A line break can preserve the name's slot even if the
+                # phonetic transcription above it contains the wrong script.
+                if (
+                    c.line_break > 0
+                    and (field == "フリガナ" or word_keys(caption) == word_keys(owner[5]))
+                    and (phonetic := re.fullmatch(r"\s*フリガナ\s+(\S.*?)\s*", text[: c.line_break]))
+                    and (name := re.compile(r"\s*([一-鿿][一-鿿ぁ-ヿ ]*|\[_{2,}\]|)\s*").fullmatch(text, c.line_break))
+                ):
+                    record(x, c, phonetic if field == "フリガナ" else name)
+                    continue
                 if (m := re.fullmatch(r"\s*フリガナ\s+([ァ-ヿー ]+?)\s+([^ァ-ヿ\s].*)", text)) and (
                     caption == owner[5] or field == "フリガナ"
                 ):
@@ -999,20 +1009,41 @@ def _repeated_row_ids(ref: Reference, out: Out) -> dict[int, Reading | None]:
             continue
         if any(len(row) != len(titles) or any(ci < 0 or _merged_cell(out, ci) for ci in row) for row in grid):
             continue
-        blank: set[int] = set()
+        guides: dict[int, str] = {}
         for i, row in enumerate(grid[1:], 1):
             for ci in row:
                 if m := re.fullmatch(rf"\s*{i}\s+\[_{{2,}}\]\s*(.*?)\s*", out.cells[ci].text):
                     if not m[1] or sorted(_date_unit(w) for w in m[1].split()) == ["d", "m", "y"]:
-                        blank.add(ci)
-        # Repeated IDs establish a row. A conflicting or partially
-        # omitted copy cannot lend its unnumbered cells to another row.
-        complete = [sum(ci in blank for ci in row) >= 2 for row in grid[1:]]
-        if not any(complete):
+                        guides[ci] = m[1]
+        # An intact row identifies the columns that repeat its printed ID
+        # and the optional date guide following each answer.
+        layouts = {tuple((j, guides[ci]) for j, ci in enumerate(row) if ci in guides) for row in grid[1:]}
+        layouts = {layout for layout in layouts if len(layout) >= 2}
+        if not layouts:
             continue
-        for row, record, valid in zip(grid[1:], records, complete, strict=True):
+        for i, (row, record) in enumerate(zip(grid[1:], records, strict=True), 1):
+            valid = sum(ci in guides for ci in row) >= 2
+            entries: dict[int, Reading] = {}
+            if not valid and len(layouts) == 1:
+                for j, guide in next(iter(layouts)):
+                    ci = row[j]
+                    if ci in guides:
+                        if guides[ci] != guide:
+                            break
+                        continue
+                    cell = out.cells[ci]
+                    suffix = rf"\s+{re.escape(guide)}" if guide else ""
+                    m = re.fullmatch(rf"\s*{i}\s+(\S.*?){suffix}\s*", cell.text)
+                    if not m or _BLANK_MARK.search(m[1]):
+                        break
+                    tokens = [t for t in _cell_tokens(out, ci) if m.start(1) <= out.toks[t].start < m.end(1)]
+                    if not tokens or any(out.toks[t].box for t in tokens):
+                        break
+                    entries[ci] = Reading(tokens, m[1])
+                else:
+                    valid = True
             for ci, (x,) in zip(row, record, strict=True):
-                rd = Reading([], "") if ci in blank else _line_reading(out, out.cells[ci], 0)
+                rd = Reading([], "") if ci in guides else entries.get(ci) or _line_reading(out, out.cells[ci], 0)
                 results[x] = rd if valid and x not in results else None
     return results
 

@@ -550,6 +550,7 @@ def _indexed_caption_readings(ref: Reference, out: Out) -> dict[int, Reading | N
         if not title or not caption:
             continue
         candidates: list[list[Reading]] = []
+        paired: dict[int, Reading | None] = {}
         if width and int(width) == n:
             # One field split into N groups of digits under an explicit owner.
             active = False
@@ -581,9 +582,39 @@ def _indexed_caption_readings(ref: Reference, out: Out) -> dict[int, Reading | N
                 if len(cols) < 2 or len(rows) < 2 or len(cols) * len(rows) != len(cells):
                     continue
                 cells.sort(key=lambda c: (c.col, c.row))
+                # Alternating period and amount rules can share one grid
+                # heading. The ordinal and adjacent cell bind the amount
+                # independently of the entered period text.
+                if len(cells) == n and cols == set(range(0, 2 * len(cols), 2)):
+                    header = _cell_keys(out, grid[0][0])
+                    group: dict[int, Reading | None] = {}
+                    for (_, x), c in zip(fields, cells, strict=True):
+                        if x + 1 >= len(ref.items):
+                            break
+                        item = ref.items[x + 1]
+                        heading, _, period = _rule_path(item).partition(" — ")
+                        words = word_keys(heading)
+                        if (
+                            item.kind != "text"
+                            or item.location
+                            or item.indexed_cell
+                            or item.table >= 0
+                            or words[: len(title)] != title
+                            or header[: len(words)] != words
+                            or not re.fullmatch(r"[^\W\d_]+ \d{4}", period)
+                        ):
+                            break
+                        row = grid[c.row]
+                        j = row[c.col + 1] if c.col + 1 < len(row) else -1
+                        if j < 0 or _merged_cell(out, j) or len(row) != len(grid[0]):
+                            break
+                        group[x + 1] = _line_reading(out, out.cells[j], 0)
+                    else:
+                        paired = group
                 candidates.append([_line_reading(out, c, out.toks[c.first + len(caption) - 1].end) for c in cells])
         if candidates:
             valid = len(candidates) == 1 and len(candidates[0]) == n
+            results.update(paired if valid else dict.fromkeys(paired))
             for j, x in fields:
                 results[x] = candidates[0][j - 1] if valid else None
     return results
