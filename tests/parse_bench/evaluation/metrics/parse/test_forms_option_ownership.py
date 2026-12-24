@@ -122,3 +122,33 @@ def test_detached_numbered_summary_uses_full_row_and_owner_before_the_mark() -> 
     assert score_forms(ref, start + first + second.replace("2", "3")).score < 1
     assert score_forms(ref, start + first + second.replace(owner, "Courier")).score < 1
     assert score_forms(ref, start + first + second + second.replace("[x]", "[ ]")).score < 1
+
+
+def test_checklist_answer_spans_empty_text_cells_before_independent_marks() -> None:
+    row = "State the type of permit"
+    owner = "Sender"
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": f"R2 Attachments — {row}", "value_type": "text", "value": ""},
+            {"id": "p", "type": "form_field", "label": "Permit attached", "value_type": "checkbox", "value": False},
+            {"id": "q", "type": "form_field", "label": "Receipt included", "value_type": "checkbox", "value": False},
+        ],
+        locations={
+            "p": {"row": row, "header": owner},
+            "q": {"row": "Receipt included", "header": owner, "other_header": "Courier"},
+        },
+    )
+    assert ref
+    answer = f"<tr><td>{row}</td><td></td><td></td><td>[ ]</td><td>[x]</td></tr>"
+    md = (
+        '<table><tr><th colspan="3">Enclosures</th><th>Sender</th><th>Courier</th></tr>'
+        "<tr><td>Attachments</td><td></td><td></td><td></td><td></td></tr>"
+        f"{answer}<tr><td>Receipt included</td><td></td><td></td><td>[ ]</td><td>[x]</td></tr></table>"
+    )
+    assert score_forms(ref, md).score == 1
+    for extra in ("<td>Pass</td><td></td>", "<td></td><td>Pass</td>"):
+        filled = answer.replace("<td></td><td></td>", extra)
+        result = score_forms(ref, md.replace(answer, filled))
+        assert [(e.item, e.kind) for e in result.events if e.charged] == [(0, "invented value")]
+        assert score_forms(ref, md.replace(answer, answer + filled)).score < 1
+    assert score_forms(ref, md.replace("[ ]", "[x]", 1)).score < 1

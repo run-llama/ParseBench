@@ -783,6 +783,8 @@ def read_output(
             )
         ):
             cell.blank_parts = raw.lower().count("<empty")
+        elif cell.table < 0 and "<" in raw and re.fullmatch(r"[^<>]+\s[a-z]\d+\s+<empty\s*/?>\s*", raw, re.I):
+            cell.blank_parts = 1
         cell.text = clean_text(raw)
         if cell.table >= 0 and "<" in raw and re.fullmatch(r"\s*\d+[A-Z]\s*", cell.text):
             if re.search(r"\s<empty>(?:</empty>)?\s*$", raw, re.I) and raw.lower().count("<empty>") == 1:

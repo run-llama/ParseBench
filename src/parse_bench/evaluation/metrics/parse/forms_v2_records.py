@@ -1903,6 +1903,79 @@ def _numbered_cell_fields(ref: Reference, out: Out) -> dict[int, Reading | None]
     return result
 
 
+def _checklist_row_inputs(ref: Reference, out: Out) -> dict[int, Reading | None]:
+    """The text input before two checklist columns may span several cells."""
+    result: dict[int, Reading | None] = {}
+    if not out.grids:
+        return result
+    for x, it in enumerate(ref.items[:-2]):
+        if it.kind != "text" or it.location or it.indexed_cell or it.table >= 0:
+            continue
+        box, sibling = ref.items[x + 1 : x + 3]
+        p, q = box.location, sibling.location
+        if box.kind != "box" or sibling.kind != "box" or not p or not q or not p.row or not p.header:
+            continue
+        section, _, label = _rule_path(it).rpartition(" — ")
+        caption = word_keys(p.row)
+        if (
+            not section
+            or not caption
+            or word_keys(label) != caption
+            or p.header != q.header
+            or not q.other_header
+            or not q.row
+        ):
+            continue
+        section = re.sub(r"^[A-Z]\d+ ", "", section)
+        # Both neighboring stubs must survive. A second copy of this
+        # caption could contradict an apparently empty answer.
+        tokens = [t.key for t in out.toks]
+        starts = [j for j in range(len(tokens)) if tokens[j : j + len(caption)] == caption]
+        ci = next((out.tcell[j] for j in starts if out.cells[out.tcell[j]].table >= 0), None)
+        if ci is None:
+            continue
+        cell = out.cells[ci]
+        grid = out.grids[cell.table]
+        if cell.col or cell.row < 2 or cell.row + 1 >= len(grid) or _cell_keys(out, ci) != caption:
+            continue
+        head = grid[0]
+        above, row, below = grid[cell.row - 1 : cell.row + 2]
+        if len(row) < 4 or any(len(h) != len(row) or -1 in h for h in (head, above, row, below)):
+            continue
+        if _cell_keys(out, above[0]) != word_keys(section) or any(out.cells[j].text.strip() for j in above[1:]):
+            continue
+        # The spanning header ends before two named mark columns.
+        # A second header or prose in those columns breaks this layout.
+        rival = word_keys(q.other_header)
+        if (
+            not all(out.cells[j].colspanned for j in head[1:-2])
+            or _cell_keys(out, head[-2]) != word_keys(p.header)
+            or _cell_keys(out, head[-1])[: len(rival)] != rival
+        ):
+            continue
+        result[x] = None
+        if len(starts) != 1 or _cell_keys(out, below[0]) != word_keys(q.row) or any(_merged_cell(out, j) for j in row):
+            continue
+        if any(
+            t.key != "x" and not t.box
+            for h in grid[1 : cell.row + 1]
+            for j in h[-2:]
+            if j >= 0
+            for t in (out.toks[k] for k in _cell_tokens(out, j))
+        ) or any(out.cells[j].text.strip() and out.cells[j].first != out.cells[j].last for j in row[-2:]):
+            continue
+        slots = [out.cells[j] for j in row[1:-2]]
+        if any(
+            c.image_stub or (c.first > c.last and c.text.strip() and not _BLANK_MARK.fullmatch(c.text.strip()))
+            for c in slots
+        ):
+            continue
+        values = [j for c in slots for j in range(c.first, c.last + 1)]
+        if not any(out.toks[j].box for j in values):
+            result[x] = Reading(values, _span_text(out, values))
+    return result
+
+
 def _slash_pair(
     ref: Reference, out: Out, owner: tuple[str, ...], title: list[str], rows: set[tuple[str, ...]]
 ) -> tuple[Reading, Reading] | None:
@@ -2040,6 +2113,7 @@ def _paired_row_captions(ref: Reference, out: Out) -> dict[int, Reading | None]:
 
 
 RECORDS_READERS = (
+    _checklist_row_inputs,
     _paired_row_captions,
     _joined_lines,
     _inline_continuations,

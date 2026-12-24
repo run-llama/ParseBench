@@ -29,7 +29,7 @@ from .forms_v2 import (
 )
 from .forms_v2_amounts import AMOUNTS_READERS
 from .forms_v2_dates import DATES_READERS
-from .forms_v2_fields import FIELDS_READERS, _explicit_slot
+from .forms_v2_fields import FIELDS_READERS, _explicit_slot, _following_fragment
 from .forms_v2_grids import _ordinal_table_readings
 from .forms_v2_options import OPTIONS_READERS
 from .forms_v2_records import RECORDS_READERS, _owner_block_readings
@@ -1226,7 +1226,9 @@ def _numbered_caption_conflicts(ref: Reference, out: Out) -> dict[int, Reading |
                 if keys[:pos] != title[-pos:]:
                     continue
                 if c.text.rstrip().endswith(loc.number):
-                    results[x] = None
+                    # An HTML empty tag is stripped before tokenization.
+                    explicit = keys == label and c.blank_parts == 1 and not _following_fragment(out, out.tcell[c.last])
+                    results[x] = Reading([], "") if explicit else None
             elif re.fullmatch(r"\d+[a-z]", keys[0]) and re.fullmatch(r"[a-z]", label[1]):
                 # Side-by-side code boxes may be joined as 11a. Require
                 # the entire prompt before any optional parenthesized note.

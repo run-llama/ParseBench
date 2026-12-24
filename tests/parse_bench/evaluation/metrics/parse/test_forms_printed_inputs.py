@@ -109,6 +109,10 @@ def test_trailing_code_needs_an_explicit_slot_and_rejects_a_second_amount() -> N
     loc = FieldLocation(number="H19", after=True)
     ref = Reference([Item("text", "Payment amount H19", location=loc)], [], "rules")
     line = "Payment amount H19"
+    assert score_forms(ref, line + " <empty>").score == 1
+    assert score_forms(ref, line + " <empty> 31").score < 1
+    assert score_forms(ref, line + " <empty>\n31").score < 1
+    assert score_forms(ref, line + " <empty>\n" + line + " 31").score < 1
     assert score_forms(ref, line + " [___]").score == 1
     assert score_forms(ref, line).score < 1
     assert score_forms(ref, line + " [___]\n" + line + " 130").score < 1
@@ -120,3 +124,31 @@ def test_following_checkbox_does_not_hide_a_free_text_answer() -> None:
     line = "4 What is your status?: Permanent resident\n[x] Updated"
     assert score_forms(ref, line).score == 1
     assert score_forms(ref, line.replace("Permanent resident", "Visitor")).score < 1
+
+
+def test_collapsed_unrelated_column_keeps_complete_code_and_answer_pairs() -> None:
+    items = [
+        Item(
+            "text",
+            header,
+            location=FieldLocation(row=code, header=header, width=7, column=col, body_row=1, body_rows=2),
+        )
+        for code, header, col in (("A01", "Type", 2), ("A01", "Item", 3), ("B01", "Value", 7))
+    ]
+    ref = Reference(items, [], "rules")
+    line = "<tr><td>A01</td><td></td><td></td><td>C01</td><td>B01</td><td></td></tr>"
+    grid = (
+        '<table><tr><th colspan="2">Type</th><th>Item</th><th>Source</th><th colspan="2">Value</th></tr>'
+        + line
+        + line.replace("01", "02")
+        + "</table>"
+    )
+    assert score_forms(ref, grid).score == 1
+    for bad in (
+        grid.replace("B01", "B02"),
+        grid.replace("Item", "Other"),
+        grid.replace("B01</td><td>", "B01</td><td>12"),
+        grid.replace("A01</td><td></td><td>", "A01</td><td></td><td>X"),
+        grid.replace("B01</td><td></td>", 'B01</td><td colspan="2"></td>'),
+    ):
+        assert score_forms(ref, bad).score < 1

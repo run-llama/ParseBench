@@ -426,13 +426,38 @@ def _body_code_cell(out: Out, loc: FieldLocation) -> int | None:
     # A printed code in a different column anchors an unnumbered field.
     # Require the full row count and header path, including any colspans.
     marker, header = word_keys(loc.row), word_keys(loc.header)
-    col = loc.column - 1
     found: list[int] = []
     for grid in out.grids:
         start = len(grid) - loc.body_rows
-        if start not in (1, 2) or any(len(row) != loc.width or -1 in row for row in grid):
+        if start not in (1, 2) or any(len(row) != len(grid[0]) or -1 in row for row in grid):
             continue
+        col = loc.column - 1
         cells = [ci for row in grid[start:] for ci in row if _cell_keys(out, ci) == marker]
+        if len(grid[0]) != loc.width:
+            # One unrelated code/value pair may collapse to one cell.
+            # Keep only intact pairs and the single column just past one.
+            if start != 1 or len(grid[0]) != loc.width - 1 or not cells or not re.fullmatch(r"[A-Za-z]\d+", loc.row):
+                continue
+            cols = [j for j in range(len(grid[0])) if _header_path(out, grid, start, j) == [header]]
+            row = grid[loc.body_row]
+            if (
+                len(cols) == 2
+                and cols[1] == cols[0] + 1
+                and cols[1] in (col, col - 1)
+                and out.cells[grid[0][cols[1]]].colspanned
+                and row[cols[0]] == cells[0]
+                and not _merged_cell(out, cells[0])
+            ):
+                col = cols[1]
+            elif not (
+                cols == [col]
+                and col >= 2
+                and row[col - 2] == cells[0]
+                and out.cells[grid[0][col - 1]].colspanned
+                and not out.cells[grid[0][col - 2]].colspanned
+                and not any(_merged_cell(out, ci) for ci in row[col - 2 : col])
+            ):
+                return -1
         if [key for group in _header_path(out, grid, start, col) for key in group] != header:
             if cells:
                 return -1
