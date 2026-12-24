@@ -14,6 +14,29 @@ from parse_bench.schemas.pipeline_io import RawInferenceResult
 console = Console()
 
 
+def _detect_pipeline_name(output_dir: Path) -> str | None:
+    """Detect pipeline_name from _metadata.json in output_dir or its parent."""
+    for metadata_path in (output_dir / "_metadata.json", output_dir.parent / "_metadata.json"):
+        if not metadata_path.exists():
+            continue
+        try:
+            with open(metadata_path) as f:
+                metadata = json.load(f)
+        except Exception:
+            continue
+        if not isinstance(metadata, dict):
+            continue
+        pipeline_info = metadata.get("pipeline")
+        if isinstance(pipeline_info, dict):
+            nested = pipeline_info.get("pipeline_name")
+            if isinstance(nested, str) and nested:
+                return nested
+        top_level = metadata.get("pipeline_name")
+        if isinstance(top_level, str) and top_level:
+            return top_level
+    return None
+
+
 def renormalize_results(
     output_dir: Path,
     pipeline_name: str | None = None,
@@ -37,14 +60,7 @@ def renormalize_results(
 
     # Try to get pipeline name from metadata
     if pipeline_name is None:
-        metadata_path = output_dir / "_metadata.json"
-        if metadata_path.exists():
-            try:
-                with open(metadata_path) as f:
-                    metadata = json.load(f)
-                pipeline_name = metadata.get("pipeline_name")
-            except Exception:
-                pass
+        pipeline_name = _detect_pipeline_name(output_dir)
 
     if pipeline_name is None:
         console.print("[red]Error: Pipeline name not provided and could not be detected from metadata.")
@@ -88,9 +104,9 @@ def renormalize_results(
 
         for raw_file in raw_files:
             # Determine normalized file path
-            # Replace .raw.json with .result.json
+            # Replace trailing .raw.json with .result.json
             if raw_file.name.endswith(".raw.json"):
-                normalized_file = raw_file.with_name(raw_file.name.replace(".raw.json", ".result.json"))
+                normalized_file = raw_file.with_name(raw_file.name.removesuffix(".raw.json") + ".result.json")
             else:
                 # Fallback: just replace .json with .result.json
                 normalized_file = raw_file.with_suffix(".result.json")
