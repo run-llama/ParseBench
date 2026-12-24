@@ -212,3 +212,12 @@ def test_detached_tick_between_two_bare_choices_has_no_owner() -> None:
     for order in ("No\n✓\nYes", "Yes\n✓\nNo", "No go to question 12\n✓\nYes"):
         assert sorted(errors("Receive a copy?\n" + order, options)) == ["checked state lost", "unchecked state lost"]
     assert not errors("Receive a copy?\nNo\n☐\nYes\n✓", options)
+
+
+@pytest.mark.parametrize("outline", ["◯", "□"])
+def test_tick_touching_an_outline_is_one_checked_option(outline: str) -> None:
+    options: list[tuple[str | list[str], bool | str]] = [("Consent", True)]
+    assert not errors(f"{outline}✓ Consent", options)
+    assert errors(f"{outline}✓ Consent", [("Consent", False)]) == ["box state flipped"]
+    assert errors(f"{outline} ✓ Consent", options) == ["checked state lost"]
+    assert errors(f"{outline} Consent", options) == ["box state flipped"]

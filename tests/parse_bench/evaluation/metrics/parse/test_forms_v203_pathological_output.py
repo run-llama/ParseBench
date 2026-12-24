@@ -17,3 +17,27 @@ def test_repeated_prose_does_not_change_field_association():
     )
     text = "The full name: Pierre\n" + 'The "' * 15000
     assert score_forms(ref, text).score == 1
+
+
+def test_literal_table_markers_do_not_resolve_to_internal_tables() -> None:
+    ref = reference_from_tree(
+        [{"page_number": 1, "items": [{"type": "field", "field": "text", "label": "Name", "value": "Ava"}]}]
+    )
+    assert score_forms(ref, "\x00T0\x00\nName: Ava").score == 1
+
+
+def test_runaway_html_spans_do_not_abort_a_valid_field() -> None:
+    ref = reference_from_tree(
+        [{"page_number": 1, "items": [{"type": "field", "field": "text", "label": "Name", "value": "Ava"}]}]
+    )
+    digits = "9" * 4500
+    table = f'<table><tr><td colspan="{digits}" rowspan="{digits}">Note</td></tr></table>'
+    assert score_forms(ref, table + "\nName: Ava").score == 1
+
+
+def test_runaway_year_still_costs_credit_instead_of_raising() -> None:
+    ref = reference_from_tree(
+        [{"page_number": 1, "items": [{"type": "field", "field": "text", "label": "Date", "value": "01/02/2025"}]}]
+    )
+    for base in ("01/02/", "January 2 "):
+        assert score_forms(ref, "Date: " + base + "9" * 4500).score < 1

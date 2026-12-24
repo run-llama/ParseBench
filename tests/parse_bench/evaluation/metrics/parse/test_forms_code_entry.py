@@ -24,6 +24,8 @@ def test_a_mark_inside_a_blank_code_entry_cannot_fill_a_neighboring_option() -> 
     assert charged("[x] Active\n[x] Reason code\n[ ] Withdrawn") == {"Reason code"}
     assert not charged("[x] Active Reason code: [___] [ ] Withdrawn")
     assert not charged("[x] Active\n1. Reason code [___]\n[ ] Withdrawn")
+    assert not charged("[x] Active\n2 Reason code [___]\n[ ] Withdrawn")
+    assert charged("[x] Active\n[___] 2 Reason code\n[ ] Withdrawn") == {"Reason code"}
     assert charged("[x] Active\n\nReason code\n[ ]\n\nWithdrawn") == {"Withdrawn"}
     assert charged("[x] Active\nReason code [ ]\n[ ] Withdrawn\nReason code [x]") == {"Reason code"}
 

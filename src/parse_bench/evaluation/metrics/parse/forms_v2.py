@@ -394,6 +394,10 @@ def clean_text(text: str) -> str:
                     run = text[control.start() : controls[-1].end()]
                     return clean_text(left) + " " + _TEXT_CONTROL.sub(_input_value, run)
     s = _ENTITY.sub(_entity, text)
+    # Some parsers emit an outline and its overlaid tick as adjacent
+    # characters. Keep separated glyphs distinct for conflict detection.
+    if "✓" in s:
+        s = re.sub(r"[◯○□☐]✓", CHECKED, s)
     s = _BR.sub(" ", s)
     s = _INPUT.sub(_input_box, s)
     if "\\underline{" in s:
@@ -507,6 +511,11 @@ _ROWSPANNED = "\u0000R"  # placeholder text of a slot covered by a rowspan from 
 _COLSPANNED = "\u0000S"  # text of a slot covered by a colspan cell to its left
 
 
+def _span_size(match: re.Match[str] | None, limit: int) -> int:
+    # Three significant digits already exceed either grid expansion cap.
+    return min(limit, int(match[1].lstrip("0")[:3] or "0")) if match else 1
+
+
 def _html_rows(inner: str) -> list[list[str]]:
     """Rows of cell texts; a spanned cell keeps its text in its first slot and leaves the others empty, so the
     cells of later rows stay under their own columns. Slots a colspan covers hold ``_COLSPANNED``, slots
@@ -526,12 +535,11 @@ def _html_rows(inner: str) -> list[list[str]]:
         for m in _TD.finditer(part):
             fill_spanned(row, spent)
             text = _TD_CLOSE.sub(" ", m.group(3))
-            cspan = _COLSPAN.search(m.group(2) or "")
-            rspan = _ROWSPAN.search(m.group(2) or "")
-            width = min(20, int(cspan.group(1))) if cspan else 1
+            width = _span_size(_COLSPAN.search(m.group(2) or ""), 20)
+            height = _span_size(_ROWSPAN.search(m.group(2) or ""), 50)
             for k in range(width):
-                if rspan and int(rspan.group(1)) > 1:
-                    pending[len(row)] = min(50, int(rspan.group(1))) - 1
+                if height > 1:
+                    pending[len(row)] = height - 1
                     spent.add(len(row))
                 row.append(text if k == 0 else _COLSPANNED)
         fill_spanned(row, spent)
@@ -560,7 +568,8 @@ def read_output(
         html_tables.append(_html_rows(m.group(1)))
         return "\n\u0000T" + str(len(html_tables) - 1) + "\u0000\n"
 
-    md = _HTML_TABLE.sub(stash, md)
+    # Reserve NUL-delimited table and span markers for the parser.
+    md = _HTML_TABLE.sub(stash, md.replace("\x00", " "))
     md = _BR.sub("\n", md)
     # An option and its isolated typeset mark may occupy separate lines.
     if "$\\" in md:
@@ -4513,9 +4522,17 @@ def _label_order(label: str) -> str:
     return "mdy" if mdy and not dmy else "dmy" if dmy and not mdy else ""
 
 
+def _date_numbers(keys: Sequence[str]) -> list[int]:
+    # Arbitrary IDs and long repeated digits can reach the date matcher.
+    try:
+        return [int(k) for k in keys if _isdigits(k)]
+    except ValueError:  # Python's integer digit limit
+        return []
+
+
 def _value_order(value: str) -> str:
     """The order a numeric date with the year last fixes by itself (25/03/2025 -> "dmy", 03/25/2025 -> "mdy")."""
-    nums = [int(k) for k in word_keys(value) if _isdigits(k)]
+    nums = _date_numbers(word_keys(value))
     if len(nums) != 3 or nums[2] < 32:
         return ""
     return "dmy" if nums[0] > 12 >= nums[1] else "mdy" if nums[1] > 12 >= nums[0] else ""
@@ -4536,19 +4553,21 @@ def _date_parts(keys: Sequence[str], order: str = "") -> list[tuple[int, int, in
     """Readings (year, month, day) of a date written with three numbers, or two and a month name. ``order``
     ("dmy" or "mdy") reads a year-last date in that order only, unless that reading is no date (13/04 as "mdy")."""
     keys = [k for k in keys if k not in DATE_FILLER]
+    if len(keys) != 3:
+        return None
     words = [k for k in keys if not _isdigits(k)]
-    if len(keys) == 3 and len(words) == 1 and words[0] in MONTHS:
-        p, q = (int(k) for k in keys if _isdigits(k))
+    nums = _date_numbers(keys)
+    if len(nums) == 2 and len(words) == 1 and words[0] in MONTHS:
+        p, q = nums
         mo = MONTHS[words[0]]
         named = []
         for y, d in ((p, q), (q, p)):
             if y >= 32 and 1 <= d <= 31:
                 named.append((y if y >= 100 else y + 1900, mo, d))
         return named or None
-    nums = [k for k in keys if _isdigits(k)]
-    if len(nums) != 3 or len(keys) != 3:
+    if len(nums) != 3:
         return None
-    a, b, c = (int(x) for x in nums)
+    a, b, c = nums
     out = []
     orders = [(a, b, c), (c, a, b), (c, b, a)]
     if order and a < 32:
@@ -4992,8 +5011,19 @@ def _code_entry_tokens(out: Out, o: Occ, label: str, used: list[bool]) -> list[i
             first = out.toks[leading[-1]]
             gap = cell.text[first.end : out.toks[o.start].start]
             # A leading list number ("1. Code") does not fill the slot.
-            if not first.box and (gap.strip() or _BLANK_MARK.search(cell.text)):
-                return []
+            if not first.box:
+                if gap.strip():
+                    return []
+                # A blank before a single code ("[___] 2 Reason") cannot
+                # suppress that code. Keep numbered prompts with their
+                # own response area ("2 Reason [___]") separate.
+                if _BLANK_MARK.search(cell.text) and not (
+                    len(leading) == 1
+                    and cell.last == o.end
+                    and _BLANK_MARK.fullmatch(cell.text[: first.start].strip())
+                    and not cell.text[out.toks[o.end].end :].strip(" *:")
+                ):
+                    return []
         return entry(leading + list(range(o.end + 1, cell.last + 1)))
     if _BLANK_MARK.search(cell.text):
         return []
