@@ -466,3 +466,42 @@ def test_detached_multiword_component_does_not_hide_under_a_blank_in_either_reco
     for i in (0, 1):
         output = "\n".join(lines[: i + 2] + ["\nPlace of birth: Cardiff"] + lines[i + 2 :])
         assert {e.item for e in score_forms(ref, output).events if e.charged} == {i}
+
+
+def test_named_grid_requires_the_same_empty_gutter_before_all_amounts() -> None:
+    ref = reference_from_rules(
+        [
+            {
+                "type": "form_field",
+                "label": f"31 Partner 1 — Gross sales — Period {j}",
+                "value_type": "text",
+                "value": v,
+            }
+            for j, v in enumerate(("880", None), 1)
+        ]
+    )
+    assert ref
+    ref.page_text = "3 Partner 1\n30 Details\n31 Gross sales"
+    md = "## Summary\n**3** Partner 1\n| | | Period 2 | Period 1 |\n|31 Gross sales| | |880|"
+    assert score_forms(ref, md).score == 1
+    split = md.replace("31 Gross sales|", "31|Gross sales")
+    subheading = split.replace("Partner 1", "Partner 1\n## 30 Details")
+    assert score_forms(ref, subheading).score == 1
+    for wrong in (
+        subheading.replace("30 Details", "40 Details"),
+        split.replace("Gross sales", "Gross costs"),
+        split.replace("Gross sales", "Gross sales [x]"),
+        split.replace("Gross sales", "Gross sales 50"),
+        split.replace("31|", "32|"),
+        md.replace("Partner 1", "Partner 2"),
+        md.replace("Partner 1", "Partner 1\n**4** Partner 2"),
+        md.replace("**3**", "**4**"),
+        md.replace("sales| |", "sales|97|"),
+        md.replace("sales| |", "sales 97| |"),
+        md.replace("sales| | |880", "sales| |880| "),
+        md.replace("sales| | |880", "sales| |[x]|880"),
+        md.replace("sales| | |880", "sales| |880"),
+        md.replace("Period 2", "Period 1"),
+        md + "\n|31 Gross sales| | |886|",
+    ):
+        assert score_forms(ref, wrong).score < 1

@@ -246,6 +246,8 @@ def test_empty_tags_supply_a_composite_blank_but_cannot_hide_a_partial_id() -> N
     locations = {str(i): {"part_of": "Member ID", "column": i, "width": 3} for i in range(1, 4)}
     ref = reference_from_rules(rules, locations=locations)
     assert ref
+    assert score_forms(ref, "<b>Member</b> ID: <empty/> - <empty/> - <empty/>").score == 1
+    assert score_forms(ref, "<b>Member</b> ID: <empty/> - 117 - <empty/>").score < 1
     for value in ("<empty>", "<empty>-<empty>-<empty>"):
         assert score_forms(ref, "Member ID: " + value).score == 1
     for value in ("", "<empty>-<empty>", "<empty>-123-<empty>", "<empty>\n812-33-7721"):

@@ -81,3 +81,30 @@ def test_periods_above_amounts_keep_their_own_column_in_each_band() -> None:
     assert score_forms(ref, md.replace("<td>$ 120.00</td>", "")).score < 1
     assert score_forms(ref, md.replace("FEB 2022", "JAN 2022")).score < 1
     assert score_forms(ref, md.replace('rowspan="2"></td>', 'rowspan="2">Other</td>')).score < 1
+
+
+def test_period_sublabels_cannot_supply_a_missing_or_conflicting_amount() -> None:
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": ["Schedule D", label], "value_type": "text", "value": v}
+            for period, year, amount in [("MAR", "2021", "12.90"), ("OCT", "2022", "45.70")]
+            for label, v in [(f"Details of rent: {period} (year)", year), (f"{period} rent £", amount)]
+        ]
+    )
+    assert ref
+    march = "<td>MAR Year 2021<br/>Amount £ 12.90</td>"
+    grid = (
+        "Schedule D\n<table><tr><td rowspan='2'>Details of rent</td>"
+        + march
+        + "</tr><tr><td>OCT Yr. 2022<br/>Amount: £ 45.70</td></tr></table>"
+    )
+    assert score_forms(ref, grid).score == 1
+    for bad in (
+        grid.replace("2021", "2022"),
+        grid.replace("12.90", ""),
+        grid.replace("45.70", "12.90"),
+        grid.replace("£", "$"),
+        grid.replace("OCT", "MAR"),
+        grid.replace(march, march + march.replace("12.90", "56.00")),
+    ):
+        assert score_forms(ref, bad).score < 1

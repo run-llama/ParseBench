@@ -407,3 +407,40 @@ def test_leading_option_cannot_hide_a_conflicting_inline_copy() -> None:
     assert score_forms(ref, md).score == 1
     assert score_forms(ref, md.replace("[ ] Post", "[ ] Post [x] Post")).score < 1
     assert score_forms(ref, md.replace("[ ] Post", "[x] Post [ ] Post")).score < 1
+
+
+def test_unique_caption_in_numbered_section_keeps_its_grid_cell_and_owner() -> None:
+    heading = "02 Registered address"
+    meta = {"field_locations": {"a": {"anchor": heading, "option": "Region"}}}
+    ref = forms_reference(meta, [_rule("a", "Region", "North")])
+    assert ref
+    start = f"## {heading}\n"
+    grid = "<table><tr><td>District</td><td>North</td><td>Region</td><td>North</td></tr></table>"
+    assert score_forms(ref, start + grid).score == 1
+    assert score_forms(ref, start + grid.replace("Region</td><td>North", "Region</td><td>West")).score < 1
+    assert score_forms(ref, start + grid + "\nRegion: South").score < 1
+    assert score_forms(ref, start + "## 03 Delivery address\nRegion: North").score < 1
+    assert score_forms(ref, start + "North\nRegion").score == 1
+    assert score_forms(ref, start + "North\nRegion: West").score < 1
+    assert score_forms(ref, start + "District\nNorth\nRegion: [___]").score < 1
+    assert score_forms(ref, start + "North\nRegion\n[___]").score < 1
+
+
+def test_repeated_numbered_heading_conflicts_only_with_its_own_caption() -> None:
+    heading = "02 Registered address"
+    meta = {"field_locations": {"a": {"anchor": heading, "option": "Region"}}}
+    ref = forms_reference(meta, [_rule("a", "Region", "North")])
+    assert ref
+    first = f"## {heading}\nRegion North\n"
+    second = first.replace("North", "West")
+    assert score_forms(ref, first + first).score == 1
+    assert score_forms(ref, first + second).score < 1
+    assert score_forms(ref, second + first).score < 1
+    assert score_forms(ref, second.replace("02", "03") + first).score == 1
+    assert score_forms(ref, first.replace("Registered", "Shipping") + second).score < 1
+    assert score_forms(ref, first + first.replace("North", "[___]")).score < 1
+    assert score_forms(ref, second.replace("address", "address of agent") + first).score == 1
+    assert score_forms(ref, first.replace("02 ", "02\n")).score == 1
+    assert score_forms(ref, first.replace("02 ", "03\n")).score < 1
+    assert score_forms(ref, first.replace("02", "03")).score < 1
+    assert score_forms(ref, first.replace("Registered", "Shipping")).score < 1

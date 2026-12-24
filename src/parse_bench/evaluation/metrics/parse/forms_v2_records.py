@@ -28,6 +28,7 @@ from .forms_v2 import (
     _strip,
     word_keys,
 )
+from .forms_v2_amounts import _bracketed_amounts
 
 
 def _lettered_rows(ref: Reference, out: Out) -> dict[int, Reading | None]:
@@ -377,12 +378,33 @@ def _ordered_grid_readings(ref: Reference, out: Out) -> dict[int, Reading | None
 
     sections: dict[int, list[str]] = {}
     if named:
+        owners = {tuple(word_keys(owner)) for _, owner, _ in named}
+        printed = {tuple(word_keys(line)) for line in ref.page_text.splitlines()}
         heading: list[str] = []
         for c in out.cells:
-            if c.table < 0 and c.text.startswith("#"):
-                heading = word_keys(c.text)
-            elif c.table >= 0:
+            if c.table >= 0:
                 sections[c.table] = heading
+            elif c.text.startswith("#"):
+                title = word_keys(c.text)
+                if (
+                    heading
+                    and _isdigits(heading[0])
+                    and title
+                    and _isdigits(title[0])
+                    and tuple(heading[1:]) in owners
+                    and tuple(title) in printed
+                    and title[0] != heading[0]
+                    and title[0].startswith(heading[0])
+                ):
+                    continue
+                heading = title
+            elif c.text.startswith("**") and (keys := word_keys(c.text)) and _isdigits(keys[0]):
+                # Bold section numbers also introduce an owner's grid.
+                # Other identifiers in the block are field captions.
+                # A peer section ends that scope, including a different
+                # owner absent from the sparse rules on this page.
+                if tuple(keys[1:]) in owners or (heading and _isdigits(heading[0]) and len(keys[0]) <= len(heading[0])):
+                    heading = keys
     results: dict[int, Reading | None] = {}
     for table, grid in enumerate(out.grids):
         if len(grid) < 2 or len(grid[0]) < 3 or -1 in grid[0]:
@@ -432,30 +454,57 @@ def _ordered_grid_readings(ref: Reference, out: Out) -> dict[int, Reading | None
             # owners under the current section and the exact numbered row.
             if not named or top[0] or any(_merged_cell(out, ci) for ci in grid[0]):
                 continue
+            # Two unnamed columns can split a code and caption or
+            # leave a spacer after the caption. Require an explicit owner.
+            start = 2 if not out.cells[grid[0][1]].text.strip() else 1
+            header = top[start:]
+            paper = " " + " ".join(word_keys(ref.page_text)) + " " if start == 2 else ""
             section = sections.get(table, [])
             if section and _isdigits(section[0]):
-                section = section[1:]
+                if start == 2 and printed and tuple(section) not in printed:
+                    section = []
+                else:
+                    section = section[1:]
             targets = {}
             for (code, owner, label), cols in named.items():
                 if not set(cols).intersection(top[1:]) or any(len(xs) != 1 for xs in cols.values()):
                     continue
                 caption = [code, *word_keys(label)]
                 for row in grid[1:]:
-                    if not row or row[0] < 0 or _cell_keys(out, row[0])[: len(caption)] != caption:
+                    stub = _cell_keys(out, row[0]) if row and row[0] >= 0 else []
+                    split = start == 2 and len(stub) == 1 and _isdigits(stub[0]) and len(row) > 1 and row[1] >= 0
+                    if split:
+                        stub += _cell_keys(out, row[1])
+                    if stub[: len(caption)] != caption:
+                        # Both parts of a split stub identify the row. A
+                        # different code or caption cannot be used alone.
+                        if (
+                            start == 2
+                            and section == word_keys(owner)
+                            and (stub[:1] == [code] or stub[1:] == caption[1:])
+                        ):
+                            results.update({xs[0]: None for xs in cols.values()})
                         continue
                     if (
-                        len(cols) != width
-                        or set(top[1:]) != cols.keys()
+                        len(cols) != len(header)
+                        or set(header) != cols.keys()
                         or (section and section != word_keys(owner))
                         or len(row) != len(top)
                         or -1 in row
                         or any(_merged_cell(out, ci) for ci in row)
+                        or (start == 2 and (not section or (not split and out.cells[row[1]].text.strip())))
+                        or (
+                            start == 2
+                            and any(out.toks[j].box for j in range(out.cells[row[0]].first, out.cells[row[1]].last + 1))
+                        )
+                        or (start == 2 and stub != caption and " " + " ".join(stub) + " " not in paper)
                     ):
                         results.update({xs[0]: None for xs in cols.values()})
                         continue
-                    for key, ci in zip(top[1:], row[1:], strict=True):
+                    for key, ci in zip(header, row[start:], strict=True):
                         x = cols[key][0]
-                        if x in targets:
+                        cell = out.cells[ci]
+                        if x in targets or (start == 2 and any(t.box for t in out.toks[cell.first : cell.last + 1])):
                             results[x] = None
                         targets[x] = ci
         for x, ci in targets.items():
@@ -941,8 +990,9 @@ def _numbered_cjk_readings(ref: Reference, out: Out) -> dict[int, Reading | None
 
 def _printed_id_columns(ref: Reference, out: Out) -> dict[int, Reading | None]:
     """Bind amount columns by printed IDs even when a row span shifts the column index."""
+    results = _bracketed_amounts(ref, out)
     if not out.grids:
-        return {}
+        return results
     labels: dict[str, list[tuple[int, str]]] = {}
     sections: dict[tuple[str, ...], set[str]] = {}
     for x, it in enumerate(ref.items):
@@ -953,7 +1003,7 @@ def _printed_id_columns(ref: Reference, out: Out) -> dict[int, Reading | None]:
             if m[2].startswith("— "):
                 sections.setdefault(tuple(word_keys(m[2][2:])), set()).add(m[1])
     if len(labels) < 3:
-        return {}
+        return results
     codes = {code: items[0] for code, items in labels.items() if len(items) == 1}
     titles: dict[tuple[str, ...], list[int]] = {}
     if sections:
@@ -1006,8 +1056,11 @@ def _printed_id_columns(ref: Reference, out: Out) -> dict[int, Reading | None]:
         for code, ci in found:
             targets.setdefault(code, []).append(ci)
     # A shorter copy of an otherwise valid grid may repeat one amount.
-    results: dict[int, Reading | None] = {}
     for code in active:
+        # A printed peer is a stronger boundary than the alternating
+        # grid shape. All occurrences have already been checked above.
+        if codes[code][0] in results:
+            continue
         candidates = targets[code]
         ci = candidates[0]
         results[codes[code][0]] = (

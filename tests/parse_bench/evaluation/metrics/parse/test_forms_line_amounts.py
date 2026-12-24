@@ -438,3 +438,15 @@ def test_list_then_figure_table_agree_on_exact_caption_and_amount() -> None:
     assert score_forms(ref, lines + lines + table).score < 1
     assert score_forms(ref, lines + "£2,040.00\n" + table).score < 1
     assert score_forms(ref, lines + table.replace("£", "$")).score < 1
+
+
+def test_math_diamond_is_not_a_written_answer_to_an_amount_prompt() -> None:
+    ref = reference_from_rules(
+        [{"type": "form_field", "label": "Income threshold", "value_type": "text", "value": "0.00"}]
+    )
+    assert ref
+    for glyph in ("◇", r"$\diamond$"):
+        result = score_forms(ref, "Income threshold: " + glyph)
+        assert [event.kind for event in result.events if event.charged] == ["value lost"]
+        assert score_forms(ref, "Income threshold: " + glyph + " 0.00").score == 1.0
+        assert any(e.kind == "wrong value" for e in score_forms(ref, "Income threshold: " + glyph + " 4.00").events)

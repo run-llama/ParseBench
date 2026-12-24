@@ -265,3 +265,120 @@ def test_itemized_amount_below_blank_description_needs_its_numbered_parent() -> 
         assert score_forms(ref, lines.replace("[17]", wrong)).score < 1
     assert score_forms(ref, lines.replace("[17A]", "[17B]")).score < 1
     assert score_forms(ref, lines.replace("[___]", "Travel")).score < 1
+
+
+def test_spanning_numbered_captions_require_one_decimal_per_row() -> None:
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": "11 Regular pay", "value": "26.00"},
+            {"type": "form_field", "label": "12 Extra hours", "value": "0.00"},
+        ]
+    )
+    assert ref
+    md = (
+        '<table><tr><td rowspan="2">11 Regular pay 12 Extra hours</td><td>26.00</td></tr><tr><td>0.00</td></tr></table>'
+    )
+    assert score_forms(ref, md).score == 1
+    for index, value in enumerate(("26.00", "0.00")):
+        wrong = score_forms(ref, md.replace(value, "89.00"))
+        assert {e.item for e in wrong.events if e.charged} == {index}
+        assert score_forms(ref, md.replace(value, "")).score < 1
+    assert score_forms(ref, md.replace("12 Extra", "13 Extra")).score < 1
+    assert score_forms(ref, md.replace('rowspan="2"', "")).score < 1
+
+
+def test_lettered_amounts_in_one_grid_column_keep_their_own_order() -> None:
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": "14A Extra credit (specify)", "value": ""},
+            {"type": "form_field", "label": "14A Extra credit — amount", "value": "0.00"},
+            {"type": "form_field", "label": "14B Extra credit — amount", "value": "34.00"},
+        ]
+    )
+    assert ref
+    packed = "<tr><td>14. Extra credit (specify)<br>14A. —<br>14B. Travel</td><td>0.00<br>34.00</td></tr>"
+    span = (
+        '<tr><td rowspan="2">14 Extra credit (specify) 14A</td><td></td></tr>'
+        "<tr><td>0.00</td></tr><tr><td>14B Travel</td><td>34.00</td></tr>"
+    )
+
+    def charged(text: str) -> set[int]:
+        return {e.item for e in score_forms(ref, "<table>" + text + "</table>").events if e.charged}
+
+    for body in (packed, span):
+        assert not charged(body) & {1, 2}
+        assert 1 in charged(body.replace("0.00", "13.00"))
+        assert 2 in charged(body.replace("34.00", "0.00"))
+        assert 2 in charged(body.replace("14B", "14C"))
+        assert 2 in charged(body.replace("34.00", ""))
+    for broken in ("", "34.00", "12.00<br>0.00<br>34.00"):
+        assert charged(packed.replace("0.00<br>34.00", broken)) >= {1, 2}
+
+
+def test_missing_bracketed_amount_does_not_take_a_neighboring_total() -> None:
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": "14A Extra credit (specify)", "value": ""},
+            {"type": "form_field", "label": "14A Extra credit — amount", "value": "0.00"},
+            {"type": "form_field", "label": "14B Extra credit — amount", "value": "34.00"},
+        ]
+    )
+    assert ref
+    text = "- **[14] Extra credit (specify)**:\n  - **[14A]**:\n  - **[14B] Travel**: 34.00"
+    errors = [e for e in score_forms(ref, text).events if e.charged]
+    assert {e.item for e in errors} == {0, 1}
+    assert [e.cls for e in errors if e.item == 1] == ["major"]
+    assert 2 in {e.item for e in score_forms(ref, text.replace("34.00", "39.00")).events if e.charged}
+
+    duplicate = text + "\n  - **[14B] Extra**: 28.00"
+    assert 2 in {e.item for e in score_forms(ref, duplicate).events if e.charged}
+
+
+def test_detached_number_keeps_the_amount_before_the_next_panel() -> None:
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": "15 Travel expenses", "value": "9.00"},
+            {"type": "form_field", "label": "16 Other costs", "value": "32.00"},
+            {"type": "form_field", "label": "55 Another line", "value": "9.00"},
+        ]
+    )
+    assert ref
+    lines = (
+        '<table><tr><td>14</td><td rowspan="3">W Travel expenses Other costs</td><td>21.00</td><td></td><td></td></tr>'
+        "<tr><td>15</td><td>9.00</td><td>55 Another line</td><td>9.00</td></tr>"
+        "<tr><td>16</td><td>32.00</td><td></td><td></td></tr></table>"
+    )
+
+    def missing(text: str) -> bool:
+        return any(e.item == 0 and e.charged for e in score_forms(ref, text).events)
+
+    assert not missing(lines)
+    assert missing(lines.replace("9.00", "12.00", 1))
+    assert missing(lines.replace("9.00", "", 1))
+    assert missing(lines.replace("Travel expenses", "Hotel expenses"))
+
+
+def test_alternating_lettered_rows_keep_their_own_decimals() -> None:
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": "14A Extra credit (specify)", "value": ""},
+            {"type": "form_field", "label": "14A Extra credit — amount", "value": "0.00"},
+            {"type": "form_field", "label": "14B Extra credit — amount", "value": "32.00"},
+            {"type": "form_field", "label": "7A Domestic costs", "value": "25.00"},
+            {"type": "form_field", "label": "7B Foreign costs", "value": "0.00"},
+        ]
+    )
+    assert ref
+    ref.page_text = "7 Costs"
+    lines = (
+        "14 Extra credit (specify)\n125.00\n7 Costs\n14A\n0.00\n7A Domestic costs\n25.00"
+        "\n14B\n32.00\n7B Foreign costs\n0.00"
+    )
+
+    def missing(text: str) -> set[int]:
+        return {e.item for e in score_forms(ref, text).events if e.charged}
+
+    assert not missing(lines) & {1, 2}
+    assert 1 in missing(lines.replace("0.00", "12.00", 1))
+    assert 2 in missing(lines.replace("32.00", "0.00"))
+    assert 2 in missing(lines.replace("14B", "15B"))

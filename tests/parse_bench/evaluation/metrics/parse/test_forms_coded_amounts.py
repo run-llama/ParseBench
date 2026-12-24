@@ -134,3 +134,40 @@ def test_shared_title_needs_the_printed_pair_of_codes_around_each_amount() -> No
         output.replace(second, second + second.replace("0 , 00", "7,00")),
     ):
         assert "403" in charged(wrong)
+
+
+def test_moved_margin_must_still_match_its_caption_code_and_answer() -> None:
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": "4521 Storage", "value_type": "text", "value": "35.80"},
+            {"type": "form_field", "label": "4532 Rent", "value_type": "text", "value": None},
+            {
+                "type": "form_field",
+                "label": ["Part 8", "Line 4890 Total costs"],
+                "value_type": "text",
+                "value": "420.00",
+            },
+        ]
+    )
+    assert ref
+    ref.page_text = "4521 8A\nStorage\n4532 8B\nRent\nTotal costs: Amount 8C plus line 4880 4890"
+    lines = "**8A** Storage 4521 35.80\n**8B** Rent 4532 [___]\nTotal costs: Amount 8C plus line 4880 4890 420.00"
+    assert score_forms(ref, lines).score == 1
+    assert score_forms(ref, lines.replace("**8A** Storage 4521", "- **Storage 4521 8A:**")).score == 1
+    for bad in (
+        lines.replace("8A", "8B"),
+        lines.replace("4880", "4881"),
+        lines.replace("4532 [___]", "4532 12.30"),
+        lines + "\n**8A** Storage 4521 wrong",
+    ):
+        assert score_forms(ref, bad).score < 1
+    grid = "| Storage | 4521 | 35.80 | 8A |\n| Rent | 4532 | | 8B |\n| Total costs | 4890 | 420.00 | |"
+    assert score_forms(ref, grid).score == 1
+    for bad in (
+        grid.replace("35.80", ""),
+        grid.replace("4521", "4532"),
+        grid.replace("Storage", "Other Storage"),
+        grid.replace("35.80 | 8A", "35.80 | 5.00"),
+        grid + "\n| Storage | 4521 | 87.20 | 8A |",
+    ):
+        assert score_forms(ref, bad).score < 1

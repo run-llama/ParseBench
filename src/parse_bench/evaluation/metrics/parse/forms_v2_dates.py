@@ -388,7 +388,7 @@ def _period_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
                     cell = out.cells[ci]
                     duplicate = y in results or x in results
                     results[y] = results[x] = None
-                    year = re.match(r"\s*\w+\s+(\d{4}|\[_{2,}\])", cell.text)
+                    year = re.match(r"\s*\w+\s+(?:(?:year|yr)[:.]?\s+)?(\d{4}|\[_{2,}\])", cell.text, re.I)
                     if duplicate or not year:
                         continue
                     target = cell
@@ -407,10 +407,13 @@ def _period_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
                             continue
                         target = out.cells[below[col]]
                         start = 0
-                    amount = re.fullmatch(r"\s*([$£€])\s*([-+−]?\d[\d,.]*|\[_{2,}\])\s*", target.text[start:])
+                    amount = re.fullmatch(
+                        r"\s*(?:amount[:.]?\s*)?([$£€])\s*([-+−]?\d[\d,.]*|\[_{2,}\])\s*", target.text[start:], re.I
+                    )
                     if not amount or amount[1] != unit:
                         continue
-                    results[y] = Reading([] if year[1].startswith("[") else [cell.first + 1], year[1])
+                    year_tokens = [j for j in range(cell.first, cell.last + 1) if out.toks[j].start == year.start(1)]
+                    results[y] = Reading(year_tokens, year[1])
                     results[x] = _line_reading(out, target, start + amount.start(2))
     return results
 

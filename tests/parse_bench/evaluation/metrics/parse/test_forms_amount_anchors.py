@@ -423,3 +423,35 @@ def test_amount_spanning_details_stays_in_the_numbered_column() -> None:
     assert charged(md.replace("Art sales", "Other")) == {1}
     assert charged(md.replace("4b", "5b"))
     assert charged(md + "\n4b: 178")
+
+
+def test_paired_cents_masks_are_not_answers_or_shared_blanks() -> None:
+    caption = "Total paid this quarter"
+    rules = [
+        {"type": "form_field", "label": f"8 - {caption} — {owner}", "value_type": "text", "value": None}
+        for owner in ("Applicant", "Partner")
+    ]
+    ref = forms_reference({"printed_text": f"Applicant  Partner\n8 - Accounts\n{caption}  .00  .00"}, rules)
+    assert ref
+    start = f"Applicant Partner\n## 8 - Accounts\n{caption} "
+    separate = start + ".00 [___]\n" + caption + " .00 "
+    assert score_forms(ref, separate + "[___]").score == 1
+    assert score_forms(ref, separate + "72").score < 1
+    line = start + "[___] .00 [___] .00"
+    assert score_forms(ref, line).score == 1
+    for value, item in (
+        ("0.00 [___] .00", 0),
+        ("[___] .00 95 .00", 1),
+        ("[___] .00 00.00", 1),
+        ("[___] .00 3.14", 1),
+        ("2.15 [___] .00", 0),
+    ):
+        assert [(e.item, e.cls) for e in score_forms(ref, start + value).events if e.charged] == [(item, "critical")]
+    for bad in (
+        "[___] .00",
+        "[x] [___] .00 [___] .00",
+        "00 [___] .00",
+        "[___] .00 [___] .00 [___] .00",
+        "[___] 00.00 [___] .00",
+    ):
+        assert score_forms(ref, start + bad).score < 1

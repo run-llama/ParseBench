@@ -25,6 +25,7 @@ from .forms_v2 import (
     _merged_cell,
     _next_cell,
     _rule_path,
+    _section_caption,
     _span_text,
     word_keys,
 )
@@ -589,7 +590,7 @@ def _anchored_text(ref: Reference, out: Out) -> dict[int, Reading | None]:
     result = _numbered_owner_inputs(ref, out)
     for x, it in enumerate(ref.items):
         loc = it.location
-        if x in result or (loc and loc.inline):
+        if x in result or (loc and (loc.inline or _section_caption(it))):
             continue
         if (
             it.kind != "text"
