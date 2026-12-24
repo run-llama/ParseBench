@@ -333,11 +333,39 @@ def test_repeated_full_table_amount_must_agree_in_both_copies() -> None:
     )
     assert ref
     grid = "<table><tr><td>Tax due</td><td>12345</td><td>312.40</td><td>6</td></tr></table>"
-    assert score_forms(ref, grid + "\n## Copy\n" + grid).score == 1
-    for wrong in ("78.10", "-312.40", "[___]", ""):
-        other = grid.replace("312.40", wrong)
-        assert score_forms(ref, grid + "\n## Copy\n" + other).score < 1
-        assert score_forms(ref, other + "\n## Copy\n" + grid).score < 1
+    for separator in ("\n## Copy\n", "\n\n"):
+        assert score_forms(ref, grid + separator + grid).score == 1
+        for wrong in ("78.10", "-312.40", "[___]", ""):
+            other = grid.replace("312.40", wrong)
+            assert score_forms(ref, grid + separator + other).score < 1
+            assert score_forms(ref, other + separator + grid).score < 1
+        assert score_forms(ref, grid + separator + grid.replace("12345", "54321")).score < 1
+    row = grid.removeprefix("<table>").removesuffix("</table>")
+    assert score_forms(ref, "<table>" + row + row + "</table>").score < 1
+
+
+def test_total_with_a_blank_margin_still_requires_its_own_caption_and_code() -> None:
+    ref = reference_from_rules(
+        [
+            {
+                "type": "form_field",
+                "label": "12345 (6) Add lines 1 to 5. Tax due",
+                "value_type": "text",
+                "value": "312.40",
+            }
+        ]
+    )
+    assert ref
+    table = "| Add lines 1 to 5. | Tax due | 12345 | = 312.40 | |\n| Amount from line 12345 | | | 312.40 | 7 |"
+    assert score_forms(ref, table).score == 1
+    for bad in (
+        table.replace("= 312.40", "= 47.20"),
+        table.replace("Tax due", "Sales"),
+        table.replace("12345", "54321", 1),
+        table.replace("312.40 | |", "312.40 | 8 |"),
+        table.replace("= 312.40", "= 312.40 77.00"),
+    ):
+        assert score_forms(ref, bad).score < 1
 
 
 def test_printed_zero_in_a_repeated_code_instruction_is_not_an_entered_zero() -> None:

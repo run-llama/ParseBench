@@ -121,9 +121,12 @@ def test_shared_title_needs_the_printed_pair_of_codes_around_each_amount() -> No
         return {ref.items[e.item].ctx for e in score_forms(ref, markdown).events if e.charged}
 
     assert not charged(output) & {"401", "403"}
+    assert "403" not in charged(output.replace("0 , 00", "0,00 . . ,"))
     assert "403" not in charged(f"{title}\nTravel\n403\n0,00\n404")
     for wrong in (
         output.replace("0 , 00", "1,23"),
+        output.replace("0 , 00", "1,23 . . ,"),
+        output.replace("0 , 00", "0,00 . 1. ,"),
         output.replace("0 , 00", ""),
         output.replace("0 , 00", "</td><td>0,00"),
         output.replace("403", "405"),

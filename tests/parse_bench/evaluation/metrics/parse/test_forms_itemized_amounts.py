@@ -247,3 +247,21 @@ def test_numbered_item_in_another_panel_cannot_steal_a_lettered_amount() -> None
     assert 1 in missing(text.replace("0.00", ""))
     assert 1 in missing(text.replace("12 Rebates", "13 Rebates"))
     assert 1 in missing(text.replace("12A", "13A"))
+
+
+def test_itemized_amount_below_blank_description_needs_its_numbered_parent() -> None:
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": "17A Other costs (specify)", "value": ""},
+            {"type": "form_field", "label": "17A Other costs — amount", "value": "0.00"},
+        ]
+    )
+    assert ref
+    lines = "- **[17] Other costs (specify)**:\n  - **[17A]**: [___]\n  - : 0.00"
+    assert score_forms(ref, lines).score == 1
+    for wrong in ("1.00", "0.00 1.00", "[___]", "0.00\n  - : 0.00"):
+        assert score_forms(ref, lines.replace("0.00", wrong)).score < 1
+    for wrong in ("[18]", "[17B]", "[___]"):
+        assert score_forms(ref, lines.replace("[17]", wrong)).score < 1
+    assert score_forms(ref, lines.replace("[17A]", "[17B]")).score < 1
+    assert score_forms(ref, lines.replace("[___]", "Travel")).score < 1

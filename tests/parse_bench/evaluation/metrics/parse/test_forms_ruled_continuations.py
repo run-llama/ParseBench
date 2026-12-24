@@ -115,3 +115,24 @@ def test_collapsed_single_error_keeps_only_the_complete_anchored_neighbours() ->
     assert charged("East SouthFerry East")
     assert charged("East / South / Ferry East")
     assert not charged("East / South Ferry / East")
+
+
+def test_writing_on_an_extra_ruled_line_cannot_erase_an_earlier_invented_answer() -> None:
+    fields = [{"id": str(j), "type": "form_field", "label": f"Notes (line {j})", "value": ""} for j in (1, 2)]
+    locations = {
+        str(j): {"line_of": "Notes", "body_row": j, "body_rows": 3, "blank_tail": 3, "until": "Payment details"}
+        for j in (1, 2)
+    }
+    ref = reference_from_rules(fields, locations=locations)
+    assert ref
+
+    def failures(body: str) -> dict[int, str]:
+        result = score_forms(ref, f"## Notes\n{body}\n## Payment details")
+        return {e.item: e.kind for e in result.events if e.charged}
+
+    assert not failures("[___]\n[___]\n[___]")
+    assert not failures("[___] [___]")
+    assert failures("[___]") == {1: "empty field omitted"}
+    assert failures("Wales\n[___]\n[___]") == {0: "invented value"}
+    for body in ("[___]\nWales", "[___]\n[___]\nWales", "[___]\nWales\nEngland", "[___]\nWales\n[___]\nEngland"):
+        assert failures(body) == {1: "invented value"}

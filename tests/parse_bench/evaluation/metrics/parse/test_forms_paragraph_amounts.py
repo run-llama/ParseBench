@@ -15,6 +15,12 @@ def test_printed_amount_continuation_does_not_hide_changed_or_duplicated_values(
     for wrong in ("$42.00", "$0.00 $0.00", "[___]", "$0.00 42"):
         assert score_forms(ref, line.replace("$0.00", wrong)).score < 1
     assert score_forms(ref, line + "\n$42.00").score < 1
+    control = f'<p>{caption} <input type="text" value="$ 0.00"/> {suffix}</p>'
+    assert score_forms(ref, control).score == 1
+    for wrong in ("$ 1.00", "", "$ 0.00 $ 1.00", "$ 0.00 5"):
+        assert score_forms(ref, control.replace("$ 0.00", wrong)).score < 1
+    for competing in (' <input type="text" value="$ 1.00"/>', " $ 1.00"):
+        assert score_forms(ref, control.replace(suffix, competing + " " + suffix)).score < 1
 
 
 def test_detached_amounts_keep_order_and_require_complete_captions() -> None:

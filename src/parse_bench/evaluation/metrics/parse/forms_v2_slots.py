@@ -1495,6 +1495,37 @@ def _last_row_code(
     return Reading(left + right, text), Reading([index], _span_text(out, [index]))
 
 
+def _numbered_grid_entry(out: Out, start: list[str], stop: list[str], span: int) -> Reading | None:
+    """A numbered caption can split across two cells above full-width or indented answer rows."""
+    heads = [
+        row[1]
+        for grid in out.grids
+        for row in grid
+        if len(row) == 2
+        and -1 not in row
+        and _cell_keys(out, row[0]) == start[:1]
+        and _cell_keys(out, row[1]) == start[1:]
+    ]
+    if len(heads) != 1:
+        return None
+    h = out.cells[heads[0]]
+    tokens: list[int] = []
+    for row in out.grids[h.table][h.row + 1 : h.row + span + 2]:
+        if len(row) != 2 or -1 in row:
+            break
+        left, right = (out.cells[i] for i in row)
+        if left.rowspanned or right.rowspanned or (left.text.strip() and not right.colspanned):
+            break
+        ci = row[0] if right.colspanned else row[1]
+        answer = out.cells[ci]
+        if _cell_keys(out, ci)[: len(stop)] == stop:
+            return Reading(tokens, _span_text(out, tokens)) if tokens else None
+        if not answer.text.strip() or any(t.box for t in out.toks[answer.first : answer.last + 1]):
+            break
+        tokens.extend(range(answer.first, answer.last + 1))
+    return None
+
+
 def _bounded_blocks(ref: Reference, out: Out) -> dict[int, Reading | None]:
     """Collect a ruled multiline answer up to the next printed caption.
 
@@ -1519,6 +1550,8 @@ def _bounded_blocks(ref: Reference, out: Out) -> dict[int, Reading | None]:
         if len(hits) != 1:
             if hits:
                 result[x] = None
+            elif start[0].isdecimal() and (entry := _numbered_grid_entry(out, start, stop, p.body_span)):
+                result[x] = entry
             continue
         first = hits[0] + len(start)
         anchor = out.tcell[first - 1]
@@ -1556,6 +1589,10 @@ def _bounded_blocks(ref: Reference, out: Out) -> dict[int, Reading | None]:
             )
         ):
             result[x] = None
+        # Some outputs format every line of a numbered panel as a heading,
+        # including its answer and the next field's caption.
+        heading_run = start[0].isdecimal() and out.cells[anchor].text.lstrip().startswith("#")
+        first_as_heading = False
         tables: set[int] = set()
         lines: set[int] = set()
         for j in range(first, len(out.toks)):
@@ -1569,12 +1606,17 @@ def _bounded_blocks(ref: Reference, out: Out) -> dict[int, Reading | None]:
             if (
                 ci != anchor
                 and j != first
+                and not heading_run
                 and c.text.lstrip().startswith("#")
                 and out.tcell[j - 1] != ci
                 and not boundary
             ):
                 break
             if boundary:
+                # A heading on just the first answer line needs the full
+                # physical row count and a separate closing caption.
+                if first_as_heading and (len(lines) != p.body_span or j != c.first):
+                    break
                 tokens = list(range(first, j))
                 # When the next panel starts in the same column, its
                 # margin notes belong to the next row, outside this answer.
@@ -1599,8 +1641,15 @@ def _bounded_blocks(ref: Reference, out: Out) -> dict[int, Reading | None]:
                     )
                 break
             if j == first and ci != anchor and c.text.lstrip().startswith("#"):
+                first_as_heading = not heading_run
+                # A known next question leaves the current caption located,
+                # even if its answer and the immediate boundary both vanished.
+                if heading_run and any(
+                    word_keys(peer.label) == _cell_keys(out, ci) for peer in ref.items[x + 1 :] if peer.label
+                ):
+                    break
                 result[x] = None
-                break
+            heading_run = heading_run and c.text.lstrip().startswith("#")
             lines.add(ci)
             if len(lines) > p.body_span:
                 break

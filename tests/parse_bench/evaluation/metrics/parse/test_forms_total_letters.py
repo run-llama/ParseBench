@@ -25,3 +25,19 @@ def test_total_letter_is_not_the_amount_and_requires_its_own_caption() -> None:
     assert score_forms(ref, md.replace(" N ", " T ")).score < 1
     assert score_forms(ref, md.replace("3.4", "3.5")).score < 1
     assert score_forms(ref, md + "\n| Office costs | N | 1.50 |").score < 1
+
+
+def test_collapsed_total_rows_keep_caption_and_reference_attached_to_their_own_amount() -> None:
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": "Rental income (Total R)", "value": "0.00"},
+            {"type": "form_field", "label": "Other income (Total P)", "value": "500.00"},
+        ]
+    )
+    assert ref
+    table = "| Income | Ref | Amount | | --- | --- | --- | | Rental income | R | 0.00 | | Other income | P | 500.00 |"
+    assert score_forms(ref, table).score == 1
+    for wrong in ("1.00", "[___]", "0.00 10", "0.00 | | Rental income | R | 0.00"):
+        assert [e.item for e in score_forms(ref, table.replace(" 0.00 ", f" {wrong} ")).events if e.charged] == [0]
+    assert score_forms(ref, table.replace("| P |", "| R |")).score < 1
+    assert score_forms(ref, table.replace(" | | ", " | extra | ", 1)).score < 1

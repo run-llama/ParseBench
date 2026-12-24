@@ -288,6 +288,11 @@ def test_a_printed_example_is_not_a_second_range_answer() -> None:
 
     assert errors("[___]") == [(1, "empty field omitted")]
     assert errors("[___] - [___]") == []
+    assert errors("[___]\n-\n[___]") == []
+    assert errors("[___] -\n11") == [(1, "invented value")]
+    assert errors("[___] - [___]\nOther: 04 - 10") == []
+    assert errors("[___] - [___]\n04 - [___]") == [(0, "contradicting copy")]
+    assert len(errors("[___] - [___]\n[___] - [___]")) == 2
     assert errors("04 - [___]") == [(0, "invented value")]
     assert errors("[___] - 11") == [(1, "invented value")]
     assert errors(" - [___]") == [(0, "empty field omitted")]

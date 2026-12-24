@@ -177,6 +177,11 @@ def test_one_blank_cannot_cover_the_other_side_of_a_printed_mail_separator() -> 
     complete = "Mail: [___] @ [___]"
     assert score_forms(ref, complete).score == 1
     assert score_forms(ref, complete + "\nCountry: [___]").score == 1
+    assert score_forms(ref, "Mail: [___]\n@\n[___]").score == 1
+    assert score_forms(ref, complete + "\n[___] @ [___]").score < 1
+    for extra, owner in [("[___] @ test.net", 1), ("other @ [___]", 0)]:
+        events = score_forms(ref, complete + "\n" + extra).events
+        assert [(e.item, e.cls) for e in events if e.charged] == [(owner, "critical")]
     for wrong in ("Mail:", "Mail: [___]"):
         assert {e.item for e in score_forms(ref, wrong).events if e.charged} == {0, 1}
     for wrong, item in [("Mail: @ [___]", 0), ("Mail: [___] @", 1), (complete + "\nexample.net", 1)]:
@@ -199,7 +204,12 @@ def test_wrapped_mailbox_cannot_drop_a_conflict_or_use_a_nearby_caption() -> Non
         "alex.b @\nexample.net",
     ):
         assert score_forms(ref, "Mail: " + value).score == 1
-    for value in ("alex.b@\nCountry: example.net", "alex.b@example.net\nother@example.net", "alex-b@example.net"):
+    for value in (
+        "alex.b@\nCountry: example.net",
+        "alex.b@example.net\nother@example.net",
+        "alex-b@example.net",
+        "[___] @ [___]\nalex.b@example.net",
+    ):
         assert score_forms(ref, "Mail: " + value).score < 1
 
 

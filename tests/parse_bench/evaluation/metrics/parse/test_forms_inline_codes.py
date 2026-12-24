@@ -185,6 +185,7 @@ def test_separate_terminal_code_keeps_the_entire_address_and_its_own_value() -> 
     )
     for output in (
         "Depot address\n47 Maple Street\nBristol\nEngland 6061\nContact number",
+        "Depot address\n## 47 Maple Street\nBristol\nEngland\nZone\n6061\n## Contact number",
         "Depot address: 47 Maple Street, Bristol, Zone 6061, England Contact number",
         "Depot address: 47 Maple Street Bristol England Zone 6061 Contact number",
     ):

@@ -62,3 +62,38 @@ def test_repeated_routing_option_stays_with_its_question() -> None:
     assert charged(outside.replace("[ ]", "[x]", 1) + owned.replace(f"[x] {skip}\n", ""), labels) == {1}
     assert charged(outside + owned.replace(f"[x] {skip}", f"[x] {skip}\n[ ] {skip}"), labels) == {1}
     assert not charged(outside + owned.replace(f"[x] {skip}", f"{skip} [x]"), labels)
+
+
+def test_numbered_checkbox_rejects_reversed_meaning_under_the_correct_id() -> None:
+    caption = "Do not waive the right to appeal"
+    labels: list[str | list[str]] = ["21. Owner: " + caption, "22. Agent: " + caption]
+    md = f"| Reason | Agent | Owner |\n| {caption} | 22. [ ] | 21. [x] |"
+    assert not charged(md, labels)
+    for wrong in (
+        "Do waive the right to appeal",
+        "Do not waive the right to vote",
+        "Do not always waive the right to appeal",
+        caption + " under section 12",
+    ):
+        assert charged(md.replace(caption, wrong), labels) == {0, 1}
+
+
+def test_condensed_rule_accepts_only_its_printed_numbered_caption_when_columns_move() -> None:
+    ref = reference_from_rules(
+        [
+            {
+                "type": "form_field",
+                "label": f"{number}. {owner}: Claim allowance section 17",
+                "value_type": "checkbox",
+                "value": number == 21,
+            }
+            for number, owner in ((21, "Owner"), (22, "Agent"))
+        ]
+    )
+    assert ref is not None
+    caption = "Claim the full allowance under section 17"
+    ref.page_text = f"21. 22. {caption}\n23. 24. Claim the partial allowance under section 17"
+    line = f"| Agent | Reason | Owner |\n| 22. [ ] | {caption} | 21. [x] |"
+    assert score_forms(ref, line).score == 1
+    assert score_forms(ref, line.replace("full", "partial")).score < 1
+    assert score_forms(ref, line.replace("[x]", "[ ]")).score < 1

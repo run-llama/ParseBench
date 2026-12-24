@@ -103,3 +103,22 @@ def test_circled_alternatives_keep_their_marks_across_an_unlabelled_choice() -> 
         lead + "\n" + lead,
     ):
         assert score_forms(ref, wrong).score < 1
+
+
+def test_single_leading_mark_on_full_choice_row_cannot_move_to_middle_option() -> None:
+    labels = ["現金", "カード・電子", "振込"]
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": f"支払方法 {name}（○）", "value_type": "checkbox", "value": j == 0}
+            for j, name in enumerate(labels)
+        ]
+    )
+    assert ref
+    ref.page_text = "Payment method  現 金  カード・電子  振込"
+    complete = "[x] 現金\n[ ] カード·電子\n[ ] 振込"
+    assert score_forms(ref, complete).score == 1
+    partial = "[x] 現金 カード ·電子 振込"
+    result = score_forms(ref, partial)
+    assert {(e.item, e.cls) for e in result.events if e.charged} == {(1, "minor"), (2, "minor")}
+    for wrong in (partial.replace("[x]", "[ ]"), partial.replace("[x]", ""), partial + "\n[ ] 現金"):
+        assert any(e.item == 0 and e.charged for e in score_forms(ref, wrong).events)

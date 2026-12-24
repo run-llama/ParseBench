@@ -397,3 +397,13 @@ def test_repeated_amount_caption_does_not_hide_the_preceding_frequency_list() ->
     assert score_forms(ref, md).score == 1
     assert score_forms(ref, md.replace("[x]", "[ ]")).score < 1
     assert score_forms(ref, md.replace("[___]", "[ ] week [x] month")).score < 1
+
+
+def test_leading_option_cannot_hide_a_conflicting_inline_copy() -> None:
+    loc = {"anchor": "Contact method", "option": "Post", "until": "Phone"}
+    ref = forms_reference({"field_locations": {"post": loc}}, [_rule("post", ["Contact method", "Post"], False)])
+    assert ref
+    md = "Contact method\n[ ] Post [x] Phone"
+    assert score_forms(ref, md).score == 1
+    assert score_forms(ref, md.replace("[ ] Post", "[ ] Post [x] Post")).score < 1
+    assert score_forms(ref, md.replace("[ ] Post", "[x] Post [ ] Post")).score < 1

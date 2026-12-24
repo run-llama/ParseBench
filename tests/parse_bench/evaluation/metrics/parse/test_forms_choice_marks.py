@@ -185,3 +185,12 @@ def test_binary_grid_uses_header_order_and_prompt_instead_of_position() -> None:
     assert errors(grid.replace("| No | Yes |", "| Yes | No |"), labels)
     assert errors(grid.replace("Send paper notices?", "Send printed receipts?"), labels)
     assert errors(grid + "\n| (a) Send paper notices? | [ ] | [x] |", labels)
+
+
+def test_conflicting_leading_marks_cannot_be_settled_by_the_nearest_one() -> None:
+    options: list[tuple[str | list[str], bool | str]] = [("0 Not employed", False)]
+    row = "<table><tr><td>[ ] 0 Not employed</td></tr></table>"
+    assert not errors(row, options)
+    assert errors(row.replace("[ ]", "[x]"), options) == ["box state flipped"]
+    for conflict in ("[ ] [x]", "[x] [ ]"):
+        assert errors(row.replace("[ ]", conflict), options) == ["unchecked state lost"]

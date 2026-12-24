@@ -214,6 +214,18 @@ def _lettered_total_readings(ref: Reference, out: Out) -> dict[int, Reading | No
                     or not re.match(r"[#*\s]*" + re.escape(match[1]) + r"(?=\s|\*)", heading.text)
                 ):
                     continue
+            # A pipe table can lose its newlines. Recover three-column
+            # rows only with intact delimiter and outer pipe boundaries.
+            cells = grid[0]
+            if (
+                len(grid) == 1
+                and len(cells) >= 15
+                and len(cells) % 4 == 3
+                and -1 not in cells
+                and all(not out.cells[j].text.strip() for j in cells[3::4])
+                and all(re.fullmatch(r":?-{3,}:?", out.cells[j].text.strip()) for j in cells[4:7])
+            ):
+                grid = [cells[j : j + 3] for j in range(8, len(cells), 4)]
             for row in grid:
                 if not 2 <= len(row) <= 4 or -1 in row:
                     continue
@@ -264,6 +276,28 @@ def _lettered_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
         if ci == detached or not c.text.strip():
             continue
         recent = [*recent[-3:], c.text.strip()] if c.table < 0 else []
+        # A list can split a subrow into a named blank description
+        # followed immediately by an unnamed amount at the same indent.
+        child = re.fullmatch(r"(\s*)- \*\*\[(\d+[A-Z])\]\*\*:\s*(\[_{2,}\])\s*", c.text)
+        if child and c.table < 0 and 0 < ci < len(out.cells) - 1:
+            code = child[2]
+            parent = out.cells[ci - 1]
+            value = out.cells[ci + 1]
+            if (
+                parent.table < 0
+                and value.table < 0
+                and len(labels.get(code, [])) == len(amounts.get(code, [])) == 1
+                and occurrences[code.lower()] == 1
+                and word_keys(parent.text) == [code[:-1], *labels[code][0][1]]
+                and word_keys(parent.text.partition("(")[0]) == [code[:-1], *word_keys(amounts[code][0][1])]
+            ):
+                x = amounts[code][0][0]
+                results[labels[code][0][0]] = _line_reading(out, c, child.start(3))
+                results[x] = None
+                amount = re.fullmatch(re.escape(child[1]) + rf"-\s*:\s*({number})\s*", value.text)
+                if amount and not (ci + 2 < len(out.cells) and re.match(r"\s*-\s*:", out.cells[ci + 2].text)):
+                    results[x] = _line_reading(out, value, amount.start(1))
+                continue
         row = code_pattern.match(c.text)
         if not row and c.table < 0:
             inline_title = re.match(
@@ -603,7 +637,7 @@ def _bracketed_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
         if c.table >= 0 and value > i + 1:
             continue
         raw = " ".join(cell.text.strip() for cell in out.cells[i:end])
-        match = re.fullmatch(r"(\d+)\s+([-+−]?\d+\s*[.,]\s*\d{2})\s*(?:\.\s*,)?\s*", raw)
+        match = re.fullmatch(r"(\d+)\s+([-+−]?\d+\s*[.,]\s*\d{2})\s*(?:(?:\.\s*){1,2},)?\s*", raw)
         if match and match[1] == words[0]:
             reading = Reading([j + 1, j + 2], re.sub(r"\s+", "", match[2]))
             results[x] = reading if counts[words[0]] == 1 else None

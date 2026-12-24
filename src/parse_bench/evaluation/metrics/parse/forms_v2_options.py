@@ -636,10 +636,32 @@ def _circled_option_marks(ref: Reference, out: Out) -> dict[int, int]:
         labels = row[first:]
         if len(set(labels)) != len(labels) or not all(labels):
             continue
+        # A Latin middle dot transcribing a Japanese separator disappears
+        # during tokenization. Retain the printed labels for rule lookup.
+        shown = list(labels)
+        names = tuple(w for part in labels for w in part)
+        full = []
+        separate = False
+        for ci, c in enumerate(out.cells):
+            words = tuple(word_keys(c.text.replace("·", "・")))
+            if words in labels:
+                separate = True
+                shown[labels.index(words)] = tuple(_cell_keys(out, ci))
+            elif words == names:
+                full.append(c)
+        # One leading check before the complete row can only answer the
+        # first choice. Leave every missing state unassigned.
+        if len(owners) == len(labels) and not separate and len(full) == 1:
+            cell = full[0]
+            marks = [j for j in range(cell.first, cell.last + 1) if out.toks[j].box]
+            if marks == [cell.first] and out.toks[cell.first].box == 1:
+                for label in labels:
+                    result[owners[label][0]] = cell.first if label == labels[0] else -1
+                continue
         # Ignore occurrences inside prose. A second marked copy or
         # standalone label makes its position ambiguous.
         starts = []
-        for label in labels:
+        for label in shown:
             positions = [
                 j
                 for j in range(len(keys) - len(label) + 1)
@@ -655,9 +677,9 @@ def _circled_option_marks(ref: Reference, out: Out) -> dict[int, int]:
             starts.append(positions[0])
         if len(starts) != len(labels):
             continue
-        if any(b != a + len(label) + 1 for a, b, label in zip(starts, starts[1:], labels, strict=False)):
+        if any(b != a + len(label) + 1 for a, b, label in zip(starts, starts[1:], shown, strict=False)):
             continue
-        left, right = starts[0], starts[-1] + len(labels[-1])
+        left, right = starts[0], starts[-1] + len(shown[-1])
         leading = left > 0 and bool(out.toks[left - 1].box)
         if leading == (right < len(keys) and bool(out.toks[right].box)):
             continue
@@ -674,10 +696,10 @@ def _circled_option_marks(ref: Reference, out: Out) -> dict[int, int]:
             continue
         if (left and out.toks[left - 1].box) or (right < len(keys) and out.toks[right].box):
             continue
-        marks = [j - 1 if leading else j + len(label) for j, label in zip(starts, labels, strict=True)]
+        marks = [j - 1 if leading else j + len(label) for j, label in zip(starts, shown, strict=True)]
         if any(
             not out.toks[m].box or out.tcell[m] != out.tcell[j] or out.tcell[m] != out.tcell[j + len(label) - 1]
-            for m, j, label in zip(marks, starts, labels, strict=True)
+            for m, j, label in zip(marks, starts, shown, strict=True)
         ):
             continue
         if any(out.toks[m].box == 1 and label not in owners for label, m in zip(labels, marks, strict=True)):

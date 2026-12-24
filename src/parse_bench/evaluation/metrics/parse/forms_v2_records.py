@@ -1464,7 +1464,7 @@ def _continuation_sizes(values: list[str], rows: list[Reading]) -> list[int]:
     return sizes if sum(sizes) == count else []
 
 
-def _joined_lines(ref: Reference, out: Out) -> dict[int, Reading]:
+def _joined_lines(ref: Reference, out: Out) -> dict[int, Reading | None]:
     """Accept an entire ruled entry under one printed caption when line breaks disappear."""
     groups: dict[tuple[str, str, str], list[tuple[int, int, int]]] = {}
     for x, it in enumerate(ref.items):
@@ -1472,10 +1472,15 @@ def _joined_lines(ref: Reference, out: Out) -> dict[int, Reading]:
         if it.kind == "text" and loc and loc.line_of and loc.until:
             group = loc.line_of, loc.anchor, loc.until
             groups.setdefault(group, []).append((x, loc.body_row, loc.body_rows))
-    result: dict[int, Reading] = {}
+    result: dict[int, Reading | None] = {}
     for (caption, owner, until), lines in groups.items():
         size = len(lines)
-        if size < 2 or any((j, size) != (row, rows) for j, (_, row, rows) in enumerate(lines, 1)):
+        physical = lines[0][2]
+        if (
+            size < 2
+            or size > physical
+            or any((j, physical) != (row, rows) for j, (_, row, rows) in enumerate(lines, 1))
+        ):
             continue
         members = [x for x, _, _ in lines]
         if members != [x for x in range(members[0], members[-1] + 1) if ref.items[x].kind != "anchor"]:
@@ -1506,10 +1511,32 @@ def _joined_lines(ref: Reference, out: Out) -> dict[int, Reading]:
         first = cell.text[out.toks[offset - 1].end :].lstrip(" :*").rstrip("* ")
         responses = [Reading(list(range(offset, cell.last + 1)), first)] if first else []
         end = _next_cell(out, i)
-        while 0 <= end < hi and _cell_keys(out, end)[: len(stop)] != stop and len(responses) < size:
+        blank_area = size < physical and all(
+            (loc := ref.items[x].location) and loc.blank_tail == physical for x in members
+        )
+        while 0 <= end < hi and _cell_keys(out, end)[: len(stop)] != stop and (blank_area or len(responses) < size):
             responses.append(_line_reading(out, out.cells[end], 0))
             end = _next_cell(out, end)
         if not 0 <= end < hi or _cell_keys(out, end)[: len(stop)] != stop:
+            continue
+        # An entirely blank section can have extra ruled space after
+        # its last annotated input. Any writing there contradicts that
+        # blank, without displacing earlier answers or adding a new field.
+        if size < physical:
+            if not blank_area:
+                continue
+            slots: list[Reading] = []
+            for rd in responses:
+                if rd.toks:
+                    slots.append(rd)
+                elif _BLANK_MARK.search(rd.text) and not _BLANK_MARK.sub("", rd.text).strip(" -*:`"):
+                    slots.extend(Reading([], "") for _ in _BLANK_MARK.findall(rd.text))
+            if not slots:
+                continue
+            for j, x in enumerate(members):
+                result[x] = slots[j] if j < len(slots) else None
+            if len(slots) > size:
+                result[members[-1]] = next((rd for rd in slots[size - 1 :] if rd.toks), slots[size - 1])
             continue
         # A complete run of physical rows binds each answer independently,
         # even if it is blank, wrong or moved from the neighbouring row.

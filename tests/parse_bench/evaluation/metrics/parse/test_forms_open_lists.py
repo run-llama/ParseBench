@@ -239,3 +239,17 @@ def test_repeated_caption_suffix_in_instructions_is_not_an_inserted_entry() -> N
     assert score_forms(ref, md).score == 1
     for extra in ("175 " + instruction, instruction + " 175"):
         assert score_forms(ref, md.replace(instruction, extra)).score < 1
+
+
+def test_multiline_exact_matching_keeps_signs_mail_separators_and_empty_slots() -> None:
+    for label, first, last, wrong in (
+        ("Totals", "100", "200", "−200"),
+        ("Contacts", "one@example.org", "two@example.org", "two example.org"),
+    ):
+        ref = Reference([Item("text", label, first + "\n" + last)], [], "rules")
+        table = f"| {label} | {first} |\n| | {last} |"
+        repeated = f"{label}: {first}\n{label} (cont): {last}"
+        for md in (table, repeated, f"{label}: {first} {last}"):
+            assert score_forms(ref, md).score == 1
+            assert score_forms(ref, md.replace(last, wrong)).score < 1
+        assert score_forms(ref, table.replace(last, "[___] | " + last)).score < 1

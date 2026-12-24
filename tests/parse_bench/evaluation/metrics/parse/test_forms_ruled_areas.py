@@ -424,3 +424,44 @@ def test_redaction_marker_in_empty_area_is_not_a_fabricated_answer() -> None:
     text = "Comments\n[Redacted]\nFooter"
     assert score_forms(ref, text).score == score_forms(ref, text.replace("Redacted", "Illegible")).score < 1
     assert score_forms(ref, text.replace("Redacted", "Redacted 72")).score < score_forms(ref, text).score
+
+
+def test_address_keeps_all_heading_lines_or_split_numbered_table_rows() -> None:
+    loc = FieldLocation(anchor="14 Contact address", until="Zone", body_span=3)
+    ref = Reference(
+        [
+            Item("text", "14 Contact address", "19 Cedar St\nYork", location=loc),
+            Item("text", "Zone", "AB123"),
+        ],
+        [],
+        "rules",
+    )
+    table = "<table><tr><td>14</td><td>Contact address</td></tr>{}</table>"
+    layouts = [
+        "## 14 Contact address\n# 19 Cedar St\n# York\n# Zone AB123",
+        table.format(
+            "<tr><td></td><td>19 Cedar St</td></tr><tr><td></td><td>York</td></tr><tr><td></td><td>Zone AB123</td></tr>"
+        ),
+        table.format('<tr><td colspan="2">19 Cedar St<br>York</td></tr><tr><td colspan="2">Zone AB123</td></tr>'),
+    ]
+    for md in layouts:
+        assert score_forms(ref, md).score == 1
+        for wrong in ("Leeds", "", "York, Glasgow"):
+            assert 0 in {e.item for e in score_forms(ref, md.replace("York", wrong)).events if e.charged}
+        assert 1 in {e.item for e in score_forms(ref, md.replace("AB123", "XY901")).events if e.charged}
+    assert score_forms(ref, layouts[1].replace("<td></td><td>York", "<td>15</td><td>York")).score < 1
+
+
+def test_a_caption_without_its_address_still_counts_as_located() -> None:
+    loc = FieldLocation(anchor="14 Contact address", until="Zone", body_span=3)
+    ref = Reference(
+        [
+            Item("text", "14 Contact address", "19 Cedar St", location=loc),
+            Item("text", "16 Name of contact", "Jon Snow"),
+        ],
+        [],
+        "rules",
+    )
+    result = score_forms(ref, "## 14 Contact address\n\n## 16 Name of contact")
+    assert result.located == 2
+    assert {e.item for e in result.events if e.charged} == {0, 1}

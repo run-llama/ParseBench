@@ -85,6 +85,33 @@ def _boxes_before_captions(ref: Reference, out: Out) -> dict[int, Reading | None
     return results
 
 
+def _pair_copy(
+    ref: Reference, out: Out, end: int, first: Reading | None, last: Reading | None, slot: str, separator: str
+) -> tuple[Reading | None, Reading | None]:
+    """A second answer-only line must not conceal a filled side of the same pair."""
+    j = _next_cell(out, end)
+    if j < 0:
+        return first, last
+    c = out.cells[j]
+    extra = re.fullmatch(rf"\s*({slot})?\s*{separator}\s*({slot})?\s*", c.text)
+    if not extra or not (extra[1] or extra[2]) or (separator == "@" and c.text.strip() in ref.page_text):
+        return first, last
+    if first is None or last is None:
+        return None, None
+    # Compare each side independently. An identical second pair leaves
+    # the occurrence ambiguous, while a changed side contradicts its owner.
+    pair = [first, last]
+    for col, value in enumerate(extra.groups()):
+        if value and (other := _explicit_slot(out, c, extra.start(col + 1), value)):
+            current = pair[col]
+            if other.text.casefold() != current.text.casefold():
+                pair[col] = other if other.toks else current
+                pair[col].contradicted = True
+    if not any(rd.contradicted for rd in pair):
+        return None, None
+    return pair[0], pair[1]
+
+
 def _anchored_line_columns(ref: Reference, out: Out) -> dict[int, Reading | None]:
     """Recover a run of numbered amounts or answer lines from its annotated printed delimiters."""
     lines: dict[str, dict[str, list[int]]] = {}
@@ -228,15 +255,26 @@ def _anchored_line_columns(ref: Reference, out: Out) -> dict[int, Reading | None
             # Only the endpoints after that caption are answer slots.
             if len(fields) == 2 and not any(groups) and re.search(r"\d+\s*[-–—]\s*\d+$", anchor):
                 results.update(dict.fromkeys(fields))
-                endpoint = r"(\[_{2,}\]|\d+)?"
-                pair = re.fullmatch(r"\s+" + endpoint + r"(?:\s*[-–—]\s*" + endpoint + r")?\s*", text)
-                if pair:
-                    for j, x in enumerate(fields, 1):
-                        if pair[j]:
-                            endpoint_tokens = [
-                                t for t in _cell_tokens(out, i) if out.toks[t].start == cut + pair.start(j)
-                            ]
-                            results[x] = Reading(endpoint_tokens, pair[j] if endpoint_tokens else "")
+                endpoint = rf"(?:{_BLANK_MARK.pattern}|\d+)"
+                dash = r"[-–—]"
+                if not text.strip() and i + 1 < len(bodies):
+                    i, cut, text = i + 1, 0, bodies[i + 1]
+                pair = re.fullmatch(rf"\s*({endpoint})?\s*(?:({dash})\s*({endpoint})?)?\s*", text)
+                if pair and any(pair.groups()):
+                    first_slot = _explicit_slot(out, out.cells[i], cut + pair.start(1), pair[1]) if pair[1] else None
+                    last_slot = _explicit_slot(out, out.cells[i], cut + pair.start(3), pair[3]) if pair[3] else None
+                    if not last_slot and i + 1 < len(bodies):
+                        # A wrapped endpoint needs the printed delimiter on either line.
+                        prefix = "" if pair[2] else dash
+                        if prefix and i + 2 < len(bodies) and re.fullmatch(dash, bodies[i + 1].strip()):
+                            i += 1
+                            prefix = ""
+                        if right := re.fullmatch(rf"\s*{prefix}\s*({endpoint})\s*", bodies[i + 1]):
+                            i += 1
+                            last_slot = _explicit_slot(out, out.cells[i], right.start(1), right[1])
+                    results[fields[0]], results[fields[1]] = _pair_copy(
+                        ref, out, i, first_slot, last_slot, endpoint, dash
+                    )
                     continue
             if not text.strip() and not any(groups):
                 # Multiple explicit placeholders may each occupy a line.
@@ -454,7 +492,14 @@ def _mail_pair(ref: Reference, out: Out, ci: int, start: int) -> tuple[Reading |
     pos = start + len(left) + 1
     if not sep and nxt >= 0:
         extra = out.cells[nxt].text
-        if not left.strip(" *:\t") and "@" in extra:
+        if not left.strip(" *:\t") and nxt == ci + 1 and re.fullmatch(slot, extra.strip()):
+            # A caption may occupy a separate line above the two responses.
+            if nxt + 1 < len(out.cells) and out.cells[nxt + 1].text.strip() == "@":
+                a, start, left = nxt, 0, extra
+        if a + 1 < len(out.cells) and out.cells[a + 1].table < 0 and out.cells[a + 1].text.strip() == "@":
+            b, pos = a + 1, 0
+            right, sep = "", "@"
+        elif not left.strip(" *:\t") and "@" in extra:
             a = b = nxt
             start = 0
             left, sep, right = extra.partition("@")
@@ -482,15 +527,18 @@ def _mail_pair(ref: Reference, out: Out, ci: int, start: int) -> tuple[Reading |
     last = _explicit_slot(out, out.cells[b], pos + domain.start(1), domain[1]) if domain[1] else None
     # Keep a detached domain with its separator. A conflicting second mailbox
     # cannot be silently discarded even when the first one was complete.
-    if (j := _next_cell(out, b)) >= 0:
+    j = _next_cell(out, b)
+    if not domain[1] and j == b + 1 and _BLANK_MARK.fullmatch(out.cells[j].text.strip()):
+        last = Reading([], "")
+        b, j = j, _next_cell(out, j)
+    if j >= 0:
         extra = out.cells[j].text.strip()
-        if re.fullmatch(r"(?:[\w.+-]+@)?(?:[\w-]+\.)+[A-Za-z]{2,}", extra) and extra not in ref.page_text:
-            if "@" in extra or (last and last.toks):
+        if re.fullmatch(r"(?:[\w-]+\.)+[A-Za-z]{2,}", extra) and extra not in ref.page_text:
+            if last and last.toks:
                 return None, None
             last = Reading(_cell_tokens(out, j), extra)
-        elif not domain[1] and _BLANK_MARK.fullmatch(extra) and j == b + 1:
-            last = Reading([], "")
-    return first, last
+            b = j
+    return _pair_copy(ref, out, b, first, last, slot, "@")
 
 
 def _numbered_owner_inputs(ref: Reference, out: Out) -> dict[int, Reading | None]:

@@ -53,11 +53,14 @@ Every scored item is one atom; each failure is one event with a severity class:
 
 Headline: ``min(proportional, floor)``. Proportional = 1 - sum(atom losses) / (atoms + PRIOR_ATOMS). Floor =
 1 - 0.10 * fix(critical) - 0.05 * fix(major) - min(0.15, 0.01 * minor), the first event in full and later
-ones scaled by min(1, FLOOR_K / atoms). A minor or major event kind that hits every instance of its kind
-(3+) is a systematic quirk, charged once. Coverage is the better of the share of reference items located and
-the share of content items (a value, a signature, a ticked box) located; blank table cells not located while a
-caption of their table is leave the count. Below one half the score is capped at 2 x coverage. Lanes:
-``filled`` (filled text fields and signed lines), ``empty`` (blank fields and unsigned lines), ``checkboxes``.
+ones scaled by min(1, FLOOR_K / atoms). When all instances of a noncritical error group are affected
+(at least three), the floor counts one fewer than the number of instances. Six missing ticks therefore cost
+as much on the floor as five. The proportional score still accounts for every affected field.
+
+Coverage takes the larger of the fraction of all fields located and the fraction of populated fields located.
+Empty, unlocated table cells leave the first denominator when a table caption is found. Below half coverage
+the score is capped at twice the coverage. The lanes are filled text and signed lines, blank text and unsigned
+lines, and checkboxes.
 
 Regexes use explicit character classes so Python ``re`` and JavaScript (``u`` flag) behave the same.
 """
@@ -366,6 +369,14 @@ def clean_text(text: str) -> str:
             # brackets and escaped tags in a value are data, not controls.
             answer = _ENTITY.sub(_entity, _input_value(control)).strip()
             return clean_text(left) + " " + (answer or "[___]") + " "
+        # An inline currency control can interrupt a sentence. Preserve
+        # both sides so extra amounts still participate in comparison.
+        if (
+            "<" not in _TEXT_WRAPPER.sub("", left + right)
+            and re.match(r"\s+[A-Za-z]", right)
+            and re.fullmatch(r"[$£€]\s*\d[\d,.]*", _input_value(control))
+        ):
+            return clean_text(left) + " " + _input_value(control) + " " + clean_text(right)
         if "<" not in _TEXT_WRAPPER.sub("", left):
             # One digit per box, with optional date separators. A spare
             # final box is permitted, but a gap inside the entry is not.
@@ -511,6 +522,7 @@ def read_output(
     shared_heads: frozenset[tuple[str, ...]] = frozenset(),
     table_heads: frozenset[tuple[str, ...]] = frozenset(),
     multiline: frozenset[tuple[tuple[str, ...], int]] = frozenset(),
+    inline_labels: dict[str, set[str]] | None = None,
 ) -> Out:
     """The output Markdown as cells (table cells, other lines) and folded tokens. ``shared_heads``: header row keys
     the reference prints over more than one table; output tables under such a header stay separate grids.
@@ -691,20 +703,35 @@ def read_output(
                 continue
         if _strip(line):
             open_head = []
-        # Keep each caption with its following control. Longer runs need
-        # an explicit caption delimiter between every pair of controls.
+        # A conjunction or correction between controls can describe two
+        # competing answers. Split only at another field caption.
         if "<" in line and len(controls := list(_TEXT_CONTROL.finditer(line))) >= 2:
             before = _TEXT_WRAPPER.sub("", line[: controls[0].start()])
             gaps = [
                 _TEXT_WRAPPER.sub("", line[a.end() : b.start()]) for a, b in zip(controls, controls[1:], strict=False)
             ]
             after = _TEXT_WRAPPER.sub("", line[controls[-1].end() :])
+            labels = inline_labels or {}
+            captions = [" ".join(word_keys(part)) for part in [before, *gaps]]
+            separate = all(
+                any(not prev or (" " + left).endswith(" " + prev) for prev in labels.get(right, ()))
+                for left, right in zip(captions, captions[1:], strict=False)
+            )
             if len(controls) == 2:
-                separate = bool(word_keys(gaps[0])) or (
-                    not before.strip() and all(_input_value(m).strip() for m in controls)
+                # A line break in a single prompt can also appear as a
+                # spare empty control after the end of the caption.
+                separate |= (
+                    bool(captions[1])
+                    and not _input_value(controls[1]).strip()
+                    and "" in labels.get(" ".join(captions), ())
+                )
+                separate |= (
+                    not before.strip()
+                    and gaps[0].strip() in {"", "@"}
+                    and all(_input_value(m).strip() for m in controls)
                 )
             else:
-                separate = all(g.count(":") == 1 and g.rstrip().endswith(":") and word_keys(g) for g in gaps)
+                separate &= all(g.count(":") == 1 and g.rstrip().endswith(":") for g in gaps)
             if separate and "<" not in before and all("<" not in g for g in gaps) and not after.strip():
                 pos = 0
                 for m in controls[:-1]:
@@ -2553,6 +2580,16 @@ def _copies(ref: Reference, out: Out, x: int, placed: Occ, used: list[bool], occ
         # A detached row number may disappear on the repeated line.
         if sum(word_keys(it.label)[-len(full) + 1 :] == full[1:] for it in ref.items) == 1:
             hits.extend(_candidates(x, full[1:], out, index, at_start=True))
+
+    # A numeric key needs no colon when both copies explicitly
+    # repeat a monetary mask, e.g. "413 [___] ,–" and "413 7 ,–".
+    def amount_line(o: Occ) -> bool:
+        c = out.cells[out.tcell[o.start]]
+        return c.first == o.start and bool(
+            re.fullmatch(r"\s*(?:\[_{2,}\]|[-+−]?\d+)\s*,\s*[–—-]\s*", c.text[out.toks[o.end].end :])
+        )
+
+    masked = len(full) == 1 and _isdigits(full[0]) and amount_line(placed)
     copies = [
         o
         for o in hits
@@ -2561,6 +2598,7 @@ def _copies(ref: Reference, out: Out, x: int, placed: Occ, used: list[bool], occ
         and not any(used[y] for y in range(o.start, o.end + 1))
         and (
             _field_line(out, o, used, len(full))
+            or (masked and amount_line(o))
             or (loc and loc.code_entry and _code_entry_tokens(out, o, ref.items[x].label, used))
         )
     ]
@@ -2857,6 +2895,7 @@ class Reading:
     stacked_code: bool = False  # individual characters bounded by printed record captions
     token_fragment: bool = False  # the answer shares a token with a printed caption or a sibling digit
     padding_only: bool = False  # prose fills a merged cell with no separate answer cell
+    contradicted: bool = False  # competing statements for the same side of an explicit pair
 
 
 def _signed_span(text: str, start: int, end: int, *, markdown_line: bool = False) -> str:
@@ -3080,6 +3119,16 @@ def _cell_run(out: Out, cell: int, stop: list[bool], ids_at: dict[int, str] | No
     nxt = run[-1] + 1
     if nxt < len(out.toks) and stop[nxt] and _is_id_run(out, cell, run):
         if out.tcell[nxt] == cell:
+            # A merged cell can hold a short amount, its printed cents
+            # mask and the next numeric caption (| 413 | 7 ,– 414 |).
+            gap = c.text[out.toks[run[-1]].end : out.toks[nxt].start]
+            if (
+                len(run) == 1
+                and _isdigits(out.toks[run[0]].key)
+                and _isdigits(out.toks[nxt].key)
+                and re.fullmatch(r"\s*(?:,\s*[–—-]|[–—-]\s*,)\s*", gap)
+            ):
+                return run, False
             return [], True
         nc = out.cells[out.tcell[nxt]]
         alone = _strip(c.text) == c.text[out.toks[run[0]].start : out.toks[run[-1]].end]
@@ -3876,6 +3925,8 @@ def _paragraph_value(out: Out, occ: Occ, value: str, stop: list[bool]) -> Readin
             if len(row) < 2 or -1 in row or (row[0] != cell and out.cells[row[0]].text.strip()):
                 return None
             answer = [ci for ci in row[1:] if ci != cell and out.cells[ci].text.strip()]
+            if any(_BLANK_MARK.search(out.cells[ci].text) for ci in answer):
+                return None
             span = [t for ci in answer for t in range(out.cells[ci].first, out.cells[ci].last + 1)]
             if not span or any(stop[t] or out.toks[t].box for t in span) or [out.toks[t].key for t in span] != expected:
                 return None
@@ -4338,6 +4389,28 @@ def _mail_key(value: str, label: str = "", page_text: str = "") -> str:
     return re.sub(r"[^\w.+@-]", "", unicodedata.normalize("NFKD", raw).casefold())
 
 
+def _multiline_conflict(expected: str, got: str) -> bool:
+    # Word keys discard signs and mailbox separators. When a complete
+    # multiline answer matches token for token, recheck these spans in
+    # the original text, even if the output flattened the line breaks.
+    parts = [(line.strip(), word_keys(line)) for line in expected.splitlines()]
+    tokens = tokenize(got)
+    if [t.key for t in tokens] != [k for _, keys in parts for k in keys]:
+        return False
+    offset = 0
+    for line, keys in parts:
+        if not keys:
+            continue
+        start = tokens[offset].start
+        offset += len(keys)
+        raw = _signed_span(got, start, tokens[offset - 1].end)
+        if re.fullmatch(r"[\w.+-]+@[\w.-]+", line) and _mail_key(line) != _mail_key(raw):
+            return True
+        if _amount(line) is not None and compare_value(line, keys, {}, raw).cls != "ok":
+            return True
+    return False
+
+
 def _prefix_key(text: str) -> str:
     """A printed instruction may use typeset apostrophes around a quoted phrase."""
     return "".join(text.split()).casefold().replace("‘", "'").replace("’", "'")
@@ -4642,6 +4715,10 @@ def find_glyph(
     cell = out.tcell[o.start]
     c = out.cells[cell]
     if c.table >= 0:
+        # A cell with two conflicting marks before its only option
+        # has no unambiguous answer, whichever mark is nearer.
+        if o.start == c.first + 2 and o.end == c.last and {out.toks[c.first].box, out.toks[c.first + 1].box} == {1, 2}:
+            return -1
         row_cells = list(dict.fromkeys(out.grids[c.table][c.row]))
         row_elements = sorted(e for ci in row_cells if ci >= 0 for e in el.get(ci, []))
         kinds = [e[1] for e in row_elements]
@@ -5640,7 +5717,9 @@ def _inline_numbered_amounts(ref: Reference, out: Out, ids: Counter[str]) -> dic
     # Require the full row prefix through the code, then a single explicit
     # value followed by the printed line number in the same physical row.
     repeated: dict[int, list[tuple[int, str]]] = {}
-    for tid, grid in enumerate(out.grids if grid_slots else ()):
+    caption_counts = Counter(tuple(prefix[:-1]) for entries in grid_slots.values() for _, prefix, _ in entries)
+    standalone = Counter(c.text.strip() for c in out.cells if c.text.strip() in direct) if grid_slots else Counter()
+    for grid in out.grids if grid_slots else ():
         for row in grid:
             # A neighbouring panel can span the unused columns beyond the
             # margin number. Keep every interior span as a hard boundary.
@@ -5656,6 +5735,16 @@ def _inline_numbered_amounts(ref: Reference, out: Out, ids: Counter[str]) -> dic
             keys = [out.toks[j].key for j in tokens]
             for x, prefix, line in grid_slots.get(keys[0], []):
                 if keys[: len(prefix)] != prefix:
+                    # An unambiguous caption with a conflicting code must
+                    # not disappear behind a correct copy in another table.
+                    j = len(prefix) - 1
+                    if (
+                        len(keys) > j
+                        and keys[:j] == prefix[:-1]
+                        and caption_counts[tuple(prefix[:-1])] == 1
+                        and (keys[-1] == line or (len(keys[j]) == len(prefix[-1]) and keys[j].isdigit()))
+                    ):
+                        seen[x] += 1
                     continue
                 seen[x] += 1
                 code = tokens[len(prefix) - 1]
@@ -5667,7 +5756,28 @@ def _inline_numbered_amounts(ref: Reference, out: Out, ids: Counter[str]) -> dic
                 )
                 if answer:
                     results[x] = Reading(tokens[len(prefix) : -1], answer[1])
-                    repeated.setdefault(x, []).append((tid, answer[1]))
+                    # A second table with the same opening row is folded into
+                    # this grid. Blank lines between physical tables advance
+                    # the output line but leave the grid row counter unchanged.
+                    repeated.setdefault(x, []).append((out.cells[ci].line - out.cells[ci].row, answer[1]))
+                elif (
+                    headings.get(tuple(prefix[:-1])) == (x, prefix[-1], line)
+                    and any(k.isdigit() for k in prefix[:-1])
+                    and out.cells[ci].text.strip() == prefix[-1]
+                    and standalone[prefix[-1]] == 1
+                ):
+                    # A missing margin number need not orphan an equation
+                    # with its entire caption, field code and adjacent total.
+                    following = row[row.index(ci) + 1 :]
+                    if (
+                        not following
+                        or _merged_cell(out, following[0])
+                        or any(out.cells[k].text.strip() for k in following[1:])
+                    ):
+                        continue
+                    cell = out.cells[following[0]]
+                    if match := re.fullmatch(r"\s*=\s*([-+−]?\d[\d,]*\.\d{2})\s*", cell.text):
+                        results[x] = Reading(_cell_tokens(out, following[0]), match[1])
     # A complete amount row may be emitted in two tables. Both copies
     # must independently bind the same value to the same code and line.
     for x, matches in repeated.items():
@@ -6639,7 +6749,11 @@ def _printed_box(out: Out, loc: FieldLocation, ref: Reference) -> tuple[bool, in
             alternate.add(left - 1)
         elif left >= lo + 2 and keys[left - 1].isdigit() and marked(left - 2) and left - 2 >= cell.first:
             alternate.add(left - 2)
-    if not found and (not loc.number or len(choices) == 1):
+    # For a leading option inside a named section an inline copy has
+    # the same owner as a line-initial copy. Both marks must count.
+    if loc.anchor and not (loc.after or loc.number or loc.choices):
+        found.update(alternate)
+    elif not found and (not loc.number or len(choices) == 1):
         found = alternate
     return bool(choices) or bool(loc.row or loc.anchor), next(iter(found)) if len(found) == 1 else -1
 
@@ -6864,11 +6978,28 @@ def _numbered_option_marks(
     return matches[0] if len(matches) == 1 else {}
 
 
+def _numbered_option_caption(expected: list[str], words: list[str], ids: list[str], paper: str) -> bool:
+    # A single missing word can negate an option. Without the printed
+    # page, require the entire label in order before any descriptive tail.
+    if words == expected:
+        return True
+    if not paper:
+        return words[: len(expected)] == expected and not any(_digits(key) for key in words[len(expected) :])
+    # Condensed captions may rearrange words and inflect terms. Verify
+    # the output against the printed row with its original group of IDs.
+    missing = [key for key in expected if key not in words]
+    if len(missing) > len(expected) * (1 - CLEAN_Q) or any(_digits(key) for key in missing):
+        return False
+    codes, caption = " ".join(ids), " ".join(words)
+    return f" {codes} {caption} " in paper or f" {caption} {codes} " in paper
+
+
 def _column_option_marks(ref: Reference, out: Out) -> dict[int, int]:
     """Bind boxes by person and row caption, including separately numbered boxes."""
     if not out.grids:
         return {}
     rules: dict[tuple[str, ...], list[tuple[int, str, list[str]]]] = {}
+    row_ids: dict[tuple[str, ...], list[str]] = {}
     options: dict[int, str] = {}
     headings = {tuple(_cell_keys(out, ci)) for grid in out.grids if grid for ci in grid[0] if ci >= 0}
     for x, it in enumerate(ref.items):
@@ -6892,8 +7023,12 @@ def _column_option_marks(ref: Reference, out: Out) -> dict[int, int]:
             rules.setdefault(tuple(word_keys(caption)), []).append((x, "", word_keys(owner)))
         if sep and (header := tuple(word_keys(owner))) and (keys := word_keys(caption)):
             rules.setdefault(header, []).append((x, number, keys))
+            if number and x not in options:
+                row_ids.setdefault(tuple(keys), []).append(number)
     if len(rules) < 2:
         return {}
+
+    paper = " " + " ".join(word_keys(ref.page_text)) + " " if row_ids and ref.page_text else ""
 
     # The same printed ID beside two boxes is ambiguous even if only one
     # occurrence happens to sit under the expected header.
@@ -6962,12 +7097,9 @@ def _column_option_marks(ref: Reference, out: Out) -> dict[int, int]:
                                     grid_hits.append((x, pos + offset + 1))
                         continue
                     if number:
-                        # Legal captions can be condensed. Require the exact printed
-                        # number, all cited numbers and substantial caption agreement.
                         if end - col != 1 or numbered[number] != 1 or _cell_keys(out, row[col]) != [number]:
                             continue
-                        missing = [key for key in expected if key not in words]
-                        if len(missing) > len(expected) * (1 - CLEAN_Q) or any(_digits(key) for key in missing):
+                        if not _numbered_option_caption(expected, words, row_ids[tuple(expected)], paper):
                             continue
                         pos += 1
                     elif stub.rowspanned:
@@ -9372,6 +9504,8 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
         ids = _printed_ids(it, out, o)
         inserted_answer = False
         for rd in readings:
+            if rd.contradicted:
+                return SEV_ORDER["critical"], Verdict("critical", "contradicting copy"), rd
             # When the printed text is known, compare the actual cell
             # with that literal so trailing answers remain visible.
             if rd.padding_only and it.printed_value_prefix:
@@ -9593,6 +9727,8 @@ def score_reference(ref: Reference, out: Out) -> FormsResult:  # noqa: C901 - mi
                     rd.date_order or orders[x],
                     it.printed_value_prefix,
                 )
+                if v.cls == "ok" and it.value and "\n" in it.value and _multiline_conflict(it.value, got_text):
+                    v = Verdict("critical", "wrong value")
                 # Word tokens alone equate different addresses like a.b and a-b.
                 if (
                     v.cls == "ok"
@@ -11055,6 +11191,26 @@ def _clamp01(x: float) -> float:
     return max(0.0, min(1.0, x))
 
 
+def _inline_control_labels(ref: Reference) -> dict[str, set[str]]:
+    # Sparse or hierarchical rules need not name the adjacent field
+    # verbatim. Keep each printed column with its left neighbour to
+    # avoid using a conjunction or caption from an unrelated line.
+    labels: dict[str, set[str]] = {}
+    for it in ref.items:
+        if it.kind != "anchor" and (keys := word_keys(it.label)):
+            labels[" ".join(keys)] = {""}
+    for line in ref.page_text.splitlines():
+        columns = re.split(r"[ \t]{2,}", line.strip())
+        for i in range(1, len(columns)):
+            left = word_keys(columns[i - 1])
+            right = columns[i]
+            if i + 1 < len(columns) and re.fullmatch(r"\d+[.a-zA-Z]*", right):
+                right += " " + columns[i + 1]
+            if left and (keys := word_keys(right)):
+                labels.setdefault(" ".join(keys), set()).add(" ".join(left))
+    return labels
+
+
 def score_forms(ref: Reference, output_markdown: str) -> FormsResult:
     """Score an output document's Markdown against its forms reference."""
     heads = [tuple("".join(word_keys(ref.items[a].label)) if a >= 0 else "" for a in t.captions) for t in ref.tables]
@@ -11069,7 +11225,8 @@ def score_forms(ref: Reference, output_markdown: str) -> FormsResult:
         for (_, width, depth), cols in lists.items()
         if cols.keys() == set(range(1, width + 1))
     )
-    return score_reference(ref, read_output(output_markdown, shared, frozenset(heads), multiline))
+    inline_labels = _inline_control_labels(ref) if _TEXT_CONTROL.search(output_markdown or "") else None
+    return score_reference(ref, read_output(output_markdown, shared, frozenset(heads), multiline, inline_labels))
 
 
 def forms_v2_applies(ref: Reference | None) -> bool:

@@ -243,3 +243,29 @@ def test_separate_blank_date_row_needs_its_complete_caption_and_all_eight_guide_
         grid.replace("<td>Y</td>", "<td>D</td>", 1),
     ):
         assert score_forms(ref, wrong).score < 1
+
+
+def test_inline_controls_do_not_hide_competing_answers_after_a_conjunction() -> None:
+    tax = Item("text", "Tax", "20")
+    single = Reference([tax], [], "rules")
+    line = 'Tax: <input type="text" value="20"> Balance: <input type="text" value="65">'
+    both = Reference([tax, Item("text", "Balance", "65")], [], "rules")
+    assert score_forms(both, line).score == 1
+    assert score_forms(both, line.replace("65", "56")).score < 1
+    for gap in ("or", "amended to", "correction:"):
+        assert score_forms(single, line.replace("Balance:", gap)).score < 1
+
+
+def test_unannotated_inline_column_must_be_printed_next_to_its_owner() -> None:
+    ref = Reference([Item("text", "Tax", "20")], [], "rules", page_text="Tax  7.b.  Balance\nPaid  or")
+    line = 'Tax: <input type="text" value="20"> 7.b. Balance: <input type="text" value="65">'
+    assert score_forms(ref, line).score == 1
+    assert score_forms(ref, line.replace("7.b. Balance:", "or")).score < 1
+    assert score_forms(ref, line.replace("20", "65")).score < 1
+
+
+def test_wrapped_single_caption_permits_only_a_spare_empty_control() -> None:
+    ref = Reference([Item("text", "3.a. Street Number and Name", "11 Square")], [], "rules")
+    line = '3.a. Street Number <input type="text" value="11 Square"/> and Name <input type="text"/>'
+    assert score_forms(ref, line).score == 1
+    assert score_forms(ref, line.replace('type="text"/>', 'type="text" value="22 Square"/>')).score < 1
