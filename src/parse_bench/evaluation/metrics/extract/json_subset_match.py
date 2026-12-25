@@ -325,13 +325,15 @@ def _compute_score_with_weight(
             tiebreak_eps = 1.0 / (len(expected) * len(actual) + 1)
             cost = np.empty((len(expected), len(actual)))
             for i, exp_leaves in enumerate(expected_flat):
+                # Pairing recovers the cost of leaving this reference row unmatched.
+                unmatched_cost = len(exp_leaves) if weighted and len(expected) > len(actual) else 0
                 for j, act_leaves in enumerate(actual_flat):
                     mismatches = sum(
                         1
                         for leaf_path, leaf in exp_leaves.items()
                         if leaf_path not in act_leaves or act_leaves[leaf_path] != leaf
                     )
-                    cost[i, j] = mismatches + tiebreak_eps * abs(i - j)
+                    cost[i, j] = mismatches - unmatched_cost + tiebreak_eps * abs(i - j)
             exp_indices, act_indices = linear_sum_assignment(cost)
             assigned = dict(zip(exp_indices.tolist(), act_indices.tolist(), strict=True))
 
