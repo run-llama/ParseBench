@@ -332,6 +332,11 @@ def test_numbered_amount_blank_stops_at_the_next_code_and_retains_both_digits() 
     assert missing("18.") == {2, 3}
     assert missing("98. [___]") == {2, 3}
 
+    # A line break inside a cell can separate the printed number from the amount.
+    table = "<table><tr><td>17. <empty></td><td>18.<br><empty> ,{}</td><td>19. <empty></td></tr></table>"
+    assert score_forms(ref, table.format("")).score == 1
+    assert [(e.item, e.kind) for e in score_forms(ref, table.format("25")).events] == [(3, "invented value")]
+
 
 def test_detached_image_placeholder_is_an_omission_not_an_invented_answer() -> None:
     loc = {"anchor": "Reporting period", "after": True}

@@ -19,6 +19,7 @@ from .forms_v2_inputs import (
     Reference,
     Tok,
     _isdigits,
+    record_slot,
     word_keys,
 )
 from .forms_v2_records import _numbered_sections
@@ -88,7 +89,7 @@ def _option_details(ref: Reference, out: Out) -> dict[int, Reading | None]:
             branches.setdefault(tuple(word_keys(it.ctx)), []).append(x)
     if len(branches) < 2:
         return {}
-    titles = {tuple(word_keys(ref.items[x].label)) for xs in branches.values() for x in xs}
+    titles = {tuple(ref.items[x].label_words) for xs in branches.values() for x in xs}
     seen = False
     result: dict[int, Reading | None] = {}
     for i, c in out.lines:
@@ -108,7 +109,7 @@ def _option_details(ref: Reference, out: Out) -> dict[int, Reading | None]:
             if not sep or tuple(word_keys(title)) not in titles:
                 continue
             seen = True
-            if body.strip() and word_keys(title) == word_keys(ref.items[x].label):
+            if body.strip() and word_keys(title) == ref.items[x].label_words:
                 result[x] = out.read(row, len(title) + 1)
     if not seen:
         result.clear()
@@ -123,7 +124,7 @@ def _option_details(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 continue
             x = xs[0]
             it, following = ref.items[x : x + 2]
-            if following.kind != "anchor" or len(word_keys(following.label)) < 3:
+            if following.kind != "anchor" or len(following.label_words) < 3:
                 continue
             if x in result or text.count(it.label) != 1 or text.count(it.ctx) != 1:
                 continue
@@ -499,7 +500,7 @@ def _section_questions(ref: Reference, out: Out) -> dict[int, int]:
             continue
         lines = []
         for c in out.cells[starts[0] + 1 :]:
-            if c.table >= 0 or c.text.startswith("#"):
+            if c.section_break:
                 break
             if c.text.strip():
                 lines.append(c)
@@ -651,7 +652,7 @@ def _paired_input_marks(ref: Reference, out: Out) -> dict[int, int]:
             continue
         title = word_keys(owner)
         labels = word_keys(a.label + " " + b.label)
-        keys = [t.key for t in out.toks]
+        keys = out.keys()
         starts = [i for i in range(len(keys)) if keys[i : i + len(title)] == title]
         if len(starts) != 1:
             continue
@@ -660,7 +661,7 @@ def _paired_input_marks(ref: Reference, out: Out) -> dict[int, int]:
         if len(boxes) < 2:
             continue
         left, right = boxes[:2]
-        alternative = word_keys(other.label)
+        alternative = other.label_words
         # Both sublabels can sit on the line above the two controls.
         # Require the paired caption, printed instructions and one unique
         # alternative on an otherwise complete two-mark line.
@@ -725,7 +726,7 @@ def _repeated_routing_marks(ref: Reference, out: Out) -> dict[int, int]:
     for x, it in ref.option_fields:
         if it.group >= 0 or not it.ctx.endswith("?"):
             continue
-        label = tuple(word_keys(it.label))
+        label = tuple(it.label_words)
         prompt = tuple(word_keys(it.ctx))
         if len(label) >= 3 and len(prompt) >= 3:
             owners = groups.setdefault(label, {})
@@ -841,7 +842,7 @@ def circled_option_marks(ref: Reference, out: Out) -> tuple[dict[int, int], set[
             ]
             if len(runs) == 1:
                 end = runs[0] + len(names) - 1
-                last = out.cells[out.tcell[end]]
+                last = out.token_cell(end)
                 if (
                     last.table < 0
                     and last.last == end
@@ -876,7 +877,7 @@ def circled_option_marks(ref: Reference, out: Out) -> tuple[dict[int, int], set[
                 and (
                     (j and out.toks[j - 1].box)
                     or (j + len(label) < len(keys) and out.toks[j + len(label)].box)
-                    or tuple(out.cells[out.tcell[j]].words) == label
+                    or tuple(out.token_cell(j).words) == label
                 )
             ]
             if len(positions) != 1:
@@ -886,7 +887,7 @@ def circled_option_marks(ref: Reference, out: Out) -> tuple[dict[int, int], set[
             continue
         # A single choice per line identifies the mark even if
         # different lines put it on different sides of the label.
-        cells = [out.cells[out.tcell[j]] for j in starts]
+        cells = [out.token_cell(j) for j in starts]
         if (
             len(owners) == len(labels)
             and all(a.last + 1 == b.first for a, b in zip(cells, cells[1:], strict=False))
@@ -959,7 +960,7 @@ def _trailing_square_marks(ref: Reference, out: Out, labels: dict[tuple[str, ...
         if len(pair) != 2 or len({ref.items[x].ctx for x in pair}) != 1:
             continue
         # A second marked copy could contradict either alternative.
-        titles = [word_keys(ref.items[x].label) for x in pair]
+        titles = [ref.items[x].label_words for x in pair]
         duplicate = any(
             other is not c and other.marks and any(out.cells[j].words[: len(title)] == title for title in titles)
             for j, other in enumerate(out.cells)
@@ -976,14 +977,14 @@ def printed_option_marks(ref: Reference, out: Out) -> dict[int, int]:
     labels: dict[tuple[str, ...], list[int]] = {}
     for x, it in enumerate(ref.items):
         if it.kind == "box" and it.ctx and it.group < 0 and not it.location:
-            labels.setdefault(tuple(word_keys(it.label)), []).append(x)
+            labels.setdefault(tuple(it.label_words), []).append(x)
     result = _letter_marks(ref, out)
     result.update(_paired_input_marks(ref, out))
     result.update(_embedded_alternatives(ref, out))
     # A list of alternatives can share one trailing mark before the next
     # heading. Require every word of the multi-line caption in order.
     lists = [
-        (x, word_keys(it.label))
+        (x, it.label_words)
         for x, it in enumerate(ref.items)
         if it.kind == "box" and not it.ctx and not it.location and ":" in it.label and it.group < 0
     ]
@@ -998,7 +999,7 @@ def printed_option_marks(ref: Reference, out: Out) -> dict[int, int]:
                 first = c.first - len(caption)
                 if first < 0 or not caption or out.tcell[first] == out.tcell[c.first - 1]:
                     continue
-                start_cell = out.cells[out.tcell[first]]
+                start_cell = out.token_cell(first)
                 if (
                     start_cell.table < 0
                     and start_cell.text.strip("* ").endswith(":")
@@ -1054,7 +1055,7 @@ def _followup_mark(out: Out, question: str, letter: str, prompt: str) -> int | N
     before, _, after = prompt.partition("☒")
     keys = [*word_keys(before), "☒", *word_keys(after)]
     for ci, c in enumerate(out.cells):
-        if c.table >= 0 or c.text.startswith("#"):
+        if c.section_break:
             section = ""
         elif heading := re.match(r"(\d+)\.\s+", c.text):
             section = heading[1]
@@ -1130,7 +1131,7 @@ def _inline_box_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
     formula = rf"(?=box){operand}(?:\s+(?:to|minus|\+)\s+\(?{operand}\)?)+"
     money = re.compile(rf"£\s*(?:{formula}\s+)?" r"([-+−]?\d[\d,]*|\[_{2,}\])\s*$")
     for ci, c in enumerate(out.cells):
-        if c.table >= 0 or c.text.startswith("#"):
+        if c.section_break:
             heading = [] if c.table >= 0 else c.words
             continue
         # A conflicting copy may put the code first, as in the rule.
@@ -1219,7 +1220,7 @@ def _option_text_readings(ref: Reference, out: Out) -> dict[int, Reading | None]
         option = ref.items[x - 1]
         if option.kind != "box" or not option.ctx:
             continue
-        title, label, name = word_keys(option.ctx), word_keys(option.label), word_keys(it.label)
+        title, label, name = word_keys(option.ctx), option.label_words, it.label_words
         combined = not it.ctx and len(label) >= 2 and name[: len(label)] == label
         follow = it.ctx == option.ctx and len(name) >= 2 and name != label
         paired = (
@@ -1250,13 +1251,13 @@ def _option_text_readings(ref: Reference, out: Out) -> dict[int, Reading | None]
             if combined and owner and len(marks) == 1 and marks[0] == c.first and keys[: len(name)] == name:
                 end = out.toks[c.first + len(name)].end
                 if c.text[end:].strip(" :.*()"):
-                    result[x] = out.read(c, end) if x not in result else None
+                    record_slot(result, x, out.read(c, end))
             if paired and len(marks) == 2:
                 heading = [t.key for t in out.toks[c.first : marks[0]]]
                 if heading and heading[0].isdigit():
                     heading = heading[1:]
                 if (
-                    heading == title + word_keys(ref.items[x - 2].label)
+                    heading == title + ref.items[x - 2].label_words
                     and [t.key for t in out.toks[marks[0] + 1 : marks[1]]] == label
                 ):
                     end = out.toks[marks[1]].end
@@ -1267,7 +1268,7 @@ def _option_text_readings(ref: Reference, out: Out) -> dict[int, Reading | None]
                         if " ".join(words[:5]) in " ".join(word_keys(ref.page_text)):
                             continue
                     if c.text[end:].strip():
-                        result[x] = out.read(c, end) if x not in result else None
+                        record_slot(result, x, out.read(c, end))
             if (
                 follow
                 and keys[: len(title)] == title
@@ -1286,7 +1287,7 @@ def _option_text_readings(ref: Reference, out: Out) -> dict[int, Reading | None]
                     and not following.text.startswith("#")
                     and "?" not in following.text
                 ):
-                    result[x] = out.read(following) if x not in result else None
+                    record_slot(result, x, out.read(following))
                 else:
                     result[x] = None
     return result
@@ -1321,7 +1322,7 @@ def _input_below_choices(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 if end < len(out.cells) and re.fullmatch(slot, out.cells[end].text):
                     results[x] = None
                 elif m := re.fullmatch(slot, answer.text):
-                    results[x] = out.read(answer, m.start(1)) if x not in results else None
+                    record_slot(results, x, out.read(answer, m.start(1)))
     return results
 
 
@@ -1332,7 +1333,7 @@ def _shared_option_inputs(ref: Reference, out: Out) -> dict[int, Reading | None]
         if not x or not it.ctx:
             continue
         peer = ref.items[x - 1]
-        if peer.kind == "box" and it.ctx == peer.ctx and it.label == peer.label and len(word_keys(it.label)) >= 2:
+        if peer.kind == "box" and it.ctx == peer.ctx and it.label == peer.label and len(it.label_words) >= 2:
             fields.setdefault(it.label, []).append(x)
     result: dict[int, Reading | None] = {}
     for label, xs in fields.items():
@@ -1350,7 +1351,7 @@ def _shared_option_inputs(ref: Reference, out: Out) -> dict[int, Reading | None]
             raw = span[len(label) :].strip()
             a = c.text.index(raw, start + len(label))
             tokens = [j for j in range(c.first + 1, c.last + 1) if a <= out.toks[j].start < stop]
-            result[x] = Reading(tokens, raw) if x not in result else None
+            record_slot(result, x, Reading(tokens, raw))
     return result
 
 

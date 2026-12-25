@@ -21,6 +21,7 @@ from .forms_v2_inputs import (
     Reference,
     _date_unit,
     _isdigits,
+    record_slot,
     word_keys,
 )
 from .forms_v2_values import _is_blank
@@ -397,7 +398,7 @@ def _coded_total_slot(ref: Reference, out: Out, loc: FieldLocation, above: list[
     if out.cells[base[0]].words != prior[:1] or out.cells[adjustment[0]].words != prior[1:]:
         return -1
     caption = out.cells[body[0]].words + out.cells[body[1]].words
-    if caption[-2:] != prior or not any(it.location is loc and word_keys(it.label) == caption for it in ref.items):
+    if caption[-2:] != prior or not any(it.location is loc and it.label_words == caption for it in ref.items):
         return -1
     # The complete equation and its two consecutive source rows fix the
     # section. Require the registered heading at the right edge too.
@@ -658,9 +659,9 @@ def _named_header_band(ref: Reference, out: Out, loc: FieldLocation, above: list
     # row. Both column headings survive but the body collapses
     # to ID, printed instruction and amount, in that order.
     if shift == -1 and loc.width == 4 and loc.row.isdigit() and out.independent(body):
-        owners = [it for it in ref.items if it.kind == "text" and word_keys(it.label)[:1] == [loc.row]]
+        owners = [it for it in ref.items if it.kind == "text" and it.label_words[:1] == [loc.row]]
         if len(owners) == 1 and owners[0].location is loc:
-            title = word_keys(owners[0].label)[1:]
+            title = owners[0].label_words[1:]
             caption = out.cells[body[1]].words
             if len(title) >= 2 and len(caption) >= 2 and any(k.isalpha() for k in caption):
                 if caption[: len(title)] != title:
@@ -732,7 +733,7 @@ def _named_row_cell(ref: Reference, out: Out, loc: FieldLocation) -> int | None:
         # multiple subcolumns (e.g. amount and a printed cents suffix).
         if anchor or loc.body_rows or loc.width:
             return None
-        caption = next((word_keys(it.label) for it in ref.items if it.location is loc), [])
+        caption = next((it.label_words for it in ref.items if it.location is loc), [])
         if not label or caption[: len(label)] != label or caption == label:
             return None
         targets = []
@@ -1298,7 +1299,7 @@ def _repeated_line_slots(ref: Reference, out: Out) -> dict[int, int]:
     fields: dict[tuple[str, ...], list[int]] = {}
     for x, it in ref.root_fields:
         if re.fullmatch(r"\d{1,3}[a-z]? [^—]+", it.label):
-            fields.setdefault(tuple(word_keys(it.label)), []).append(x)
+            fields.setdefault(tuple(it.label_words), []).append(x)
     slots: dict[int, int] = {}
     if not fields:
         return slots
@@ -1597,7 +1598,7 @@ def _indexed_records(ref: Reference, out: Out) -> tuple[dict[int, Reading | None
                 if len(fields) == 1:
                     x = fields[0]
                     ts = out.cells[target].word_tokens
-                    values[x] = out.read_tokens(ts) if x not in values else None
+                    record_slot(values, x, out.read_tokens(ts))
                 boxes = [x for x in rows[num] if ref.items[x].kind == "box" and captions[x][: len(title)] == title]
                 if boxes:
                     cell = out.cells[target]
@@ -1705,7 +1706,7 @@ def _owner_matrices(ref: Reference, out: Out) -> tuple[dict[int, Reading | None]
         for match in matches:
             for x, ci in match:
                 tokens = out.cells[ci].word_tokens
-                readings[x] = out.read_tokens(tokens) if x not in readings else None
+                record_slot(readings, x, out.read_tokens(tokens))
         for opts, ci in options_by_row:
             cell = out.cells[ci]
             # Each option owns one adjacent mark. Mixed mark direction
@@ -1771,7 +1772,7 @@ def owner_line_answers(ref: Reference, out: Out) -> tuple[dict[int, Reading | No
                 parts.sort()
                 if [unit for _, unit in parts] == ["d", "m", "y"]:
                     for (x, _), j in zip(parts, range(c.last - 2, c.last + 1), strict=True):
-                        values[x] = Reading([j], out.toks[j].key) if x not in values else None
+                        record_slot(values, x, Reading([j], out.toks[j].key))
                 continue
             idx = c.marks
             if len(idx) < 2 or idx[0] != c.first + len(prefix):
@@ -2116,7 +2117,7 @@ def _numbered_prefix_marks(ref: Reference, out: Out) -> dict[int, int]:
         return marks
     section = ""
     for c in out.cells:
-        if c.table >= 0 or c.text.startswith("#"):
+        if c.section_break:
             section = c.text.lstrip("# ").partition(" ")[0] if c.table < 0 else ""
             continue
         if not (row := re.match(r"\s*(\d+)\.\s+", c.text)):
@@ -2343,7 +2344,7 @@ def part_answers(ref: Reference, out: Out) -> tuple[dict[int, Reading | None], d
             # A complete box-first list may wrap onto subsequent lines.
             found = {}
             for t in ids:
-                c = out.cells[out.tcell[t]]
+                c = out.token_cell(t)
                 end = next((j for j in ids if t < j <= c.last), c.last + 1)
                 found[tuple(tok.key for tok in out.toks[t + 1 : end])] = t
             if found.keys() == options.keys():
@@ -2386,7 +2387,7 @@ def _repeated_owner_columns(ref: Reference, out: Out) -> dict[int, Reading | Non
     for x, it in ref.unpositioned:
         if it.kind not in ("text", "sig") or it.table >= 0:
             continue
-        label = " ".join(word_keys(it.label))
+        label = " ".join(it.label_words)
         if it.ctx:
             owners.setdefault(" ".join(word_keys(it.ctx)), {}).setdefault(label, []).append(x)
         else:

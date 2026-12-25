@@ -327,6 +327,11 @@ class Cell:
     merged: bool = False  # includes the origin and all covered positions
 
     @property
+    def section_break(self) -> bool:
+        """A table or Markdown heading closes any active label group."""
+        return self.table >= 0 or self.text.startswith("#")
+
+    @property
     def line_break(self) -> int:
         return self.breaks[0] if len(self.breaks) == 1 else -1
 
@@ -366,6 +371,14 @@ class Out:
     candidates: dict[tuple[tuple[str, ...], bool], list[tuple[int, int, float]]] = field(
         default_factory=dict, init=False, repr=False, compare=False
     )
+
+    def token_cell(self, index: int) -> Cell:
+        return self.cells[self.tcell[index]]
+
+    def keys(self, indices: Sequence[int] | None = None) -> list[str]:
+        if indices is None:
+            return [t.key for t in self.toks]
+        return [self.toks[i].key for i in indices]
 
     def next_line(self, index: int) -> int:
         """Next non-table line with tokens or a fill marker. Stop at a table."""
@@ -930,6 +943,10 @@ class Item:
     printed_value_prefix: str = ""
 
     @property
+    def label_words(self) -> list[str]:
+        return word_keys(self.label)
+
+    @property
     def path(self) -> str:
         """Full printed label, including the parent captions of a sparse rule."""
         return " — ".join([*self.ctx.split(" > "), self.label]) if self.ctx else self.label
@@ -1370,6 +1387,11 @@ class Occ:
     start: int
     end: int
     q: float
+
+
+def record_slot(results: dict[int, Reading | None], x: int, reading: Reading | None) -> None:
+    """A repeated claim on one slot is ambiguous, even if both entries have the same text."""
+    results[x] = reading if x not in results else None
 
 
 @dataclass

@@ -24,6 +24,7 @@ from .forms_v2_inputs import (
     Reference,
     _date_unit,
     _isdigits,
+    record_slot,
     word_keys,
 )
 from .forms_v2_options import OPTIONS_READERS
@@ -40,7 +41,7 @@ def _printed_tail_readings(ref: Reference, out: Out) -> dict[int, Reading]:
         return {}
     titles: dict[str, list[tuple[int, list[str]]]] = {}
     for x, it in ref.root_fields:
-        keys = word_keys(it.label)
+        keys = it.label_words
         if keys and any(len(k) >= 3 and k.isalpha() for k in keys):
             titles.setdefault(keys[0], []).append((x, keys))
     paper = ""
@@ -164,13 +165,13 @@ def _question_explanations(ref: Reference, out: Out) -> dict[int, Reading | None
         # Require its unique printed number and its full caption in the output.
         tail = paper.partition(label)[2]
         note = re.match(r" ([^.!?]+\.)(?= \d+ )", tail)
-        following = word_keys(nxt.label)
+        following = nxt.label_words
         if not note or len(following) < 4:
             continue
         numbers = re.findall(r"\b(\d+) " + re.escape(" ".join(nxt.label.split()[:4])) + r"\b", tail)
         if len(numbers) != 1:
             continue
-        keys = [t.key for t in out.toks]
+        keys = out.keys()
         title, example = word_keys(label), word_keys(note[1])
         starts = [i for i in range(len(keys)) if keys[i : i + len(title)] == title]
         stops = [i for i in range(len(keys)) if keys[i : i + len(following)] == following]
@@ -183,11 +184,11 @@ def _question_explanations(ref: Reference, out: Out) -> dict[int, Reading | None
             results[x] = None
             continue
         # A question number can be a typeset label in the margin.
-        number = out.cells[out.tcell[b]]
+        number = out.token_cell(b)
         if number.first == b - 1 and re.fullmatch(r"\s*\$?\s*\\textbf\{", number.text[: out.toks[b].start]):
             b -= 1
         start = a + len(example)
-        prompt = out.cells[out.tcell[starts[0]]]
+        prompt = out.token_cell(starts[0])
         owner = (prompt.table, prompt.col)
         cells = {out.tcell[j] for j in range(starts[0], start)} | {out.tcell[stops[0]]}
         if any((out.cells[j].table, out.cells[j].col) != owner for j in cells):
@@ -195,16 +196,16 @@ def _question_explanations(ref: Reference, out: Out) -> dict[int, Reading | None
         # Independent questions may run down parallel columns. Suppress
         # another column only when its text starts with a full printed rule.
         toks = list(range(start, b))
-        other = {out.tcell[j] for j in toks if out.cells[out.tcell[j]].col != prompt.col}
+        other = {out.tcell[j] for j in toks if out.token_cell(j).col != prompt.col}
         if other:
-            labels = [word_keys(t.label) for t in ref.items if t.kind == "text" and t.label in paper]
+            labels = [t.label_words for t in ref.items if t.kind == "text" and t.label in paper]
             if any(
                 not any(len(t) >= 3 and t[0].isdigit() and out.cells[j].words[: len(t)] == t for t in labels)
                 for j in other
             ):
                 continue
             toks = [j for j in toks if out.tcell[j] not in other]
-        if any(out.cells[out.tcell[j]].table != prompt.table or out.toks[j].box for j in toks):
+        if any(out.token_cell(j).table != prompt.table or out.toks[j].box for j in toks):
             continue
         # A visible blank within this bounded answer can contradict text
         # on the following line. Word tokenization omits that marker.
@@ -236,7 +237,7 @@ def _scoped_numbered_lines(ref: Reference, out: Out) -> dict[int, Reading | None
     prompt: list[str] = []
     found: dict[int, Reading | None] = {}
     for ci, c in enumerate(out.cells):
-        if c.table >= 0 or c.text.startswith("#"):
+        if c.section_break:
             heading = c.words[1:] if c.table < 0 else []
             prompt = []
             continue
@@ -296,7 +297,7 @@ def _caption_number_readings(ref: Reference, out: Out) -> dict[int, Reading | No
         if pair := _ROW_COLUMN.fullmatch(it.path):
             columns.add((pair[1].casefold(), *word_keys(pair[4])))
         if re.fullmatch(r"[0-9]{1,3}\.? .+", it.label):
-            keys = tuple(word_keys(it.label))
+            keys = tuple(it.label_words)
             if any(key.isalpha() for key in keys):
                 fields.setdefault(keys, []).append(x)
     if not fields and not trailing:
@@ -432,7 +433,7 @@ def _printed_code_lines(ref: Reference, out: Out) -> dict[int, Reading | None]:
         transposed = it.ctx and not prefix and re.search(r"(?:^| )(?:[A-Z]\d{1,2}|\d[A-Z]{2})$", it.label)
         if not transposed and not re.match(r"\d+ ", prefix):
             continue
-        label = word_keys(it.label)
+        label = it.label_words
         if not label:
             continue
         # A code at the end of a scoped label may precede the entire
@@ -457,7 +458,7 @@ def _printed_code_lines(ref: Reference, out: Out) -> dict[int, Reading | None]:
             matches = headers.get(tuple(word_keys(head)), [])
             if len(matches) == 1:
                 x = matches[0]
-                label = word_keys(ref.items[x].label)
+                label = ref.items[x].label_words
                 if x in leading:
                     scope = word_keys(number)
                     if scope and scope[0].isdigit():
@@ -480,7 +481,7 @@ def _printed_code_lines(ref: Reference, out: Out) -> dict[int, Reading | None]:
                     continue
                 if label[0].isdigit() and word_keys(head)[0] != label[0] and number != label[0]:
                     continue
-                result[x] = out.read(c, len(head) + 1) if x not in result else None
+                record_slot(result, x, out.read(c, len(head) + 1))
         if c.text.strip():
             number = c.text.strip(" *") if c.table < 0 else ""
     # A flattened two-column schedule may list its captions first,
@@ -601,7 +602,7 @@ def _echoed_caption_readings(ref: Reference, out: Out) -> dict[int, Reading | No
     labels: dict[tuple[str, ...], list[int]] = {}
     for x, it in enumerate(ref.items):
         if it.kind == "text" and not (it.ctx or it.indexed_cell or it.location) and it.table < 0:
-            labels.setdefault(tuple(word_keys(it.label)), []).append(x)
+            labels.setdefault(tuple(it.label_words), []).append(x)
     results: dict[int, Reading | None] = {}
     seen: set[int] = set()
     for c in out.cells:
@@ -648,7 +649,7 @@ def _adjacent_subcaptions(ref: Reference, out: Out) -> dict[int, Reading | None]
             if (left.casefold(), right.casefold()) != parts.groups() or not first.strip() or not last.strip():
                 continue
             ts = [j for c in (a, b) for j in c.tokens if out.toks[j].start > c.text.index(":")]
-            result[x] = Reading(ts, first.strip() + " " + last.strip()) if x not in result else None
+            record_slot(result, x, Reading(ts, first.strip() + " " + last.strip()))
     return result
 
 
@@ -672,7 +673,7 @@ def _indexed_caption_readings(ref: Reference, out: Out) -> dict[int, Reading | N
             # One field split into N groups of digits under an explicit owner.
             active = False
             for c in out.cells:
-                if c.table >= 0 or c.text.startswith("#"):
+                if c.section_break:
                     active = c.table < 0 and word_keys(re.sub(r"\s*\(\w\)\s*$", "", c.text)) == title
                 elif active and word_keys(c.text.partition(":")[0]) == caption:
                     tail = c.text.partition(":")[2]
@@ -756,7 +757,7 @@ def _leader_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
     owner: tuple[str, ...] = ()
     paper = ""
     for ci, c in enumerate(out.cells):
-        if c.table >= 0 or c.text.startswith("#"):
+        if c.section_break:
             owner = ()
         if owners and c.table < 0 and (title := tuple(c.words)) in owners:
             owner = title
@@ -843,7 +844,7 @@ def _adjacent_subfields(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 if start + 2 != c.last or any(not t.key.isalpha() for t in out.toks[start : c.last + 1]):
                     continue
                 for index, t in zip((x, y, z), range(start, c.last + 1), strict=True):
-                    results[index] = Reading([t], out.toks[t].key) if index not in results else None
+                    record_slot(results, index, Reading([t], out.toks[t].key))
         elif date and date[1] == a.label and _date_unit(date[2]) == "m" and pos + 2 < len(fields):
             z, year = fields[pos + 2]
             if (
@@ -854,7 +855,7 @@ def _adjacent_subfields(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 or _date_unit(year.label[len(a.label) :]) != "y"
             ):
                 continue
-            keys = word_keys(a.label)
+            keys = a.label_words
             active = not b.ctx
             for c in out.cells:
                 if b.ctx and c.text.startswith("#"):
@@ -865,15 +866,15 @@ def _adjacent_subfields(ref: Reference, out: Out) -> dict[int, Reading | None]:
                     continue
                 if re.fullmatch(r"\d{1,2} \d{1,2} \d{4}", c.text[out.toks[c.last - 2].start :].strip()):
                     for index, t in zip((x, y, z), range(c.last - 2, c.last + 1), strict=True):
-                        results[index] = Reading([t], out.toks[t].key) if index not in results else None
+                        record_slot(results, index, Reading([t], out.toks[t].key))
         elif amount and re.fullmatch(re.escape(amount[1]) + r" \((?:centimes?|cents?|pence)\)", b.label, re.I):
             for c in out.cells:
                 m = re.fullmatch(r"([^()€$£]+)(?:\([^()]+\)\s*)?[€$£]\s*(\d+)[.,](\d{2})\s*", c.text)
                 if c.table < 0 and m and word_keys(m[1]) == word_keys(amount[1]):
-                    results[x] = Reading([c.last - 1], m[2]) if x not in results else None
-                    results[y] = Reading([c.last], m[3]) if y not in results else None
-        elif continuation and (not continuation[1] or word_keys(continuation[1]) == word_keys(a.label)):
-            title = word_keys(a.label)
+                    record_slot(results, x, Reading([c.last - 1], m[2]))
+                    record_slot(results, y, Reading([c.last], m[3]))
+        elif continuation and (not continuation[1] or word_keys(continuation[1]) == a.label_words):
+            title = a.label_words
             owners = [i for i, c in enumerate(out.cells) if out.cells[i].words[: len(title)] == title]
             for i, c in enumerate(out.cells):
                 # The continuation can be the only blank after a written
@@ -888,19 +889,19 @@ def _adjacent_subfields(ref: Reference, out: Out) -> dict[int, Reading | None]:
                     and not c.marks
                     and (i + 1 == len(out.cells) or not out.cells[i + 1].text.strip())
                 ):
-                    results[y] = Reading([], "") if y not in results else None
+                    record_slot(results, y, Reading([], ""))
                     continue
                 if c.table >= 0 or (blank := re.search(r"\[_{2,}\]\s+", c.text)) is None:
                     continue
-                if word_keys(c.text[: blank.start()]) == word_keys(a.label) and c.text[blank.end() :].strip():
-                    results[x] = Reading([], "") if x not in results else None
-                    results[y] = out.read(c, blank.end()) if y not in results else None
+                if word_keys(c.text[: blank.start()]) == a.label_words and c.text[blank.end() :].strip():
+                    record_slot(results, x, Reading([], ""))
+                    record_slot(results, y, out.read(c, blank.end()))
         elif a.ctx and a.label.startswith(b.ctx) and b.ctx and re.search(r"n°$", a.label, re.I):
-            caption = word_keys(a.label)
-            following = word_keys(b.label)
+            caption = a.label_words
+            following = b.label_words
             active = False
             for _ci, c in enumerate(out.cells):
-                if c.table >= 0 or c.text.startswith("#"):
+                if c.section_break:
                     active = c.table < 0 and word_keys(re.sub(r"\s*\(\w\)\s*$", "", c.text)) == word_keys(a.ctx)
                 elif active and following:
                     keys = c.words
@@ -911,7 +912,7 @@ def _adjacent_subfields(ref: Reference, out: Out) -> dict[int, Reading | None]:
                         and out.toks[t].key.isdigit()
                         and keys[len(caption) + 1 :][: len(following)] == following
                     ):
-                        results[x] = Reading([t], out.toks[t].key) if x not in results else None
+                        record_slot(results, x, Reading([t], out.toks[t].key))
         elif sep and owner == other and re.match(r"^(?:n°|no\.) ", first, re.I):
             for c in out.cells:
                 m = re.fullmatch(r"([^()]+)\(([^()]+)\)\s*:\s+(\d+|\d(?: +\d)+)\s+([^\W\d_].*)", c.text)
@@ -920,8 +921,8 @@ def _adjacent_subfields(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 pair = re.split(r"\s+(?:and|et|&)\s+", m[2])
                 if list(map(word_keys, pair)) == [word_keys(first), word_keys(second)]:
                     toks = out.read(c, *m.span(3)).toks
-                    results[x] = Reading(toks, m[3].replace(" ", "")) if x not in results else None
-                    results[y] = out.read(c, m.start(4)) if y not in results else None
+                    record_slot(results, x, Reading(toks, m[3].replace(" ", "")))
+                    record_slot(results, y, out.read(c, m.start(4)))
     return results
 
 
@@ -1208,7 +1209,7 @@ def _numbered_suffix_readings(ref: Reference, out: Out) -> dict[int, Reading | N
             title = word_keys(it.label.partition(" (")[0])
             index = int(part[1])
         elif re.search(r"\([^()]*\d[^()]*\)$", it.label):
-            title = word_keys(it.label)
+            title = it.label_words
             index = 0
         else:
             continue
@@ -1234,7 +1235,7 @@ def _numbered_suffix_readings(ref: Reference, out: Out) -> dict[int, Reading | N
                 reading = Reading(list(range(start, c.last + 1)), suffix.lstrip(")*: "))
             else:
                 continue
-            result[x] = reading if x not in result else None
+            record_slot(result, x, reading)
     return result
 
 
@@ -1255,7 +1256,7 @@ def _annotated_trailing_notes(ref: Reference, out: Out) -> dict[int, Reading | N
         )
         for c in out.cells:
             if c.table < 0 and (m := pattern.search(c.text)):
-                result[x] = out.read(c, *m.span(1)) if x not in result else None
+                record_slot(result, x, out.read(c, *m.span(1)))
     return result
 
 
@@ -1266,7 +1267,7 @@ def _numbered_caption_conflicts(ref: Reference, out: Out) -> dict[int, Reading |
         it = ref.items[x]
         if not loc.number or loc.header or loc.row or loc.anchor or loc.width:
             continue
-        label = word_keys(it.label)
+        label = it.label_words
         if len(label) < 3 or word_keys(loc.number) != [label[-1 if loc.after else 0]]:
             continue
         # A leading number may be detached. A trailing code is part of
@@ -1346,7 +1347,7 @@ def _transfer_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
     titles: dict[tuple[str, ...], list[int]] = {}
     lines: dict[str, list[tuple[int, list[str]]]] = {}
     for x, it in ref.root_fields:
-        keys = word_keys(it.label)
+        keys = it.label_words
         if not keys:
             continue
         if re.fullmatch(r"\d{4,5}", keys[0]):
@@ -1397,7 +1398,7 @@ def _transfer_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
         for index, cell, match, group in readings:
             a, b = match.span(group)
             toks = out.read(cell, a, b).toks
-            result[index] = Reading(toks, match[group]) if index not in result else None
+            record_slot(result, index, Reading(toks, match[group]))
     return result
 
 
@@ -1441,8 +1442,8 @@ def _inline_writeins(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 continue
             end = c.text.index(detail, start) + len(detail)
             toks = out.read(c, start, end).toks
-            result[x] = Reading(toks, detail) if x not in result else None
-            result[y] = out.read(right, offset) if y not in result else None
+            record_slot(result, x, Reading(toks, detail))
+            record_slot(result, y, out.read(right, offset))
     return result
 
 
@@ -1484,7 +1485,7 @@ def _shared_details(ref: Reference, out: Out, anchor: int, stop: list[str], choi
             return None
     marked_rows: set[int] = set()
     for i in range(first.first, out.cells[ends[0]].first):
-        cell = out.cells[out.tcell[i]]
+        cell = out.token_cell(i)
         if i == first.last and last != first.last:
             continue
         if out.toks[i].box:
@@ -1537,7 +1538,7 @@ def _last_row_code(
     if not labels:
         # Without a caption require the complete printed row count and an
         # isolated final line consisting of words followed by one number.
-        last = out.cells[out.tcell[end - 1]]
+        last = out.token_cell(end - 1)
         if len(cells) != span or not re.fullmatch(r"\s*[^\W\d_]+(?:\s+[^\W\d_]+)*\s+\d+\s*", last.text):
             return None
         cut = index = end - 1
@@ -1546,7 +1547,7 @@ def _last_row_code(
         index = cut + 1
         if index >= end or out.tcell[index] != out.tcell[cut] or not out.toks[index].key.isdecimal():
             return None
-        c = out.cells[out.tcell[index]]
+        c = out.token_cell(index)
         if c.text[out.toks[cut].end : out.toks[index].start].strip(" :*"):
             return None
         # A flattened row can place its labelled code before the final
@@ -1635,7 +1636,7 @@ def _bounded_blocks(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 peer.kind == "text"
                 and peer.ctx == it.ctx
                 and loc
-                and word_keys(peer.label) == stop
+                and peer.label_words == stop
                 and word_keys(loc.anchor) == stop
                 and len(end := word_keys(loc.until)) >= 2
                 and (pair := _last_row_code(out, first, p.body_span, stop[0], end))
@@ -1648,7 +1649,7 @@ def _bounded_blocks(ref: Reference, out: Out) -> dict[int, Reading | None]:
             x + 1 < len(ref.items)
             and ref.items[x + 1].kind == "text"
             and ref.items[x + 1].ctx == it.ctx
-            and word_keys(ref.items[x + 1].label) == stop
+            and ref.items[x + 1].label_words == stop
             and out.cells[anchor].table < 0
             and any(
                 c.table < 0 and out.cells[ci].words[: len(stop)] == stop
@@ -1694,12 +1695,12 @@ def _bounded_blocks(ref: Reference, out: Out) -> dict[int, Reading | None]:
                     and j > first
                     and start[0].isdecimal()
                     and x + 2 < len(ref.items)
-                    and word_keys(ref.items[x + 1].label) == stop
+                    and ref.items[x + 1].label_words == stop
                     and (nxt := ref.items[x + 2].location)
                     and nxt.after
                     and len(title := word_keys(nxt.anchor)) >= 3
                     and title[0].isdecimal()
-                    and title == word_keys(ref.items[x + 2].label)
+                    and title == ref.items[x + 2].label_words
                 ):
                     previous = out.tcell[j - 1]
                     prev = out.cells[previous]
@@ -1739,7 +1740,7 @@ def _bounded_blocks(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 # A known next question leaves the current caption located,
                 # even if its answer and the immediate boundary both vanished.
                 if heading_run and any(
-                    word_keys(peer.label) == out.cells[ci].words for peer in ref.items[x + 1 :] if peer.label
+                    peer.label_words == out.cells[ci].words for peer in ref.items[x + 1 :] if peer.label
                 ):
                     break
                 result[x] = None
@@ -1772,7 +1773,7 @@ def _detached_entry(ref: Reference, out: Out, prefix: list[str], end_keys: list[
             starts.append(first_answer)
     if len(starts) == len(ends) == 1 and starts[0] < ends[0]:
         entered = list(range(starts[0], ends[0]))
-        if any(out.toks[j].box or out.cells[out.tcell[j]].table >= 0 for j in entered):
+        if any(out.toks[j].box or out.token_cell(j).table >= 0 for j in entered):
             return None
         first = out.tcell[entered[0]]
         text = out.cells[first].text.strip()
@@ -1782,7 +1783,7 @@ def _detached_entry(ref: Reference, out: Out, prefix: list[str], end_keys: list[
             return None
         # A flattened form can insert another section between the prompts.
         # A complete printed label or note starts a different reading.
-        leading = [out.toks[j].key for j in entered[:4]]
+        leading = out.keys(entered[:4])
         if len(leading) == 4 and " " + " ".join(leading) + " " in ref.printed_words:
             return None
         # Retain markup such as [Redacted] on a standalone response line.
@@ -1828,7 +1829,7 @@ def _bounded_inputs(ref: Reference, out: Out) -> dict[int, Reading | None]:
                             not tokens
                             or tokens[-1] > c.last
                             or _BLANK_MARK.search(body)
-                            or [out.toks[j].key for j in tokens] != word_keys(body)
+                            or out.keys(tokens) != word_keys(body)
                         ):
                             result[x] = None
                         else:
@@ -1854,7 +1855,7 @@ def _bounded_inputs(ref: Reference, out: Out) -> dict[int, Reading | None]:
             # A unit attached to a word can obscure the unary sign in a
             # token-based span. The annotated boundaries already isolate it.
             text = raw if p.unit and re.fullmatch(r"[−-]\s*\d[\d,.]*", raw) else out.span(tokens)
-            result[x] = Reading(tokens, text) if x not in result else None
+            record_slot(result, x, Reading(tokens, text))
     return result
 
 

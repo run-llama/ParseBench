@@ -230,3 +230,14 @@ def test_a_later_prompt_quoting_the_last_column_cannot_absorb_its_numbered_answe
     for i, number in enumerate(("22.", "23.", "24.")):
         edit = line.replace(number + " [___]", number + " 13")
         assert [e.item for e in score_forms(ref, edit).events if e.charged] == [i]
+
+
+def test_an_answer_next_to_a_rowspan_stays_with_its_own_caption() -> None:
+    fields = [Item("text", label) for label in ("Fee", "Total", "Other", "Fee", "Name")]
+    ref = Reference(fields, [], "tree")
+    md = (
+        '<table><tr><td>Fee</td><td rowspan="2">Total</td><td>Other</td></tr>'
+        "<tr><td>Fee {}</td><td>Name</td></tr></table>"
+    )
+    assert score_forms(ref, md.format("")).score == 1
+    assert [(e.item, e.kind) for e in score_forms(ref, md.format("770")).events] == [(3, "invented value")]

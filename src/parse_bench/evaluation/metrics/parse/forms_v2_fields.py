@@ -20,6 +20,7 @@ from .forms_v2_inputs import (
     _date_unit,
     _isdigits,
     _section_caption,
+    record_slot,
     word_keys,
 )
 
@@ -40,7 +41,7 @@ def _boxes_before_captions(ref: Reference, out: Out) -> dict[int, Reading | None
         starts = [col - 1 for _, col in fields]
         if len(starts) < 3 or starts[0] != 0 or any(a >= b for a, b in zip(starts, starts[1:], strict=False)):
             continue
-        captions = [word_keys(ref.items[x].label) for x, _ in fields]
+        captions = [ref.items[x].label_words for x, _ in fields]
         labels = [word for name in captions for word in name]
         paper = [" ".join(line.split()) for line in ref.page_text.splitlines()]
         lines = [" ".join(c.text.split()) for c in out.cells]
@@ -309,7 +310,7 @@ def _dotted_row(ref: Reference, out: Out, start: int, label: list[str], count: i
     stops = [paper[j + 1] for j, line in enumerate(paper[:-1]) if line == label * count]
     if len(stops) != 1 or len(stops[0]) < 4:
         return []
-    words = [t.key for t in out.toks]
+    words = out.keys()
     starts = [i for i in range(start, len(words)) if words[i : i + len(label)] == label]
     if len(starts) != count:
         return []
@@ -562,7 +563,7 @@ def _numbered_owner_inputs(ref: Reference, out: Out) -> dict[int, Reading | None
         )
         active = False
         for ci, c in enumerate(out.cells):
-            if c.table >= 0 or c.text.startswith("#"):
+            if c.section_break:
                 active = False
             if c.table >= 0:
                 continue
@@ -623,7 +624,7 @@ def _anchored_text(ref: Reference, out: Out) -> dict[int, Reading | None]:
             continue
         # A unique caption can omit a margin number. If the numbered
         # caption also appears, let the ordinary matcher own that copy.
-        full = word_keys(it.label)
+        full = it.label_words
         if full and full[0].isdigit() and full[1:] == title and not label:
             if any(out.cells[j].words[: len(full)] == full for j in range(len(out.cells))):
                 continue
@@ -799,7 +800,7 @@ def _anchored_text(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 if not c.text[start:].lstrip("* ").startswith(":"):
                     continue
                 sibling = ref.items[x + 1] if x + 1 < len(ref.items) else None
-                next_caption = word_keys(sibling.label) if sibling and sibling.ctx == it.ctx else []
+                next_caption = sibling.label_words if sibling and sibling.ctx == it.ctx else []
                 for j in range(first, c.last + 1):
                     if not c.text[out.toks[j].end :].lstrip("* ").startswith(":"):
                         continue
@@ -872,9 +873,9 @@ def _anchored_text(ref: Reference, out: Out) -> dict[int, Reading | None]:
             not (label or until or loc.after)
             and x + 1 < len(ref.items)
             and ref.items[x + 1].kind == "sig"
-            and word_keys(it.label) == [*title, title[0]]
+            and it.label_words == [*title, title[0]]
         ):
-            signer = word_keys(ref.items[x + 1].label)
+            signer = ref.items[x + 1].label_words
             dated = re.match(r"\s*:?\s*(\d(?:\s*\d){7})\s+(?:[^\W\d_]+\s+){2,4}([A-Z]+-\d+)\b", c.text[start:])
             if dated and signer and title[-len(signer) :] == signer:
                 if any(word_keys(h) == word_keys(dated[2]) + title for h in ref.page_text.splitlines()):
@@ -925,7 +926,7 @@ def _anchored_text(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 and word_keys(answer)
                 and out.cells[j].text.strip() not in ref.page_text
                 and not any(
-                    word_keys(item.label) == part or (item.location and word_keys(item.location.option) == part)
+                    item.label_words == part or (item.location and word_keys(item.location.option) == part)
                     for item in ref.items
                 )
             ):
@@ -1036,53 +1037,6 @@ def _ordered_line_readings(ref: Reference, out: Out) -> dict[int, Reading | None
     return results
 
 
-def _paired_leaders(ref: Reference, out: Out) -> dict[int, Reading | None]:
-    """Two named owner columns follow a dotted leader in the caption column."""
-    rows: dict[tuple[str, ...], dict[int, list[int]]] = {}
-    for x, it in enumerate(ref.items):
-        p = it.location
-        if it.kind == "text" and p and p.anchor and p.row and not p.header and p.width == 3 and p.column in (2, 3):
-            rows.setdefault(tuple(word_keys(p.row)), {}).setdefault(p.column, []).append(x)
-    results: dict[int, Reading | None] = {}
-    if not rows:
-        return results
-    headings: list[tuple[str, ...]] = []
-    previous_heading = False
-    for c in out.cells:
-        if c.table >= 0 or c.text.startswith("#"):
-            headings.clear()
-            previous_heading = False
-            continue
-        if not c.text.strip():
-            continue
-        if c.text.startswith("**") and c.text.endswith("**"):
-            if not previous_heading:
-                headings.clear()
-            headings.append(tuple(word_keys(c.text)))
-            previous_heading = True
-            continue
-        previous_heading = False
-        title, sep, _ = c.text.partition(":")
-        fields = rows.get(tuple(word_keys(title)))
-        if not sep or not fields or set(fields) != {2, 3} or any(len(xs) != 1 for xs in fields.values()):
-            continue
-        pair = [fields[i][0] for i in (2, 3)]
-        owners = [tuple(word_keys(p.anchor)) for x in pair if (p := ref.items[x].location)]
-        if len(set(owners)) != 2 or headings[-2:] != owners or any(h in owners for h in headings[:-2]):
-            continue
-        # The leader may be omitted. Require a visible slot for each owner,
-        # with at least one marker separating a free-text answer from its peer.
-        slots = list(re.compile(r"\S+").finditer(c.text, len(title) + 1))
-        marked = [bool(re.fullmatch(r"\[_{2,}\]", m[0])) for m in slots]
-        if marked != [True, True] and not (len(slots) == 3 and marked[0] and any(marked[1:])):
-            results.update(dict.fromkeys(pair))
-            continue
-        for x, m in zip(pair, slots[-2:], strict=True):
-            tokens = [k for k in c.tokens if m.start() <= out.toks[k].start < m.end()]
-            results[x] = Reading(tokens, m[0]) if x not in results else None
-    return results
-
-
 def _year_first_slots(
     ref: Reference, out: Out, keys: list[tuple[str, ...]], caption: tuple[str, ...], first: int
 ) -> list[Reading | None]:
@@ -1090,7 +1044,7 @@ def _year_first_slots(
     owner, units = caption[:-3], caption[-3:]
     if len(owner) < 2 or not owner[0].isdigit() or units not in {("aaaa", "mm", "dd"), ("yyyy", "mm", "dd")}:
         return []
-    if any(tuple(word_keys(ref.items[first + j].label)) != (*owner, u) for j, u in enumerate(units)):
+    if any(tuple(ref.items[first + j].label_words) != (*owner, u) for j, u in enumerate(units)):
         return []
     rows = [i for i, words in enumerate(keys) if words[: len(owner)] == owner]
     # Separate labelled lines remain independent. A complete mask plus
@@ -1215,7 +1169,7 @@ def _trailing_input_series(ref: Reference, out: Out) -> dict[int, Reading | None
                     matches.append(Reading(ts, text))
             if len(matches) == loc.width:
                 for i, rd in enumerate(matches, first):
-                    result[i] = rd if i not in result else None
+                    record_slot(result, i, rd)
     return result
 
 
@@ -1300,7 +1254,7 @@ def _compact_id_columns(ref: Reference, out: Out) -> dict[int, Reading | None]:
                     c = out.cells[grid[p.body_row][j]]
                     start = m.end() if m else 0
                     rd = out.explicit_slot(c, start, c.text[start:]) if c.text.strip() else Reading([], "")
-                    results[x] = rd if x not in results else None
+                    record_slot(results, x, rd)
     return results
 
 
@@ -1430,7 +1384,7 @@ def _segmented_entries(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 ):
                     trailing = [t for j in grid[c.row + 1][c.col :] if j >= 0 for t in out.cells[j].word_tokens]
                 ts.extend(trailing)
-            chunks = [out.toks[j].key for j in ts]
+            chunks = out.keys(ts)
             if wrapped and [len(chunk) for chunk in chunks] != [2, 2, 4]:
                 result[x] = None
                 break
@@ -1517,12 +1471,12 @@ def _anchored_tail_readings(ref: Reference, out: Out) -> dict[int, Reading | Non
             m = re.fullmatch(prefix + pattern + r"\s*", c.text, re.I)
             if m and group == 2 and not m[2] and j != i:
                 if rd := _separate_details(ref, out, x, j, p.anchor):
-                    result[x] = rd if x not in result else None
+                    record_slot(result, x, rd)
             if not m or not m[group]:
                 continue
             offset = m.start(group)
             tokens = [j for j in c.tokens if offset <= out.toks[j].start < offset + len(m[group])]
-            result[x] = Reading(tokens, m[group]) if x not in result else None
+            record_slot(result, x, Reading(tokens, m[group]))
     return result
 
 
@@ -1559,7 +1513,7 @@ def _listed_digits(ref: Reference, out: Out) -> dict[int, Reading | None]:
     child = re.compile(r"( +)[-+*] +: +(\d|\[_{2,}\])\s*")
     if not any(" : " in c.text and child.fullmatch(c.text) for c in out.cells):
         return results
-    titles = [word_keys(it.label) for it in ref.items]
+    titles = [it.label_words for it in ref.items]
     labels = [word_keys(c.text.partition(":")[0]) for c in out.cells]
     for i, c in enumerate(out.cells[:-1]):
         head = re.fullmatch(r"( *)[-+*] +\**[^:*]+:\**\s*", c.text)
@@ -1710,7 +1664,7 @@ def _anchored_lines(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 and len(caption) == 1
                 and len(stops) == 1
                 and ref.items[x - 1].kind == "text"
-                and word_keys(ref.items[x - 1].label) == heading
+                and ref.items[x - 1].label_words == heading
             ):
                 index = out.next_line(stops[0])
                 if index >= 0 and out.cells[index].table < 0 and out.cells[index].words[: len(heading)] == heading:
@@ -1730,15 +1684,15 @@ def _anchored_lines(ref: Reference, out: Out) -> dict[int, Reading | None]:
                         continue
             # The next heading can precede a detached pair of measurements.
             # Both units must be unique and printed with their own numbers.
-            if not section and x and len(caption) == 1 and word_keys(it.label) == caption:
+            if not section and x and len(caption) == 1 and it.label_words == caption:
                 before = ref.items[x - 1]
-                prior = word_keys(before.label)
+                prior = before.label_words
                 if (
                     before.kind == "text"
                     and before.ctx == it.ctx
                     and len(prior) == 1
                     and prior != caption
-                    and all(sum(word_keys(q.label) == [k] for q in ref.items) == 1 for k in prior + caption)
+                    and all(sum(q.label_words == [k] for q in ref.items) == 1 for k in prior + caption)
                     and all(sum(t.key == k for t in out.toks) == 1 for k in prior + caption)
                 ):
                     pattern = re.escape(before.label) + r"\s+`?\d+`?\s+" + re.escape(it.label) + r"\s+`?(\d+)`?"
@@ -1754,10 +1708,10 @@ def _anchored_lines(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 hits = [j for i in section for j in out.cells[i].word_tokens if out.toks[j].key == caption[0]]
                 if len(hits) == 1:
                     [j] = hits
-                    cell = out.cells[out.tcell[j]]
+                    cell = out.token_cell(j)
                     previous = cell.text[: out.toks[j].start].rstrip()
                     sibling_item = ref.items[x + 1]
-                    sibling = word_keys(sibling_item.label)
+                    sibling = sibling_item.label_words
                     tail = cell.text[out.toks[j].end : out.toks[j + 1].start if j < cell.last else None]
                     numbered = (
                         j == cell.last and j > cell.first and heading[0].isdigit() and out.toks[j - 1].key == heading[0]
@@ -1841,7 +1795,7 @@ def _following_fragment(out: Out, i: int, composite: Reference | None = None) ->
             return True
         if code := re.fullmatch(r"([A-Za-z]{1,3}) ?\d{5,}[A-Za-z]?", tail):
             prefix = word_keys(code[1])
-            if all(word_keys(it.label) != prefix for it in composite.items):
+            if all(it.label_words != prefix for it in composite.items):
                 return True
     # Leave the next printed question number with its own answer.
     if re.match(r"\d+\.(?:\s|$)", tail):
@@ -1864,42 +1818,47 @@ def _numbered_decimal_parts(
     out: Out, keys: list[tuple[str, ...]], amounts: dict[tuple[str, ...], tuple[int, int]]
 ) -> dict[int, Reading | None]:
     """A numbered amount with a printed decimal comma has two components but one outer box."""
+    if not amounts:
+        return {}
+    # The same complete printed ID owns the decimal in a line or a cell.
+    # A missing or repeated ID cannot borrow components from its neighbor.
     rows: dict[tuple[str, ...], list[tuple[int, int]]] = {}
-    for title in amounts:
-        for i, words in enumerate(keys):
-            c = out.cells[i]
-            if c.table >= 0 or words[: len(title)] != title or c.last - c.first + 1 != len(words):
-                continue
-            end = out.toks[c.first + len(title) - 1].end
+    for i, words in enumerate(keys):
+        if not words or (c := out.cells[i]).marks:
+            continue
+        left = out.cell_at(c.table, c.row, c.col - 1) if c.table >= 0 else -1
+        for title in amounts:
+            n = len(title)
+            if words[:n] != title:
+                if left < 0 or keys[left] != title[:-1] or words[0] != title[-1]:
+                    continue
+                n = 1
+            end = out.toks[c.word_tokens[n - 1]].end
             if c.text[end:].startswith("."):
-                rows.setdefault(title, []).append((i, end))
+                rows.setdefault(title, []).append((i, end + 1))
+    # A printed number by itself may be a caption above another field.
     if not any(
-        re.match(r"\.\s*:?\s*(?:\[_{2,}\]|,?\d+)", out.cells[i].text[end:])
-        for cells in rows.values()
-        for i, end in cells
+        re.match(r"\s*:?\s*(?:\[_{2,}\]|,?\s*\d+)", out.cells[i].text[end:])
+        for hits in rows.values()
+        for i, end in hits
     ):
         return {}
-    # Repeated, missing or malformed IDs cannot borrow either component
-    # from a sibling caption. Match the complete line before using any part.
     result: dict[int, Reading | None] = {x: None for pair in amounts.values() for x in pair}
     for title, hits in rows.items():
         if len(hits) != 1:
             continue
         [(i, end)] = hits
         c = out.cells[i]
-        if _following_fragment(out, i):
+        parts = re.fullmatch(r"\s*:?\s*(\d+|\[_{2,}\])?\s*(?:,\s*(\d{1,2}|\[_{2,}\])?)?\s*", c.text[end:])
+        if not parts or (c.table < 0 and _following_fragment(out, i)):
             continue
-        parts = re.fullmatch(r"\.\s*:?\s*(\d+|\[_{2,}\])?\s*(?:,\s*(\d{1,2}|\[_{2,}\]))?\s*", c.text[end:])
-        if not parts:
-            continue
+        a, b = amounts[title]
         if parts[1] and parts[1].startswith("[") and not parts[2]:
-            a, b = amounts[title]
             result[a] = result[b] = Reading([], "")
             continue
-        for j, x in enumerate(amounts[title], 1):
+        for j, x in enumerate((a, b), 1):
             if parts[j]:
-                tokens = [t for t in out.cells[i].word_tokens if out.toks[t].start == end + parts.start(j)]
-                result[x] = Reading(tokens, parts[j] if tokens else "")
+                result[x] = out.explicit_slot(c, end + parts.start(j), parts[j])
     return result
 
 
@@ -2160,7 +2119,6 @@ FIELDS_READERS = (
     _anchored_line_columns,
     _anchored_text,
     _ordered_line_readings,
-    _paired_leaders,
     _trailing_input_series,
     _segmented_record_ids,
 )

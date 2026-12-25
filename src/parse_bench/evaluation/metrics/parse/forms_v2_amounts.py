@@ -18,6 +18,7 @@ from .forms_v2_inputs import (
     Out,
     Reading,
     Reference,
+    record_slot,
     word_keys,
 )
 from .forms_v2_values import _is_blank
@@ -29,14 +30,14 @@ def _lettered_stub(ref: Reference, out: Out, ci: int) -> tuple[int, list[int]] |
         return None
     cell = out.cells[ci]
     tokens = list(cell.tokens)
-    keys = [out.toks[j].key for j in tokens]
+    keys = out.keys(tokens)
     fields = [
         (x, tokens[len(label) :])
         for x, it in enumerate(ref.items)
         if it.kind == "text"
         and it.table < 0
         and re.match(r"^\d+[A-Z] ", it.label)
-        and (label := word_keys(it.label)) == keys[: len(label)]
+        and (label := it.label_words) == keys[: len(label)]
     ]
     if len(fields) != 1:
         return None
@@ -46,11 +47,11 @@ def _lettered_stub(ref: Reference, out: Out, ci: int) -> tuple[int, list[int]] |
     # Short codes can be alphanumeric. Keep printed captions and
     # instructions sharing this cell outside the preceding answer.
     suffix = cell.text[out.toks[tail[0] - 1].end :].strip()
-    words = [out.toks[j].key for j in tail]
+    words = out.keys(tail)
     if not re.fullmatch(r"[^\W_]+(?:[ -][^\W_]+)?", suffix) and not _is_blank(words, suffix):
         return None
     for it in ref.items:
-        label = word_keys(it.label)
+        label = it.label_words
         if label and (label[0] == words[0] or words == label[1:] or (len(label) == 1 and label[0] in words)):
             return None
     if len(words) > 1 and " " + " ".join(words) + " " in ref.printed_words:
@@ -64,7 +65,7 @@ def _alternative_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
     headings: dict[str, list[tuple[str, ...]]] = {}
     for x, it in enumerate(ref.items):
         if it.kind == "box" and (abbr := re.search(r"\(([A-Z]{2,})\)$", it.label)):
-            headings.setdefault(abbr[1], []).append(tuple(word_keys(it.label)))
+            headings.setdefault(abbr[1], []).append(tuple(it.label_words))
         if it.kind != "text" or it.table >= 0 or it.location or it.indexed_cell:
             continue
         if rule := re.fullmatch(r"([A-Z]{2,}) — ([^—]+) ([$£€%])", it.path):
@@ -179,7 +180,7 @@ def _choice_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 # The last choice must actually end with its own mark.
                 marks = c.marks
                 if marks and not m[1][out.toks[marks[-1]].end :].strip():
-                    result[x] = out.read(c, m.start(3)) if x not in result else None
+                    record_slot(result, x, out.read(c, m.start(3)))
     return result
 
 
@@ -294,7 +295,7 @@ def _spanning_numbered_amounts(ref: Reference, out: Out) -> dict[int, Reading | 
         nxt = ref.items[x + 1]
         if any(t.kind != "text" or t.table >= 0 or t.location or t.indexed_cell for t in (it, nxt)):
             continue
-        a, b = word_keys(it.label), word_keys(nxt.label)
+        a, b = it.label_words, nxt.label_words
         if len(a) > 1 and len(b) > 1 and re.fullmatch(r"[0-9]{1,3}", a[0]) and b[0] == str(int(a[0]) + 1):
             titles.setdefault(tuple(a + b), []).append((x, len(a)))
     if not titles:
@@ -661,7 +662,7 @@ def _panel_title(ref: Reference, out: Out, c: Cell, code: str, title: list[str])
         prefix = [k for j in cells[: c.col - 1] for k in out.cells[j].words]
         stub = cells[c.col - 1]
         if owner := _lettered_stub(ref, out, stub):
-            return prefix + word_keys(ref.items[owner[0]].label)
+            return prefix + ref.items[owner[0]].label_words
         return prefix + out.cells[stub].words
 
     keys = side(above)
@@ -701,7 +702,7 @@ def _lettered_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
                     a not in labels
                     or a not in amounts
                     or b not in amounts
-                    or word_keys(pair[2]) != word_keys(ref.items[labels[a]].label)[1:]
+                    or word_keys(pair[2]) != ref.items[labels[a]].label_words[1:]
                 ):
                     continue
                 results[amounts[a]] = out.read(c, *pair.span(3))
@@ -721,7 +722,7 @@ def _lettered_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
         x = amounts[code]
         y = labels.get(code)
         caption = word_keys(ref.items[x].path.split(" ", 1)[1].split(" — ")[0])
-        title = word_keys(ref.items[y].label)[1:] if y is not None else []
+        title = ref.items[y].label_words[1:] if y is not None else []
         # Two occurrences of a code require two distinct full captions.
         name, colon, _ = c.text.partition(":")
         if colon and c.table < 0 and y is not None and not c.marks:
@@ -886,7 +887,7 @@ def _numbered_amount_readings(ref: Reference, out: Out) -> dict[int, Reading | N
     seen: set[str] = set()
     for i, c in enumerate(out.cells):
         m = slot.search(c.text)
-        if c.table >= 0 or c.text.startswith("#"):
+        if c.section_break:
             caption = ""
             heading = c.text if c.table < 0 else ""
         elif c.text.startswith("**") and not m:
@@ -1171,9 +1172,9 @@ def _coded_amount_lines(ref: Reference, out: Out) -> dict[int, Reading | None]:
                     paper = ref.printed_words
                 if caption[: len(key)] == key and " " + " ".join(caption + [direct[1].casefold()]) + " " in paper:
                     seen[direct[1]] += 1
-                    results[x] = out.read(c, answer.start(1)) if x not in results else None
+                    record_slot(results, x, out.read(c, answer.start(1)))
                     continue
-            label_keys = word_keys(ref.items[x].label)
+            label_keys = ref.items[x].label_words
             if word_keys(c.text)[: len(label_keys)] == label_keys:
                 seen[direct[1]] += 1
         m = re.fullmatch(
@@ -1369,13 +1370,13 @@ def _repeated_currency_frames(ref: Reference, out: Out) -> dict[int, Reading | N
         for j in range(1, len(frames) - 2, 2)
         if not frames[j + 1].strip() and frames[j] == frames[j + 2]
     ]
-    keys = [t.key for t in out.toks]
+    keys = out.keys()
     text = " " + " ".join(keys) + " "
     results: dict[int, Reading | None] = {}
     for x, it in ref.caption_fields:
         if not re.match(r"\d+(?:\.\d+)? ", it.label):
             continue
-        name = word_keys(it.label)
+        name = it.label_words
         frames_for_label = [symbol for words, symbol in pairs if words[-len(name) :] == name]
         if len(name) < 4 or len(frames_for_label) != 1 or text.count(" " + " ".join(name) + " ") != 1:
             continue
@@ -1424,7 +1425,7 @@ def _printed_amount_frames(ref: Reference, out: Out) -> dict[int, Reading | None
     titles: dict[tuple[str, ...], list[int]] = {}
     for x, it in enumerate(ref.items):
         if it.kind == "text" and not it.ctx and it.table < 0 and not it.location and not it.indexed_cell:
-            titles.setdefault(tuple(word_keys(it.label)), []).append(x)
+            titles.setdefault(tuple(it.label_words), []).append(x)
     paper = re.sub(r"\s+|□[□,.]*□", "", ref.page_text)
     results: dict[int, Reading | None] = {}
     counts = Counter(c.text.partition("：")[0].strip() for c in out.cells if c.table < 0 and "：" in c.text)
@@ -1458,7 +1459,7 @@ def _printed_amount_frames(ref: Reference, out: Out) -> dict[int, Reading | None
             results[x] = None
             continue
         tokens = [j for j in c.tokens if start <= out.toks[j].start < start + len(answer)]
-        results[x] = Reading(tokens, answer) if x not in results else None
+        record_slot(results, x, Reading(tokens, answer))
     return results
 
 
@@ -1469,7 +1470,7 @@ def _joint_amount_heading(ref: Reference, out: Out) -> dict[int, Reading | None]
         nxt = ref.items[x + 1]
         if not it.ctx or any(t.kind != "text" or t.location or t.table >= 0 or t.indexed_cell for t in (it, nxt)):
             continue
-        a, b = word_keys(it.label), word_keys(nxt.label)
+        a, b = it.label_words, nxt.label_words
         if len(a) < 3 or a == b or a[1:] != b[1:] or (nxt.ctx and nxt.ctx != it.ctx):
             continue
         heading = word_keys(it.ctx)
@@ -1507,7 +1508,7 @@ def _question_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
     """The amount after a numbered question is independent of the options below it."""
     captions: dict[tuple[str, ...], list[int]] = {}
     for x, it in ref.root_fields:
-        if re.fullmatch(r"(?:\d+[a-z]?|[a-z]) [^?]+\?", it.label) and len(title := word_keys(it.label)) >= 4:
+        if re.fullmatch(r"(?:\d+[a-z]?|[a-z]) [^?]+\?", it.label) and len(title := it.label_words) >= 4:
             captions.setdefault(tuple(title), []).append(x)
     results: dict[int, Reading | None] = {}
     if not captions:
@@ -1591,7 +1592,7 @@ def _wrapped_amount_notes(ref: Reference, out: Out) -> dict[int, Reading | None]
             continue
         if not (label := re.fullmatch(r"([^—]+) (\d+\.\d+[A-Z]) ([^\d]+)", it.label)):
             continue
-        stop = word_keys(ref.items[x + 1].label)
+        stop = ref.items[x + 1].label_words
         if len(stop) < 3 or not re.fullmatch(r"[a-z]+\d+", stop[0]):
             continue
         caption, code, title = label.groups()
@@ -1669,7 +1670,7 @@ def _instruction_block_amounts(ref: Reference, out: Out) -> dict[int, Reading | 
     labels: dict[tuple[str, ...], list[int]] = {}
     for x, it in enumerate(ref.items):
         if it.kind == "text" and not it.ctx and not it.location and not it.indexed_cell:
-            labels.setdefault(tuple(word_keys(it.label)), []).append(x)
+            labels.setdefault(tuple(it.label_words), []).append(x)
     paper = ref.printed_words
     results: dict[int, Reading | None] = {}
     for (i, line), (end, following) in zip(starts, starts[1:], strict=False):
@@ -1713,7 +1714,7 @@ def _equation_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
     fields: dict[tuple[str, ...], list[int]] = {}
     for x, it in enumerate(ref.items):
         if it.kind == "text" and not it.location and not it.indexed_cell and it.table < 0:
-            fields.setdefault(tuple(word_keys(it.label)), []).append(x)
+            fields.setdefault(tuple(it.label_words), []).append(x)
     result: dict[int, Reading | None] = {}
     paper = {" ".join(line.split()) for line in ref.page_text.splitlines()}
     for ci, c in out.lines:
@@ -1784,7 +1785,7 @@ def _equation_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 result[x] = None
                 continue
             tokens = [j for j in c.tokens if m.start(g) <= out.toks[j].start < m.end(g)]
-            result[x] = Reading(tokens, m[g]) if x not in result else None
+            record_slot(result, x, Reading(tokens, m[g]))
     return result
 
 
@@ -1841,7 +1842,7 @@ def _anchored_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
             and "/" in loc.anchor
             and not loc.number
             and not loc.until
-            and any(word_keys(q.label) == word_keys(loc.anchor.split("/")[0]) for q in ref.items if q.kind == "box")
+            and any(q.label_words == word_keys(loc.anchor.split("/")[0]) for q in ref.items if q.kind == "box")
         ):
             continue
         anchor, until = word_keys(loc.anchor), word_keys(loc.until)
@@ -1855,7 +1856,7 @@ def _anchored_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
             if c.last < c.first:
                 continue
             toks = out.cells[i].word_tokens
-            keys = [out.toks[j].key for j in toks]
+            keys = out.keys(toks)
             for j in range(len(keys) - len(anchor) + 1):
                 if keys[j : j + len(anchor)] != anchor or (len(anchor) == 1 and j and not until):
                     continue
@@ -1898,7 +1899,7 @@ def _anchored_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 and not b.marks
                 and title == out.cells[i].words
                 and (not loc.number or title[0] == loc.number)
-                and sum(q.kind == "box" and word_keys(q.label)[-len(anchor) :] == anchor for q in ref.items) == 1
+                and sum(q.kind == "box" and q.label_words[-len(anchor) :] == anchor for q in ref.items) == 1
             ):
                 answer = re.fullmatch(r"[.:*\s]+(\[_{2,}\]|[-+−]?\d+(?:[,.]\d+)*)\s*", b.text[offset:])
                 if answer:

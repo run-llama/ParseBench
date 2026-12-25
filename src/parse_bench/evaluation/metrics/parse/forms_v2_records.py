@@ -20,6 +20,7 @@ from .forms_v2_inputs import (
     _date_unit,
     _isdigits,
     _strip,
+    record_slot,
     word_keys,
 )
 
@@ -38,7 +39,7 @@ def _lettered_rows(ref: Reference, out: Out) -> dict[int, Reading | None]:
     tags = re.compile(r"\(([a-z])\)\s+")
     amount = r"(?:\[_{2,}\]|[-+−]?\d[\d,.]*)"
     for c in out.cells:
-        if c.table >= 0 or c.text.startswith("#"):
+        if c.section_break:
             headers = {}
             continue
         if c.last < c.first:
@@ -99,7 +100,7 @@ def _flat_lettered_rows(ref: Reference, out: Out) -> dict[int, Reading | None]:
     active: dict[str, tuple[list[str], list[int]]] = {}
     slots: dict[int, Reading | None] = {}
     for _ci, c in enumerate(out.cells):
-        if c.table >= 0 or c.text.startswith("#"):
+        if c.section_break:
             active = {}
             continue
         if not c.text.strip():
@@ -200,7 +201,7 @@ def _margin_row_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
                     cut += legend.end()
             if not (sep := re.match(r"[: ]+(?=\S)", line.text[cut:])):
                 break
-            block[x] = out.read(line, cut + sep.end()) if x not in block else None
+            record_slot(block, x, out.read(line, cut + sep.end()))
         if block.keys() == group.keys():
             hits.update(block)
     return hits
@@ -565,7 +566,7 @@ def _ordered_grid_readings(ref: Reference, out: Out) -> dict[int, Reading | None
                             results[x] = None
                         targets[x] = ci
         for x, ci in targets.items():
-            results[x] = Reading(out.cells[ci].word_tokens, out.cells[ci].text.strip()) if x not in results else None
+            record_slot(results, x, Reading(out.cells[ci].word_tokens, out.cells[ci].text.strip()))
     return results
 
 
@@ -641,7 +642,7 @@ def _owner_block_readings(
                         answers[x] = rd if x not in answers and entry.text[offset:].strip() else None
             if answers:
                 for [x] in siblings.values():
-                    results[x] = answers.get(x) if x not in results else None
+                    record_slot(results, x, answers.get(x))
         # Each printed owner starts one block. The following lines can
         # repeat captions and omit the prose beside a unique letter ID.
         headers = {tuple(word_keys(owner)): xs[0] for owner, xs in siblings.items()}
@@ -692,57 +693,84 @@ def _owner_block_readings(
 
 
 def _paired_owner_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
-    """Two consecutive headings followed by shared captions and explicit slots in owner order."""
+    """Two owner headings share one set of captions. Read the slots in the order of the headings."""
     owners: dict[tuple[str, ...], dict[tuple[str, ...], list[int]]] = {}
     for x, it in ref.caption_fields:
         owner, sep, label = it.path.partition(" — ")
         if sep and " — " not in label and len(key := tuple(word_keys(owner))) >= 2:
             owners.setdefault(key, {}).setdefault(tuple(word_keys(label)), []).append(x)
+    for x, p in ref.positioned_fields:
+        if p.anchor and p.row and not p.header and p.width == 3 and p.column in (2, 3):
+            owner_key = tuple(word_keys(p.anchor.partition("(")[0]))
+            owners.setdefault(owner_key, {}).setdefault(tuple(word_keys(p.row)), []).append(x)
     if len(owners) < 2:
         return {}
+    headings: list[Cell] = []
+    pair: list[dict[tuple[str, ...], list[int]]] = []
     results: dict[int, Reading | None] = {}
-    previous: tuple[str, ...] = ()
-    pair: tuple[tuple[str, ...], ...] = ()
+    previous_heading = False
     for c in out.cells:
-        if c.table >= 0 or c.text.startswith("#"):
-            previous = pair = ()
+        if c.section_break:
+            headings.clear()
+            pair.clear()
             continue
         if not c.text.strip():
             continue
         if c.text.startswith("**") and c.text.endswith("**"):
-            heading = tuple(word_keys(c.text.partition("(")[0]))
-            pair = (previous, heading) if previous and heading != previous and heading in owners else ()
-            previous = heading if heading in owners else ()
+            # A reference may omit parenthetical detail after an owner's name.
+            name = tuple(word_keys(c.text.partition("(")[0]))
+            if not previous_heading or name not in owners:
+                headings.clear()
+                pair.clear()
+            if name in owners:
+                headings.append(c)
+                pair.append(owners[name])
+            previous_heading = True
             continue
-        previous = ()
-        if not pair:
+        previous_heading = False
+        if len(pair) != 2 or pair[0] is pair[1]:
             continue
-        tail = list(re.finditer(r"\S+", c.text))
-        start = len(tail)
-        while start and re.fullmatch(r"\[_{2,}\]|[-+−]?\d+", tail[start - 1][0]):
-            start -= 1
-        tail = tail[start:]
-        if len(tail) not in (2, 4):
+        common = pair[0].keys() & pair[1].keys()
+        if not common:
             continue
-        prefix = c.text[: tail[0].start()].rstrip(": ")
-        prefix = re.sub(r"^\*\*[^*]+\*\*,|\*\([^()]*\)\*$", "", prefix)
-        caption = tuple(word_keys(prefix))
-        # Two neighboring labels can share a line, printed once per owner.
-        common = owners[pair[0]].keys() & owners[pair[1]].keys()
+        prefix, sep, body = c.text.rpartition(":")
+        if not sep:
+            if not (tail := re.search(r"(?:\s+(?:\[_{2,}\]|[-+−]?\d+)){2,}\s*$", c.text)):
+                continue
+            prefix, body = c.text[: tail.start()], c.text[tail.start() :]
+        caption = tuple(word_keys(re.sub(r"^\*\*[^*]+\*\*,|\*\([^()]*\)\*$", "", prefix.strip())))
         names = (
             [caption]
-            if len(tail) == 2
+            if caption in common
             else [k for k in common if k and caption[: len(k)] == k and caption[len(k) + 1 :] in common]
         )
-        if len(names) != 1 or names[0] not in common:
+        if len(names) != 1:
             continue
-        if len(tail) == 4:
+        if names[0] != caption:
             names.append(caption[len(names[0]) + 1 :])
-        fields = [owners[owner][k] for owner in pair for k in names]
-        if all(len(xs) == 1 for xs in fields):
-            for [x], slot in zip(fields, tail, strict=True):
-                toks = [j for j in c.tokens if slot.start() <= out.toks[j].start < slot.end()]
-                results[x] = Reading(toks, slot[0]) if x not in results else None
+        fields = [owner[k] for owner in pair for k in names]
+        if any(len(xs) != 1 for xs in fields):
+            continue
+        ids = [x for [x] in fields]
+        slots = list(re.compile(r"\S+").finditer(c.text, len(c.text) - len(body)))
+        if any(ref.items[x].location for x in ids):
+            if len(ids) != 2 or any(
+                not (loc := ref.items[x].location) or loc.column != j + 2 or word_keys(loc.anchor) != headings[j].words
+                for j, x in enumerate(ids)
+            ):
+                continue
+            # A printed leader may be represented as a third blank before both entries.
+            if len(slots) == 3 and _BLANK_MARK.fullmatch(slots[0][0]):
+                slots = slots[1:]
+            if not any(_BLANK_MARK.fullmatch(m[0]) for m in slots):
+                slots = []
+        elif not all(re.fullmatch(r"\[_{2,}\]|[-+−]?\d+", m[0]) for m in slots):
+            continue
+        if len(slots) != len(ids):
+            results.update(dict.fromkeys(ids))
+            continue
+        for x, m in zip(ids, slots, strict=True):
+            record_slot(results, x, out.read(c, m.start(), m.end()))
     return results
 
 
@@ -930,7 +958,7 @@ def _numbered_cjk_readings(ref: Reference, out: Out) -> dict[int, Reading | None
             number, _, label = path.partition(" ")
             heading = ""
             for i, c in enumerate(out.cells):
-                if c.table >= 0 or c.text.startswith("#"):
+                if c.section_break:
                     prefix = c.text.lstrip("# ").partition(" ")
                     heading = prefix[2] if c.table < 0 and prefix[0] == number else ""
                     continue
@@ -1246,7 +1274,7 @@ def _section_form_slots(ref: Reference, out: Out) -> dict[int, Reading | None]:
     codes: Counter[tuple[str, str]] = Counter()
     owners: dict[int, tuple[str, str]] = {}
     for c in out.cells:
-        if c.table >= 0 or c.text.startswith("#"):
+        if c.section_break:
             header = re.match(r"#+\s+(\d{2})\s+(.+)", c.text) if c.table < 0 else None
             section = header[1] if header else ""
             acronym = re.match(r"([A-Z]{2,6})\s+\(.+\)", header[2]) if header else None
@@ -1356,7 +1384,7 @@ def _record_grid_readings(ref: Reference, out: Out) -> dict[int, Reading | None]
             # through a longer section named in the reference.
             label = ""
             for c in reversed(out.cells[: head[0]]):
-                if c.table >= 0 or c.text.startswith("#"):
+                if c.section_break:
                     break
                 if found := marker.match(c.text):
                     label = found[1]
@@ -1398,7 +1426,7 @@ def _record_grid_readings(ref: Reference, out: Out) -> dict[int, Reading | None]
                     slots[x] = out.read(out.cells[row[j]], offset if j == 0 else 0)
             else:
                 for x, rd in slots.items():
-                    result[x] = rd if x not in result else None
+                    record_slot(result, x, rd)
     return result
 
 
@@ -1414,7 +1442,7 @@ def _record_line_readings(ref: Reference, out: Out) -> dict[int, Reading | None]
     sections: Counter[str] = Counter()
     result: dict[int, Reading | None] = {}
     for c in out.cells:
-        if c.table >= 0 or c.text.startswith("#"):
+        if c.section_break:
             section = ""
             continue
         if m := re.match(r"^\*\*(\d+)\.\*\*(?:\s|$)", c.text):
@@ -1442,7 +1470,7 @@ def _record_line_readings(ref: Reference, out: Out) -> dict[int, Reading | None]
                 continue
             first = Reading(list(range(c.first + len(word_keys(label)), c.last + 1)), parts[1])
         for i, (_, x) in enumerate(fields):
-            result[x] = (first if i == 0 else Reading([], "")) if x not in result else None
+            record_slot(result, x, first if i == 0 else Reading([], ""))
     for num, count in sections.items():
         if count > 1:
             for entries in groups.get(num, {}).values():
@@ -1467,7 +1495,7 @@ def _continuation_areas(ref: Reference, out: Out) -> dict[int, Reading | None]:
             for i, c in enumerate(out.cells)
             if c.table < 0 and word_keys(c.text) == title and not _BLANK_MARK.search(c.text)
         ]
-        if len(title) < 3 or not starts or sum(word_keys(a.label) == title for a in ref.items) != 1:
+        if len(title) < 3 or not starts or sum(a.label_words == title for a in ref.items) != 1:
             continue
         if len(starts) > 1:
             result[x - 1] = result[x] = None
@@ -1500,7 +1528,7 @@ def _continuation_areas(ref: Reference, out: Out) -> dict[int, Reading | None]:
             boundary = word_keys(rows[count].text)
             if boundary and boundary[0].isdigit():
                 boundary = boundary[1:]
-            caption_keys = word_keys(ref.items[x + 1].label) if x + 1 < len(ref.items) else []
+            caption_keys = ref.items[x + 1].label_words if x + 1 < len(ref.items) else []
             if not caption_keys or boundary[: len(caption_keys)] != caption_keys:
                 continue
         if all(c.table < 0 and re.fullmatch(r"\s*\[_{2,}\]\s*", c.text) for c in rows[1:count]):
@@ -1676,7 +1704,7 @@ def _continuation_blanks(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 j = out.next_line(i)
                 if (
                     j >= 0
-                    and word_keys(out.cells[j].text.partition(":")[0]) == word_keys(ref.items[first + 2].label)
+                    and word_keys(out.cells[j].text.partition(":")[0]) == ref.items[first + 2].label_words
                     and word_keys(tail)
                     and re.fullmatch(r"[^:\[\]]+\s\[_{2,}\]\s*", tail)
                 ):
@@ -1828,7 +1856,7 @@ def _numbered_owner_column(
     # Only a separate, named signature column closes the record. A
     # generic answer column could otherwise absorb a blank field's value.
     header = out.cells[grid[0][boundary]].words
-    if not any(it.kind == "sig" and word_keys(it.label)[-len(header) - 1 : -1] == header for it in ref.items):
+    if not any(it.kind == "sig" and it.label_words[-len(header) - 1 : -1] == header for it in ref.items):
         return {}
     # Use the complete literal captions to split a line break dropped
     # between a name and a printed identifier, even inside a word token.
@@ -1962,9 +1990,9 @@ def _checklist_row_inputs(ref: Reference, out: Out) -> dict[int, Reading | None]
         section = re.sub(r"^[A-Z]\d+ ", "", section)
         # Both neighboring stubs must survive. A second copy of this
         # caption could contradict an apparently empty answer.
-        tokens = [t.key for t in out.toks]
+        tokens = out.keys()
         starts = [j for j in range(len(tokens)) if tokens[j : j + len(caption)] == caption]
-        ci = next((out.tcell[j] for j in starts if out.cells[out.tcell[j]].table >= 0), None)
+        ci = next((out.tcell[j] for j in starts if out.token_cell(j).table >= 0), None)
         if ci is None:
             # A nested list can present the text answer independently
             # of the mark columns. Require the exact parent and child.

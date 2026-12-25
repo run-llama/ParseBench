@@ -557,13 +557,13 @@ def _code_caption_fragment(items: list[Item], x: int, out: Out, rd: Reading) -> 
     """Distinguish a corrupted printed caption from an entered code."""
     if not rd.toks or out.tcell[rd.toks[0]] != out.tcell[rd.toks[-1]]:
         return False
-    cell = out.cells[out.tcell[rd.toks[0]]]
+    cell = out.token_cell(rd.toks[0])
     if cell.marks:
         return False
     keys = word_keys(rd.text.replace("\u00ad", ""))
     if not keys or not keys[0].isalpha() or len(keys[0]) < 3:
         return False
-    current = word_keys(items[x].label)
+    current = items[x].label_words
     text = word_keys(cell.text.replace("\u00ad", ""))
     # A misread last word may have fallen outside its own caption.
     if len(keys) == 1 and len(current) >= 3 and text == current[:-1] + keys:
@@ -606,7 +606,7 @@ def _printed_words(ref: Reference) -> set[str]:
     Expected values are left out."""
     words: set[str] = set()
     for it in ref.items:
-        words.update(word_keys(it.label))
+        words.update(it.label_words)
         words.update(word_keys(it.ctx))
         words.update(word_keys(it.pid))
     return words
@@ -734,7 +734,7 @@ class _ValueChecks:
             it.location and it.location.code_entry and _code_caption_fragment(self.ref.items, x, self.out, rd)
         ):
             return True
-        own = set(word_keys(it.label))
+        own = set(it.label_words)
         if all(k in own for k in keys):
             return True
         year = keys in (["19"], ["20"]) or (rd.after_blank and len(keys) == 1 and _TEMPLATE_YEAR.fullmatch(keys[0]))

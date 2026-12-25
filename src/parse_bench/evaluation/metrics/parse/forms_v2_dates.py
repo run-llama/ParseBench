@@ -24,6 +24,7 @@ from .forms_v2_inputs import (
     Reference,
     _date_unit,
     _isdigits,
+    record_slot,
     word_keys,
 )
 from .forms_v2_values import _label_order
@@ -62,7 +63,7 @@ def _ordinal_date_blocks(ref: Reference, out: Out) -> dict[int, Reading | None]:
         section = False
         found = []
         for i, c in enumerate(cells):
-            if c.table >= 0 or c.text.startswith("#"):
+            if c.section_break:
                 section = False
             elif heading := re.match(r"\**(\d+(?:\.\d+)+)\**\s+", c.text):
                 section = heading[1] == number
@@ -113,7 +114,7 @@ def _footnoted_signatures(ref: Reference, out: Out) -> dict[int, Reading | None]
             if not all(re.fullmatch(r"\[[^\]]+\]|\d+", field) for field in fields):
                 continue
             for y, line, field in zip(order, [c, d], fields, strict=True):
-                result[y] = out.read(line, line.text.index(field)) if y not in result else None
+                record_slot(result, y, out.read(line, line.text.index(field)))
     return result
 
 
@@ -193,7 +194,7 @@ def _captioned_date_parts(ref: Reference, out: Out) -> dict[int, Reading | None]
             if len(heads) != 1 or any(line.text.startswith("#") for line in out.cells[heads[0] + 1 : i]):
                 continue
             for x, t in zip(xs, range(c.last - 2, c.last + 1), strict=True):
-                results[x] = Reading([t], out.toks[t].key) if x not in results else None
+                record_slot(results, x, Reading([t], out.toks[t].key))
     return results
 
 
@@ -257,7 +258,7 @@ def _inline_date_range(ref: Reference, out: Out) -> dict[int, Reading | None]:
                     continue
                 parts = [out.read(c, *match.span(j + k)) for k in (3, 5, 7)]
                 reading = Reading([t for p in parts for t in p.toks], "/".join(p.text for p in parts), date_order="dmy")
-            result[x] = reading if x not in result else None
+            record_slot(result, x, reading)
     return result
 
 
@@ -273,7 +274,7 @@ def _dotted_date_ranges(ref: Reference, out: Out) -> dict[int, Reading | None]:
     counts: Counter[str] = Counter()
     number = ""
     for c in out.cells:
-        if c.table >= 0 or c.text.startswith("#"):
+        if c.section_break:
             number = ""
         elif head := re.match(r"\**(\d+(?:\.\d+)+)\**\s+\w", c.text):
             number = head[1]
@@ -475,7 +476,7 @@ def _signed_lines(ref: Reference, out: Out) -> dict[int, Reading]:
         if it.kind != "sig" or it.table >= 0 or x < 2:
             continue
         a, b = ref.items[x - 2 : x]
-        heading = word_keys(it.label)
+        heading = it.label_words
         if (
             not a.ctx
             or a.ctx != b.ctx
@@ -490,7 +491,7 @@ def _signed_lines(ref: Reference, out: Out) -> dict[int, Reading]:
         ci = hits[0]
         for field in (a, b):
             ci = out.next_line(ci)
-            title = word_keys(field.label)
+            title = field.label_words
             if ci < 0 or not title:
                 break
             if word_keys(out.cells[ci].text.partition(":")[0]) != title:
@@ -576,7 +577,7 @@ def _signature_date_readings(ref: Reference, out: Out) -> dict[int, Reading]:
         # An extra component or a second formula makes the sequence ambiguous.
         lines = []
         for c in out.cells[heads[0] + 1 :]:
-            if c.table >= 0 or c.text.startswith("#"):
+            if c.section_break:
                 break
             if c.first <= c.last:
                 lines.append(c)
@@ -630,20 +631,20 @@ def _inline_date_readings(ref: Reference, out: Out) -> dict[int, Reading | None]
                 and (m := re.fullmatch(r"(\d{1,2}[./-]\d{1,2}[./-]\d{4}) \[signature: [^]]+\]", block[0].text))
             ):
                 tokens = [j for j in range(block[0].first, block[0].last + 1) if out.toks[j].start < m.end(1)]
-                results[x] = Reading(tokens, m[1]) if x not in results else None
+                record_slot(results, x, Reading(tokens, m[1]))
         if heading and words[: len(heading)] == heading:
             if m := re.search(r" (\d{8}|\[_{2,}\])$", c.text):
                 key = words if m[1].startswith("[") else words[:-1]
                 if len(key) > len(heading) and len(xs := labels.get(key, [])) == 1:
                     x = xs[0]
-                    results[x] = out.read(c, m.start(1)) if x not in results else None
+                    record_slot(results, x, out.read(c, m.start(1)))
         heading = words if c.text.startswith("**") and c.text.endswith("**") and len(words) >= 2 else ()
         if len(words) == 5 and words[1] != words[3] and re.fullmatch(r"\w+ \w+ \d{1,2} \w+ \d{4}", c.text):
             groups = [g for (_, prefix), g in parts.items() if prefix == words[0] and g.keys() == {words[1], words[3]}]
             if len(groups) == 1 and all(len(xs) == 1 for xs in groups[0].values()):
                 for j in (2, 4):
                     [x] = groups[0][words[j - 1]]
-                    results[x] = Reading([c.first + j], words[j]) if x not in results else None
+                    record_slot(results, x, Reading([c.first + j], words[j]))
     return results
 
 
@@ -788,8 +789,8 @@ def partial_date_answers(ref: Reference, out: Out) -> dict[int, Reading | None]:
         units = [u.label for u in group]
         if units != ["Date", "Month", "Year"] and [_date_unit(u) for u in units] != ["d", "m", "y"]:
             continue
-        caption = tuple(word_keys(it.label))
-        if not caption or sum(tuple(word_keys(a.label)) == caption for a in ref.items if a.kind == "anchor") != 1:
+        caption = tuple(it.label_words)
+        if not caption or sum(tuple(a.label_words) == caption for a in ref.items if a.kind == "anchor") != 1:
             continue
         if units == ["Date", "Month", "Year"]:
             results.update(_numbered_date_block(ref, out, x + 1))
@@ -799,7 +800,7 @@ def partial_date_answers(ref: Reference, out: Out) -> dict[int, Reading | None]:
         if len(hits) > 1 or (x and len(caption) == 1):
             # A second date in a different section requires the preceding
             # field to identify the right copy of the date caption.
-            prev = tuple(word_keys(ref.items[x - 1].label)) if x else ()
+            prev = tuple(ref.items[x - 1].label_words) if x else ()
             owners = [out.next_line(j) for j, label in enumerate(labels) if prev and label == prev]
             hits = [i for i in hits if owners == [i] and out.next_line(i) not in hits]
         # A standalone printed mask may lose a slash between adjacent
@@ -808,7 +809,7 @@ def partial_date_answers(ref: Reference, out: Out) -> dict[int, Reading | None]:
             here = hits[0]
             guide = out.next_line(here)
             end = out.next_line(guide) if guide >= 0 else -1
-            next_caption = word_keys(ref.items[x + 4].label)
+            next_caption = ref.items[x + 4].label_words
             if (
                 end >= 0
                 and out.cells[here].table < 0
@@ -908,7 +909,7 @@ def _blank_date_guides(ref: Reference, out: Out) -> dict[int, Reading | None]:
     for x, it in enumerate(ref.items):
         if it.kind != "text" or it.table >= 0 or it.location or not re.search(r"(?: [A-Z]){8}$", it.label):
             continue
-        keys = word_keys(it.label)
+        keys = it.label_words
         title, guide = keys[:-8], keys[-8:]
         if len(title) < 3 or len(set(guide)) != 3 or guide != [guide[0]] * 2 + [guide[2]] * 2 + [guide[4]] * 4:
             continue
@@ -982,7 +983,7 @@ def _owner_dates(ref: Reference, out: Out) -> dict[int, Reading | None]:
                     continue
                 for pos, unit in enumerate(("DD", "MM", "YYYY")):
                     x = parts[unit][0]
-                    result[x] = Reading([row.last - 2 + pos], m[pos + 2]) if x not in result else None
+                    record_slot(result, x, Reading([row.last - 2 + pos], m[pos + 2]))
     return result
 
 
@@ -1013,7 +1014,7 @@ def _paired_date_endpoints(ref: Reference, out: Out) -> dict[int, Reading | None
                 continue
             for i, (_, _, x) in enumerate(parts, 1):
                 ts = [j for j in c.tokens if out.toks[j].start == slot.start(i)]
-                result[x] = Reading(ts, slot[i]) if x not in result else None
+                record_slot(result, x, Reading(ts, slot[i]))
     return result
 
 
@@ -1027,7 +1028,7 @@ def _anchored_years(ref: Reference, out: Out) -> dict[int, Reading | None]:
         anchor, title, units = map(word_keys, (loc.anchor, it.ctx, it.label))
         if len(anchor) < 3 or anchor[0] != loc.number or title[: len(anchor)] != anchor:
             continue
-        keys = [t.key for t in out.toks]
+        keys = out.keys()
         result[x] = None
         starts = [i for i, k in enumerate(keys) if k == loc.number and keys[i : i + len(anchor)] == anchor]
         if len(starts) != 1:
@@ -1045,7 +1046,7 @@ def _anchored_years(ref: Reference, out: Out) -> dict[int, Reading | None]:
         value = "".join(keys[a:end])
         if not re.fullmatch(r"\d{4}", value) or out.tcell[a] != out.tcell[end - 1]:
             continue
-        owner, cell = out.cells[out.tcell[i]], out.cells[out.tcell[a]]
+        owner, cell = out.token_cell(i), out.token_cell(a)
         if (owner.table, owner.row) != (cell.table, cell.row) or cell.line - owner.line > 3:
             continue
         if a == pos and not any(k in units for k in keys[end : end + 1]):
@@ -1095,7 +1096,7 @@ def _detached_signatures(out: Out, words: list[str], code: str, label: str) -> d
         else:
             continue
         begin = c.first
-        if begin and words[begin - 1] == code and out.cells[out.tcell[begin - 1]].first == begin - 1:
+        if begin and words[begin - 1] == code and out.token_cell(begin - 1).first == begin - 1:
             begin -= 1
         if first <= c.last:
             detached[begin] = list(range(first, c.last + 1))
@@ -1118,7 +1119,7 @@ def _joint_signature_strips(ref: Reference, out: Out) -> dict[int, Reading | Non
             or sig.state
         ):
             continue
-        left, right, stop = word_keys(it.label), word_keys(sig.label), word_keys(loc.until)
+        left, right, stop = it.label_words, sig.label_words, word_keys(loc.until)
         if len(left) < 2 or len(right) < 2 or not _isdigits(left[0]) or left[0] != right[0] or len(stop) < 4:
             continue
         code = left[0]
@@ -1126,7 +1127,7 @@ def _joint_signature_strips(ref: Reference, out: Out) -> dict[int, Reading | Non
         paper = word_keys(ref.page_text)
         printed = [code, *title, *stop]
         owners = [i for i, w in enumerate(paper) if w == code and paper[i : i + len(printed)] == printed]
-        words = [t.key for t in out.toks]
+        words = out.keys()
         hits = [i for i, w in enumerate(words) if w == title[0] and words[i : i + len(title)] == title]
         if not hits or len(owners) != 1:
             continue
@@ -1137,7 +1138,7 @@ def _joint_signature_strips(ref: Reference, out: Out) -> dict[int, Reading | Non
         after = start + len(title)
         # Either the printed instruction or the next numbered field
         # can close the entry. Require the actual prompt after a number.
-        following = word_keys(ref.items[x + 2].label)[:4] if x + 2 < len(ref.items) else []
+        following = ref.items[x + 2].label_words[:4] if x + 2 < len(ref.items) else []
         if not following or not _isdigits(following[0]):
             following = []
         ends = [j for j in range(after, min(after + 15, len(words))) if words[j : j + len(stop)] == stop]
@@ -1178,7 +1179,7 @@ def _joint_signature_strips(ref: Reference, out: Out) -> dict[int, Reading | Non
         tokens = list(range(after, ends[0]))
         if before and before[-1] + 1 < start:
             leading = list(range(before[-1] + 1, start))
-            if words[leading[0]] == right[1] and ":" in out.cells[out.tcell[leading[0]]].text:
+            if words[leading[0]] == right[1] and ":" in out.token_cell(leading[0]).text:
                 leading = leading[1:]
             if tokens and leading:
                 continue
@@ -1200,7 +1201,7 @@ def _signed_declarations(ref: Reference, out: Out) -> dict[int, Reading | None]:
     """A signed name may be inline between a complete declaration and the printed signature label."""
     result: dict[int, Reading | None] = {}
     for x, it in enumerate(ref.items):
-        if it.kind != "sig" or it.ctx or it.location or not ref.page_text or len(word_keys(it.label)) < 3:
+        if it.kind != "sig" or it.ctx or it.location or not ref.page_text or len(it.label_words) < 3:
             continue
         printed = [line for line in ref.page_text.splitlines() if line.endswith(it.label)]
         if len(printed) != 1:
@@ -1239,7 +1240,7 @@ def _signature_conflicts(ref: Reference, out: Out) -> dict[int, Reading | None]:
         answers = set()
         for c in out.cells:
             if c.table < 0 and (m := re.fullmatch(r"([^:：]+)[:：]\**\s*(.+)", c.text.strip())):
-                if word_keys(m[1]) == word_keys(it.label):
+                if word_keys(m[1]) == it.label_words:
                     answers.add(bool(word_keys(m[2])))
         if len(answers) > 1:
             results[x] = None
@@ -1328,15 +1329,15 @@ def _date_bands(ref: Reference, out: Out) -> dict[int, Reading | None]:
     if not dates:
         return {}
     result: dict[int, Reading | None] = {}
-    keys = [tok.key for tok in out.toks]
+    keys = out.keys()
     text = " " + " ".join(keys) + " "
     for grid in out.grids:
         if len(grid) != 2 or not grid[0] or len(grid[0]) != len(grid[1]) or len(grid[0]) % 3 or -1 in grid[0] + grid[1]:
             continue
         first = out.cells[grid[0][0]].first
-        if not first or out.cells[out.tcell[first - 1]].table >= 0:
+        if not first or out.token_cell(first - 1).table >= 0:
             continue
-        prefix = tuple(out.cells[out.tcell[first - 1]].words)
+        prefix = tuple(out.token_cell(first - 1).words)
         for col in range(0, len(grid[0]), 3):
             title = grid[0][col : col + 3]
             slots = grid[1][col : col + 3]
@@ -1367,11 +1368,11 @@ def _date_bands(ref: Reference, out: Out) -> dict[int, Reading | None]:
             continue
         first = hits[0]
         start = first + len(caption)
-        if start >= len(keys) or out.cells[out.tcell[first]].table >= 0:
+        if start >= len(keys) or out.token_cell(first).table >= 0:
             continue
         # A flattened series of headings ending in an unlabelled owner
         # and a single date gives no evidence for assigning its column.
-        line = out.cells[out.tcell[first]]
+        line = out.token_cell(first)
         prefix = tuple(keys[first : line.last + 1])
         j = out.tcell[start]
         related = dates.get(prefix + tuple(out.cells[j].words))
@@ -1384,22 +1385,19 @@ def _date_bands(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 pos + 6 < len(keys)
                 and keys[pos : pos + 6 : 2] == ["date", "month", "year"]
                 and all(k.isdigit() for k in keys[pos + 1 : pos + 6 : 2])
-                and re.match(r"[ #*-]*\d+\.\d+\s", out.cells[out.tcell[pos + 6]].text)
+                and re.match(r"[ #*-]*\d+\.\d+\s", out.token_cell(pos + 6).text)
             ):
                 result.update(dict.fromkeys(x for x, _ in parts + related))
             continue
         if keys[start : start + 6 : 2] != ["date", "month", "year"] or start + 6 > len(keys):
             continue
         run = range(start, start + 6)
-        if not all(
-            out.cells[out.tcell[j]].first == j == out.cells[out.tcell[j]].last and out.cells[out.tcell[j]].table < 0
-            for j in run
-        ):
+        if not all(out.token_cell(j).first == j == out.token_cell(j).last and out.token_cell(j).table < 0 for j in run):
             continue
         digits = list(run)[1::2]
         if start + 7 < len(keys) and keys[start + 6] == "date" and keys[start + 7].isdigit():
             continue
-        if all(out.cells[out.tcell[t]].text.strip().isdigit() for t in digits) and not _following_fragment(
+        if all(out.token_cell(t).text.strip().isdigit() for t in digits) and not _following_fragment(
             out, out.tcell[digits[-1]]
         ):
             for (x, _), t in zip(parts, digits, strict=True):
@@ -1429,7 +1427,7 @@ def _repeated_date_grids(ref: Reference, out: Out) -> dict[int, Reading | None]:
             j = xs[0] - 2
             if j < 0 or ref.items[j + 1].kind != "anchor" or ref.items[j].kind != "text" or ref.items[j].ctx:
                 continue
-            records[tuple(word_keys(ref.items[j].label))] = (j, xs)
+            records[tuple(ref.items[j].label_words)] = (j, xs)
         if len(records) != len(owners):
             continue
         # A complete date may be placed on the line directly below a
@@ -1513,10 +1511,10 @@ def _repeated_date_grids(ref: Reference, out: Out) -> dict[int, Reading | None]:
             if widths not in ([2, 2, 4], [1] * 8) or not all(out.toks[t].key.isdigit() for t in ds):
                 continue
             edges = [0, 1, 2, 3] if len(ds) == 3 else [0, 2, 4, 8]
-            results[j] = out.read(out.cells[grid[i - 1][col]], 0) if j not in results else None
+            record_slot(results, j, out.read(out.cells[grid[i - 1][col]], 0))
             for pos, x in enumerate(xs):
                 part = ds[edges[pos] : edges[pos + 1]]
-                results[x] = Reading(part, "".join(out.toks[t].key for t in part)) if x not in results else None
+                record_slot(results, x, Reading(part, "".join(out.toks[t].key for t in part)))
     return results
 
 
@@ -1661,7 +1659,7 @@ def _unit_date_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
     for i, c in enumerate(out.cells):
         if i <= end or not c.text.strip():
             continue
-        if c.table >= 0 or c.text.startswith("#"):
+        if c.section_break:
             section = ""
         elif heading := re.match(r"(\d+)\.\s+", c.text):
             section = heading[1]
@@ -1699,10 +1697,8 @@ def _unit_date_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
             prefix = ref.items[x].printed_value_prefix
             if prefix:
                 if "".join(parts) == "dmy" and prefix == parts["d"].text:
-                    result[x] = (
-                        Reading(parts["m"].toks + parts["y"].toks, parts["m"].text + parts["y"].text)
-                        if x not in result
-                        else None
+                    record_slot(
+                        result, x, Reading(parts["m"].toks + parts["y"].toks, parts["m"].text + parts["y"].text)
                     )
                 continue
             values = [rd.text for rd in parts.values()]
