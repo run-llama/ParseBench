@@ -370,7 +370,7 @@ def _spanning_numbered_amounts(ref: Reference, out: Out) -> dict[int, Reading | 
 def _panel_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
     """Two panels can flatten as a run of numbered captions followed by answers in panel order."""
     decimal = re.compile(r"[-+−]?\d[\d,]*\.\d{2}")
-    cells = [c for c in out.cells if c.text.strip()]
+    cells = out.visible_cells
     lines = [c.text.strip() for c in cells]
     if not ref.page_text or sum(bool(decimal.fullmatch(line)) for line in lines) < 2:
         return {}
@@ -1024,7 +1024,7 @@ def _coded_grid_rows(ref: Reference, out: Out) -> dict[int, Reading | None]:
         if len(grid) < 2:
             continue
         header = grid[0]
-        if len(header) < 3 or -1 in header or not out.independent(header):
+        if len(header) < 3 or not out.independent(header):
             continue
         columns = [out.cells[i].words for i in header[2:]]
         for row in grid[1:]:
@@ -1034,7 +1034,7 @@ def _coded_grid_rows(ref: Reference, out: Out) -> dict[int, Reading | None]:
             if code not in fields:
                 continue
             seen[code] += 1
-            if len(row) != len(header) or -1 in row or not out.independent(row):
+            if len(row) != len(header) or not out.independent(row):
                 continue
             # A missing ID header shifts every amount under its neighbour.
             # Require both stubs and a complete set of named answer columns.
@@ -1318,7 +1318,7 @@ def _paired_currency_masks(ref: Reference, out: Out) -> dict[int, Reading | None
     for x, it in ref.root_fields:
         if re.fullmatch(r"\d+ .+", it.label):
             labels[it.label] = x if it.label not in labels else -1
-    cells = [c for c in out.cells if c.text.strip()]
+    cells = out.visible_cells
     lines = [c.text.strip() for c in cells]
     paper = " ".join(ref.page_text.split())
     ids = Counter(m[1] for line in lines if (m := re.match(r"[#* -]*(\d+)(?=\s|$|[*£$€¥])", line)))
@@ -1370,7 +1370,7 @@ def _repeated_currency_frames(ref: Reference, out: Out) -> dict[int, Reading | N
         for j in range(1, len(frames) - 2, 2)
         if not frames[j + 1].strip() and frames[j] == frames[j + 2]
     ]
-    keys = out.keys()
+    keys = out.token_keys
     text = " " + " ".join(keys) + " "
     results: dict[int, Reading | None] = {}
     for x, it in ref.caption_fields:
@@ -1986,7 +1986,7 @@ def _bounded_calculations(ref: Reference, out: Out) -> dict[int, Reading | None]
         if not re.search(r"\d+\.\d+", it.printed_value_prefix):
             continue
         paper = [" ".join(s.split()).replace("’", "'") for s in ref.page_text.splitlines()]
-        cells = [c for c in out.cells if c.text.strip()]
+        cells = out.visible_cells
         texts = [" ".join(c.text.replace("**", "").strip(" #").split()).replace("’", "'") for c in cells]
         hits = [j for j, t in enumerate(texts) if code in t]
         titles = [j for j, t in enumerate(texts) if caption in t]
@@ -2056,7 +2056,7 @@ def _dotted_amount_rows(ref: Reference, out: Out) -> dict[int, Reading | None]:
     # every printed title, dotted code and currency in the same order.
     if headings:
         paper = {" ".join(line.split()) for line in ref.page_text.splitlines()}
-        amount_lines = [c for c in out.cells if c.text.strip()]
+        amount_lines = out.visible_cells
         seen = Counter(c.text.strip(" #*").partition(":")[0] for c in amount_lines)
         copies = Counter(code for c in amount_lines for code in re.findall(r"\b(\d+\.\d+)\**[:\s]*[$£€¥]", c.text))
         labels: list[str] = []

@@ -20,6 +20,7 @@ from .forms_v2_inputs import (
     Reference,
     Tok,
     _isdigits,
+    phrase_starts,
     record_slot,
     word_keys,
 )
@@ -46,7 +47,7 @@ def _numbered_option_marks(
     heading_seen = False
     for ci, c in enumerate(out.cells):
         pos = c.first + len(prompt)
-        if c.table >= 0 or pos > c.last + 1 or [t.key for t in out.toks[c.first : pos]] != prompt:
+        if c.table >= 0 or pos > c.last + 1 or out.token_keys[c.first : pos] != prompt:
             continue
         if heading:
             if not c.text.startswith("#") or c.marks:
@@ -72,7 +73,7 @@ def _numbered_option_marks(
         bounds = [*marks, c.last + 1] if leading else [pos - 1, *marks]
         found = {}
         for j, mark in enumerate(marks):
-            label = tuple(t.key for t in out.toks[bounds[j] + 1 : bounds[j + 1]])
+            label = tuple(out.token_keys[bounds[j] + 1 : bounds[j + 1]])
             if label in by_label:
                 found[by_label[label]] = mark
         if len(found) == len(choices):
@@ -179,16 +180,14 @@ def section_pair_marks(ref: Reference, out: Out) -> dict[int, int]:
             if len(marks) > 2:
                 # A third mark can illustrate an instruction, but it must
                 # not introduce an additional answer for an existing owner.
-                lead = tuple(t.key for t in out.toks[marks[0] + 1 : left])
+                lead = tuple(out.token_keys[marks[0] + 1 : left])
                 if len(marks) > 3 or not lead or any(lead[: len(name)] == name for name in labels):
                     continue
             prompt = [t.key for t in out.toks[c.first : left] if not t.box]
-            if keys != prompt and not (
-                len(keys) >= 5 and any(prompt[j : j + len(keys)] == keys for j in range(len(prompt)))
-            ):
+            if keys != prompt and not (len(keys) >= 5 and phrase_starts(prompt, keys)):
                 if i != 1 or word_keys(lines[0].text) != [number, *keys]:
                     continue
-            names = [tuple(t.key for t in out.toks[a + 1 : b]) for a, b in ((left, right), (right, c.last + 1))]
+            names = [tuple(out.token_keys[a + 1 : b]) for a, b in ((left, right), (right, c.last + 1))]
             if len(labels) != 2 or set(names) != labels.keys():
                 continue
             for name, pos in zip(names, (left, right), strict=True):
@@ -228,11 +227,7 @@ def _repeated_pair_marks(out: Out, pairs: dict[tuple[str, str], dict[str, int]])
         key = prompt, tuple(sorted(choices))
         if siblings[key] < 2 or len(name) < 2 or len(choices) != 2 or -1 in choices.values():
             continue
-        matches = [
-            i
-            for i, (_, words) in enumerate(headings)
-            if any(words[j : j + len(name)] == name for j in range(len(words)))
-        ]
+        matches = [i for i, (_, words) in enumerate(headings) if phrase_starts(words, name)]
         if len(matches) != 1:
             continue
         i = matches[0]
@@ -335,7 +330,7 @@ def option_identifiers(ref: Reference, out: Out) -> tuple[dict[int, Reading | No
                 c.table < 0
                 and c.last - c.first >= len(h)
                 and out.toks[c.first].box
-                and [t.key for t in out.toks[c.first + 1 : c.first + 1 + len(h)]] == h
+                and out.token_keys[c.first + 1 : c.first + 1 + len(h)] == h
                 for c, h in zip(lines, headings, strict=True)
             ):
                 for x, c, h in zip(xs[:-1], lines[:-1], headings[:-1], strict=True):
@@ -405,7 +400,10 @@ def _questions(out: Out) -> list[_Question]:
         if not c.text.strip():
             continue
         if h := re.match(r"^[#*\s-]*Part (\d+)\.", c.text, re.I):
-            part, section, active = h[1], [], None
+            # A fully qualified field label does not introduce a new part.
+            if not re.match(r"\s+\d+\.", c.text[h.end() :]):
+                part, section = h[1], []
+            active = None
         elif re.match(r"^[* ]*Section [A-Za-z]\.", c.text):
             section, active = c.words, None
         elif q := re.match(r"^[#*\s-]*(\d+\.(?:[A-Za-z]\.)?)\**(?=\s|:|$)", c.text):
@@ -442,7 +440,7 @@ def _part_readings(
             elif ref.items[x].kind == "text" and len(group) >= 2 and len(label) >= 2 and name == title:
                 for c in lines[1:]:
                     end = c.first + len(label) - 1
-                    if end > c.last or tuple(t.key for t in out.toks[c.first : end + 1]) != label:
+                    if end > c.last or tuple(out.token_keys[c.first : end + 1]) != label:
                         continue
                     tail = c.text[out.toks[end].end :]
                     # Allow printed parenthetical hints before an isolated value.
@@ -469,7 +467,7 @@ def _part_readings(
             if (
                 len(label) >= 6
                 and ids[0] + len(label) <= first.last
-                and tuple(t.key for t in out.toks[ids[0] + 1 : ids[0] + 1 + len(label)]) == label
+                and tuple(out.token_keys[ids[0] + 1 : ids[0] + 1 + len(label)]) == label
             ):
                 marks[x] = ids[0]
         elif len(options) >= 2 and len(ids) == len(options) == len(group):
@@ -479,15 +477,15 @@ def _part_readings(
             if len(captions) != 1:
                 continue
             prompt = next(iter(captions))
-            head = tuple(t.key for t in out.toks[first.first : min(first.last + 1, ids[0])])
-            if not prompt or not any(head[i : i + len(prompt)] == prompt for i in range(len(head))):
+            head = tuple(out.token_keys[first.first : min(first.last + 1, ids[0])])
+            if not prompt or not phrase_starts(head, prompt):
                 continue
             # A complete box-first list may wrap onto subsequent lines.
             found = {}
             for t in ids:
                 c = out.token_cell(t)
                 end = next((j for j in ids if t < j <= c.last), c.last + 1)
-                found[tuple(tok.key for tok in out.toks[t + 1 : end])] = t
+                found[tuple(out.token_keys[t + 1 : end])] = t
             if found.keys() == options.keys():
                 marks.update({x: found[name] for name, x in options.items()})
 
@@ -755,8 +753,8 @@ def _paired_input_marks(ref: Reference, out: Out) -> dict[int, int]:
             continue
         title = word_keys(owner)
         labels = word_keys(a.label + " " + b.label)
-        keys = out.keys()
-        starts = [i for i in range(len(keys)) if keys[i : i + len(title)] == title]
+        keys = out.token_keys
+        starts = phrase_starts(keys, title)
         if len(starts) != 1:
             continue
         start = starts[0] + len(title)
@@ -778,7 +776,7 @@ def _paired_input_marks(ref: Reference, out: Out) -> dict[int, int]:
                 and start <= prior.first
                 and keys[prior.first : prior.last + 1] == labels
                 and (not note or " " + " ".join(note) + " " in ref.printed_words)
-                and sum(keys[j : j + len(alternative)] == alternative for j in range(len(keys))) == 1
+                and len(phrase_starts(keys, alternative)) == 1
             ):
                 result[x], result[x + 4] = left, right
         if [k for k in keys[left + 1 : right] if not _isdigits(k)] == labels and keys[
@@ -803,7 +801,7 @@ def _embedded_alternatives(ref: Reference, out: Out) -> dict[int, int]:
         for _, c in out.lines:
             if c.last - c.first < len(title):
                 continue
-            keys = [t.key for t in out.toks[c.first : c.last + 1]]
+            keys = out.token_keys[c.first : c.last + 1]
             marks = [
                 i
                 for i in range(len(keys))
@@ -1107,7 +1105,7 @@ def printed_option_marks(ref: Reference, out: Out) -> dict[int, int]:
                     start_cell.table < 0
                     and start_cell.text.strip("* ").endswith(":")
                     and start_cell.first == first
-                    and [t.key for t in out.toks[first : c.first]] == caption
+                    and out.token_keys[first : c.first] == caption
                 ):
                     result[x] = c.first if x not in result else -1
     if not labels:
@@ -1121,10 +1119,10 @@ def printed_option_marks(ref: Reference, out: Out) -> dict[int, int]:
         if c.table < 0 and c.first < c.last and out.toks[c.first].key.isdigit():
             ids = [t for t in range(c.first + 1, c.last + 1) if out.toks[t].box]
             if len(ids) == 2 and ids[1] < c.last:
-                action = tuple(t.key for t in out.toks[ids[1] + 1 : c.last + 1])
+                action = tuple(out.token_keys[ids[1] + 1 : c.last + 1])
                 pair = {}
                 for start, end in zip([c.first + 1, ids[0] + 1], ids, strict=True):
-                    choice = tuple(t.key for t in out.toks[start:end])
+                    choice = tuple(out.token_keys[start:end])
                     items = [x for x in labels.get(choice, []) if tuple(word_keys(ref.items[x].ctx)) == action]
                     if len(items) == 1:
                         pair[items[0]] = end
@@ -1167,7 +1165,7 @@ def _followup_mark(out: Out, question: str, letter: str, prompt: str) -> int | N
             if nxt < 0:
                 continue
             line = out.cells[nxt]
-            tokens = [t.key for t in out.toks[line.first : line.last + 1]]
+            tokens = out.token_keys[line.first : line.last + 1]
             if tokens[: len(keys)] == keys:
                 valid = option[1] == letter and len(tokens) == len(keys) + 1 and out.toks[line.last].box
                 hits.append(line.last if valid else -1)
@@ -1198,7 +1196,7 @@ def _letter_marks(ref: Reference, out: Out) -> dict[int, int]:
         left = out.cells[max(ci - 4, 0)].first
         start = next((t + 1 for t in range(c.last - 1, left - 1, -1) if out.toks[t].box), left)
         x, title = xs[0]
-        if title in " " + " ".join(t.key for t in out.toks[start : c.last - 1]) + " ":
+        if title in " " + " ".join(out.token_keys[start : c.last - 1]) + " ":
             marks[x] = c.last if x not in marks else -1
     return marks
 
@@ -1300,7 +1298,7 @@ def _trailing_option_ids(out: Out, groups: dict[str, dict[int, list[str]]]) -> d
         hits = []
         start = c.first
         for mark, code in line:
-            caption = [t.key for t in out.toks[start : min(mark, code)]]
+            caption = out.token_keys[start : min(mark, code)]
             if start == c.first and len(line) > 1:
                 caption = word_keys(c.text[: out.toks[mark].start].rpartition(":")[2])
             matches = labels.get((out.toks[code].key, *caption), [])
@@ -1356,13 +1354,10 @@ def _option_text_readings(ref: Reference, out: Out) -> dict[int, Reading | None]
                 if c.text[end:].strip(" :.*()"):
                     record_slot(result, x, out.read(c, end))
             if paired and len(marks) == 2:
-                heading = [t.key for t in out.toks[c.first : marks[0]]]
+                heading = out.token_keys[c.first : marks[0]]
                 if heading and heading[0].isdigit():
                     heading = heading[1:]
-                if (
-                    heading == title + ref.items[x - 2].label_words
-                    and [t.key for t in out.toks[marks[0] + 1 : marks[1]]] == label
-                ):
+                if heading == title + ref.items[x - 2].label_words and out.token_keys[marks[0] + 1 : marks[1]] == label:
                     end = out.toks[marks[1]].end
                     # A printed arrow can lead into the next question when a
                     # parser flattens the whole row. Keep its missing-field charge.
@@ -1372,11 +1367,7 @@ def _option_text_readings(ref: Reference, out: Out) -> dict[int, Reading | None]
                             continue
                     if c.text[end:].strip():
                         record_slot(result, x, out.read(c, end))
-            if (
-                follow
-                and keys[: len(title)] == title
-                and [t.key for t in out.toks[marks[-1] + 1 : c.last + 1]] == label + name
-            ):
+            if follow and keys[: len(title)] == title and out.token_keys[marks[-1] + 1 : c.last + 1] == label + name:
                 sep = marks[-1] + len(label)
                 if c.text[out.toks[sep].end : out.toks[sep + 1].start].strip() not in ("-", "–", "—"):
                     continue
@@ -1413,9 +1404,7 @@ def _input_below_choices(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 if len(rows) != len(labels) + 1 or any(r.table >= 0 for r in rows):
                     continue
                 if any(
-                    c.first > c.last
-                    or not out.toks[c.first].box
-                    or [t.key for t in out.toks[c.first + 1 : c.last + 1]] != label
+                    c.first > c.last or not out.toks[c.first].box or out.token_keys[c.first + 1 : c.last + 1] != label
                     for c, label in zip(rows[:-1], labels, strict=True)
                 ):
                     continue

@@ -130,6 +130,23 @@ def word_keys(text: str) -> list[str]:
     return [t.key for t in tokenize(clean_text(text)) if not t.box]
 
 
+def unique_match[T](matches: Sequence[T]) -> T | None:
+    """An ambiguous claim leaves the field unresolved, even if the candidates agree."""
+    return matches[0] if len(matches) == 1 else None
+
+
+def phrase_starts(tokens: Sequence[str], phrase: Sequence[str], start: int = 0, stop: int | None = None) -> list[int]:
+    """First token of every exact, nonempty occurrence wholly within [start, stop)."""
+    if not phrase:
+        return []
+    end = len(tokens) if stop is None else min(stop, len(tokens))
+    return [
+        i
+        for i in range(start, end - len(phrase) + 1)
+        if tokens[i] == phrase[0] and tokens[i : i + len(phrase)] == phrase
+    ]
+
+
 def _isdigits(s: str) -> bool:
     return bool(s) and all(ch in "0123456789" for ch in s)
 
@@ -164,14 +181,13 @@ _OUTLINE_TICK = _rx(r"[☐□◯○][ \t]+[✓✔]")
 _BR = _rx(r"<br[ \t]*/?>", re.IGNORECASE)
 _INPUT = _rx(r"<input(?:[ \t\n][^<>]*)?>", re.IGNORECASE)
 _ATTRIBUTE = _rx(r"""\s+([^\s=<>/"']+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>/]+)))?""")
-_TEXT_TYPE = r"""type[ \t]*=[ \t]*(?:"text"|'text'|text)"""
-_TEXT_VALUE = r"""value[ \t]*=[ \t]*(?:"([^"<>]*)"|'([^'<>]*)')"""
-_TEXT_CONTROL = _rx(
-    rf"<input[ \t]+(?:{_TEXT_TYPE}(?:[ \t]+{_TEXT_VALUE})?|{_TEXT_VALUE}[ \t]+{_TEXT_TYPE})[ \t]*/?>", re.IGNORECASE
-)
 _BLANK = "[___]"
-_SLOT = _rx(_TEXT_CONTROL.pattern + r"|<empty[ \t]*/?>(?:</empty>)?|\[[ \t]*_{2,}[ \t]*\]", re.IGNORECASE)
-_CONTROL = _rx(_SLOT.pattern + "|" + _INPUT.pattern, re.IGNORECASE)
+_CONTROL = _rx(_INPUT.pattern + r"|<empty[ \t]*/?>(?:</empty>)?|\[[ \t]*_{2,}[ \t]*\]", re.IGNORECASE)
+_TEXT_CONTROL = _rx(r'<input type="text" value="([^"<>]*)">')
+_SLOT = _rx(_TEXT_CONTROL.pattern + r"|\[___\]")
+_HIDDEN_STYLE = _rx(
+    r"\b(?:display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse)|opacity\s*:\s*0(?:\.0*)?\s*(?:;|$))", re.I
+)
 _TEXT_WRAPPER = _rx(r"</?(?:p|span|div|li|i|em|b|u|strong|sup)>", re.IGNORECASE)
 _ESCAPE = _rx(r"\\([!-/:-@\[-`{-~])")
 _IMAGE = _rx(r"!\[([^\]\n]*)\]\([^)\n]*\)")
@@ -206,24 +222,48 @@ def _entity(m: re.Match[str]) -> str:
 
 
 def _input_value(control: re.Match[str]) -> str:
-    return next((v for v in control.groups() if v), "")
+    return control[1] or ""
 
 
 def _canonical_control(m: re.Match[str]) -> str:
-    """Keep filled controls intact until the cell boundaries are known."""
+    """Parse attributes by name, keeping the visible value separate from the surrounding markup."""
     tag = m[0]
-    if not tag.lower().startswith("<input") or _TEXT_CONTROL.fullmatch(tag):
-        return tag if _input_value(m).strip() else _BLANK
-    # Only the attributes on the element define the option state. A
-    # value or a title can contain the words "checked" and "checkbox".
-    attrs = {k.lower(): (a or b or v).lower() for k, a, b, v in _ATTRIBUTE.findall(tag)}
-    if attrs.get("type") in ("checkbox", "radio"):
+    if not tag.lower().startswith("<input"):
+        return _BLANK
+    pairs = _ATTRIBUTE.findall(tag)
+    attrs = {k.lower(): a or b or v for k, a, b, v in pairs}
+    if len(attrs) != len(pairs) or "hidden" in attrs or _HIDDEN_STYLE.search(attrs.get("style", "")):
+        return " "
+    kind = attrs.get("type", "").lower()
+    if kind in ("checkbox", "radio"):
         return "[x]" if "checked" in attrs else "[ ]"
-    return tag
+    if kind not in ("text", "number", "tel", "email", "date") or _ATTRIBUTE.sub("", tag[6:]).strip(" \t\n/>"):
+        return " "
+    # Serialize one unambiguous token until cell boundaries are known.
+    # Entities inside an answer are decoded once, when reading the slot.
+    value = attrs.get("value", "").replace('"', "&quot;")
+    return f'<input type="text" value="{value}">' if value.strip() else _BLANK
+
+
+def _boxed_currency(text: str) -> str:
+    """An explicit currency and two cents boxes delimit one amount, including its sign."""
+    m = re.search(r"[$€£¥]([ \t\d.+,•·−\[\]_-]+)$", text.rstrip())
+    if not m:
+        return text
+    # Require individual digits throughout. Joining arbitrary groups
+    # here could turn a field number and an amount into a new amount.
+    body = re.sub(r"\[[ \t]*(\d?)[ \t]*\]", r" \1 ", m[1].replace(_BLANK, " ")).strip()
+    if not re.fullmatch(r"[+−-]?\s*\d(?:\s+\d)*\s*[.,·•]\s*\d\s+\d", body):
+        return text
+    amount = re.split(r"[.,·•]", "".join(body.split()))
+    whole, cents = amount
+    return text[: m.start(1)] + " " + whole + ("" if cents == "00" else "." + cents)
 
 
 def clean_text(text: str) -> str:
     """Markup-free text of one cell: entities, escapes, links, images, box notations, tags."""
+    if "<input" in text.lower():
+        text = _CONTROL.sub(_canonical_control, text)
     if "<" in text and _TEXT_CONTROL.search(text):
         controls = list(_SLOT.finditer(text))
         values = [_ENTITY.sub(_entity, _input_value(m)).strip() for m in controls]
@@ -375,10 +415,13 @@ class Out:
     def token_cell(self, index: int) -> Cell:
         return self.cells[self.tcell[index]]
 
-    def keys(self, indices: Sequence[int] | None = None) -> list[str]:
-        if indices is None:
-            return [t.key for t in self.toks]
-        return [self.toks[i].key for i in indices]
+    @cached_property
+    def token_keys(self) -> list[str]:
+        """Normalized words and marks in output order. Treat this index as read-only."""
+        return [t.key for t in self.toks]
+
+    def keys(self, indices: Sequence[int]) -> list[str]:
+        return [self.token_keys[i] for i in indices]
 
     def next_line(self, index: int) -> int:
         """Next non-table line with tokens or a fill marker. Stop at a table."""
@@ -420,6 +463,12 @@ class Out:
         """All positions exist and each owns its own answer."""
         return all(ci >= 0 and not self.cells[ci].merged for ci in row)
 
+    def rectangular(self, grid: list[list[int]], width: int | None = None, *, separate: bool = False) -> bool:
+        """All rows have the requested width and no gaps. Separate cells also exclude merged spans."""
+        if width is None:
+            width = len(grid[0]) if grid else 0
+        return all(len(row) == width and (self.independent(row) if separate else -1 not in row) for row in grid)
+
     def explicit_slot(self, cell: Cell, start: int, value: str) -> Reading | None:
         """A text slot needs a word or explicit blank. Punctuation and box marks are not blank answers."""
         reading = self.read(cell, start, start + len(value))
@@ -454,6 +503,10 @@ class Out:
                     lines.append(FieldLine(c, offset, text, indent))
                 start = end + 1
         return lines
+
+    @cached_property
+    def visible_cells(self) -> list[Cell]:
+        return [cell for cell in self.cells if cell.text.strip()]
 
     @cached_property
     def lines(self) -> tuple[tuple[int, Cell], ...]:
@@ -780,7 +833,7 @@ def read_output(
     tcell: list[int] = []
     for cell in cells:
         raw = cell.text
-        cell.text = clean_text(raw)
+        cell.text = _boxed_currency(clean_text(raw))
         if (
             cell.table < 0
             and "<span" in raw
@@ -1432,6 +1485,9 @@ def _signed_span(text: str, start: int, end: int, *, markdown_line: bool = False
     """Keep a numeric value's unary sign or accounting parentheses outside its word tokens."""
     if start < end and (text[start].isdigit() or _CURRENCY.match(text, start)):
         prefix = re.search(r"(?:[(+−-][ \t]*[$€£¥]?[ \t]*|[$€£¥][ \t]*[+−-][ \t]*)$", text[:start])
+        if prefix is None and re.fullmatch(r"\d+[.,]\d{2}", text[start:end]):
+            # A currency sign distinguishes a decimal amount from a punctuated ID.
+            prefix = re.search(r"[$€£¥][ \t]*$", text[:start])
         if prefix is not None:
             lead = prefix.group()
             # A spaced dash after caption prose is a separator. After a colon or

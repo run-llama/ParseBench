@@ -40,7 +40,7 @@ def _ordinal_date_blocks(ref: Reference, out: Out) -> dict[int, Reading | None]:
     if not groups:
         return {}
     hits: dict[int, Reading | None] = {}
-    cells = [c for c in out.cells if c.text.strip()]
+    cells = out.visible_cells
     for number, rows in groups.items():
         if len(rows) < 2 or set(rows) != set(range(1, len(rows) + 1)):
             continue
@@ -661,7 +661,7 @@ def _numbered_date_block(ref: Reference, out: Out, x: int) -> dict[int, Reading 
     hits = [
         c
         for c in out.cells
-        if c.text.strip().startswith(number) and [t.key for t in out.toks[c.first : c.first + len(caption)]] == caption
+        if c.text.strip().startswith(number) and out.token_keys[c.first : c.first + len(caption)] == caption
     ]
     if not hits:
         return {}
@@ -916,7 +916,7 @@ def _blank_date_guides(ref: Reference, out: Out) -> dict[int, Reading | None]:
         ends = [
             i + len(title) - 1
             for i, t in enumerate(out.toks)
-            if t.key == title[0] and [u.key for u in out.toks[i : i + len(title)]] == title
+            if t.key == title[0] and out.token_keys[i : i + len(title)] == title
         ]
         if len(ends) != 1:
             continue
@@ -1028,7 +1028,7 @@ def _anchored_years(ref: Reference, out: Out) -> dict[int, Reading | None]:
         anchor, title, units = map(word_keys, (loc.anchor, it.ctx, it.label))
         if len(anchor) < 3 or anchor[0] != loc.number or title[: len(anchor)] != anchor:
             continue
-        keys = out.keys()
+        keys = out.token_keys
         result[x] = None
         starts = [i for i, k in enumerate(keys) if k == loc.number and keys[i : i + len(anchor)] == anchor]
         if len(starts) != 1:
@@ -1127,7 +1127,7 @@ def _joint_signature_strips(ref: Reference, out: Out) -> dict[int, Reading | Non
         paper = word_keys(ref.page_text)
         printed = [code, *title, *stop]
         owners = [i for i, w in enumerate(paper) if w == code and paper[i : i + len(printed)] == printed]
-        words = out.keys()
+        words = out.token_keys
         hits = [i for i, w in enumerate(words) if w == title[0] and words[i : i + len(title)] == title]
         if not hits or len(owners) != 1:
             continue
@@ -1298,7 +1298,7 @@ def _single_dated_row(ref: Reference, out: Out) -> dict[int, Reading | None]:
         table = out.cells[following[0]].table
         if table >= 0:
             grid = out.grids[table]
-            if len(grid) != 3 or any(len(row) != 5 or -1 in row for row in grid):
+            if len(grid) != 3 or not out.rectangular(grid, 5):
                 continue
             top, units, body = grid
             if (
@@ -1329,7 +1329,7 @@ def _date_bands(ref: Reference, out: Out) -> dict[int, Reading | None]:
     if not dates:
         return {}
     result: dict[int, Reading | None] = {}
-    keys = out.keys()
+    keys = out.token_keys
     text = " " + " ".join(keys) + " "
     for grid in out.grids:
         if len(grid) != 2 or not grid[0] or len(grid[0]) != len(grid[1]) or len(grid[0]) % 3 or -1 in grid[0] + grid[1]:
@@ -1432,7 +1432,7 @@ def _repeated_date_grids(ref: Reference, out: Out) -> dict[int, Reading | None]:
             continue
         # A complete date may be placed on the line directly below a
         # named owner instead. Every owner needs one distinct heading.
-        cells = [c for c in out.cells if c.text.strip()]
+        cells = out.visible_cells
         captions = [i for i, c in enumerate(cells) if word_keys(c.text.partition(":")[0]) == word_keys(title)]
         if len(captions) != len(records):
             continue

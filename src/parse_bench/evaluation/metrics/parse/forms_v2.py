@@ -100,12 +100,12 @@ from .forms_v2_inputs import (  # noqa: F401
     _BLANK,
     _BLANK_MARK,
     _CJK,
+    _CONTROL,
     _LEAD_HINT,
     _OUTLINE_TICK,
     _PAREN,
     _PAREN_ALL,
     _ROW_COLUMN,
-    _SLOT,
     _SUPERSCRIPT,
     _WS_RUN,
     CHECKED,
@@ -136,11 +136,13 @@ from .forms_v2_inputs import (  # noqa: F401
     _weight,
     clean_text,
     forms_reference,
+    phrase_starts,
     read_output,
     record_slot,
     reference_from_rules,
     reference_from_tree,
     tokenize,
+    unique_match,
     word_keys,
 )
 from .forms_v2_options import (
@@ -627,7 +629,7 @@ def _section_field_captions(ref: Reference, out: Out) -> dict[int, Occ | None]:
             ):
                 continue
             fields.setdefault(x, []).append(Occ(x, c.first, end, 1.0))
-    return {x: hits[0] if len(hits) == 1 else None for x, hits in fields.items()}
+    return {x: unique_match(hits) for x, hits in fields.items()}
 
 
 def _local_rule_caption(label: str, out: Out, candidate: Occ, *, require_colon: bool = True) -> Occ | None:
@@ -838,7 +840,7 @@ def locate(ref: Reference, out: Out) -> tuple[list[Occ | None], list[bool]]:
                 continue
             if any(t.box for t in out.toks[j : j + 3]):
                 continue
-            labels = [t.key for t in out.toks[j : j + 3]]
+            labels = out.token_keys[j : j + 3]
             if len(set(labels)) != 3 or tuple(labels) not in triplets:
                 continue
             start = j + 3
@@ -1684,12 +1686,12 @@ def _conflicting_local_copy(ref: Reference, out: Out, it: Item, o: Occ, used: li
         if sum(item.ctx == it.ctx and item.label == it.label for item in ref.items) != 1:
             return ""
         heading = word_keys(it.ctx)
-        prefix = [t.key for t in out.toks[c.first : o.end + 1]]
+        prefix = out.token_keys[c.first : o.end + 1]
         if not heading or not heading[0].isdigit() or not "".join(prefix).startswith("".join(heading)):
             return ""
         if any(used[o.end + 1 : c.last + 1]) or any(t.box for t in out.toks[o.end + 1 : c.last + 1]):
             return ""
-        answer_keys = [t.key for t in out.toks[o.end + 1 : c.last + 1]]
+        answer_keys = out.token_keys[o.end + 1 : c.last + 1]
         for table in range(len(out.grids)):
             if table == c.table or (cell := out.cell_at(table, c.row, c.col)) < 0:
                 continue
@@ -1697,7 +1699,7 @@ def _conflicting_local_copy(ref: Reference, out: Out, it: Item, o: Occ, used: li
             end = other.first + len(prefix)
             if end > other.last or any(used[end - (o.end - o.start + 1) : other.last + 1]):
                 continue
-            if [t.key for t in out.toks[other.first : end]] != prefix:
+            if out.token_keys[other.first : end] != prefix:
                 continue
             tail = out.toks[end : other.last + 1]
             if not any(t.box for t in tail) and [t.key for t in tail] != answer_keys:
@@ -1847,7 +1849,7 @@ def _copies(ref: Reference, out: Out, x: int, placed: Occ, used: list[bool], occ
     if len(match) != 1 or len(heading) < 2:
         return copies
     # A second printing of the same block can genuinely contradict it.
-    tokens = out.keys()
+    tokens = out.token_keys
     if sum(tokens[j : j + len(heading)] == heading for j, k in enumerate(tokens) if k == heading[0]) != 1:
         return copies
     return [
@@ -1916,7 +1918,7 @@ def _repair_question_options(
                 choices = [q for q in per_item[x] if end < q.start < hi and q.q >= 1 and _standalone(out, q, True)]
                 current = occ[x]
                 if choices or (current and not end < current.start < hi):
-                    occ[x] = choices[0] if len(choices) == 1 else None
+                    occ[x] = unique_match(choices)
     used[:] = [False] * len(out.toks)
     for assigned in occ:
         if assigned is not None:
@@ -3092,7 +3094,7 @@ def _paragraph_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
         for x, it in enumerate(ref.items)
         if it.kind == "text" and not it.ctx and it.table < 0 and not it.location and len(it.label.split()) >= 8
     }
-    cells = [c for c in out.cells if c.text.strip()]
+    cells = out.visible_cells
     words = [plain(c.text) for c in cells]
     text = " ".join(words)
     result: dict[int, Reading | None] = {}
@@ -3541,7 +3543,7 @@ def _binary_details(ref: Reference, out: Out, occ: list[Occ | None]) -> dict[int
         if heading.table < 0 or heading.col or o.end != heading.last or _logical_cells(out, heading):
             continue
         title = word_keys(first.ctx) + it.label_words
-        keys = [t.key for t in out.toks[heading.first : heading.last + 1]]
+        keys = out.token_keys[heading.first : heading.last + 1]
         if (" " + " ".join(t.key for t in out.toks) + " ").count(" " + " ".join(title) + " ") != 1:
             continue
         if len(it.label_words) < 2 or keys[-len(title) :] != title or any(not w.isdigit() for w in keys[: -len(title)]):
@@ -3812,7 +3814,7 @@ def find_glyph(
     # ... Books ✓ Music ☐ Both ☐”. Require complete label/mark pairs.
     if not trailing and len(elems) >= 5 and len(elems) % 2 and elems[0][1] == 0 and elems[-1][0] == c.last:
         first = elems[0][0]
-        prompt = [t.key for t in out.toks[first + 1 : elems[1][0]]]
+        prompt = out.token_keys[first + 1 : elems[1][0]]
         if prompt[:3] == ["the", "appropriate", "box"] or prompt == ["in", "the", "appropriate", "box"]:
             trailing = all(
                 label[1] == 1 and glyph[1] == 0 and all(used[label[0] : glyph[0]])
@@ -4520,11 +4522,7 @@ def row_blocks(
                 vals = [(it.row, word_keys(it.value)) for it in ref.items if it.table == tid and it.value]
                 for orow in (o for r, o in enumerate(opens) if r not in bare):
                     keys = [k for c in grid[orow] for k in out.cells[c].words]
-                    hits = Counter(
-                        r
-                        for r, vk in vals
-                        if r not in starts and vk and any(keys[i : i + len(vk)] == vk for i in range(len(keys)))
-                    )
+                    hits = Counter(r for r, vk in vals if r not in starts and vk and phrase_starts(keys, vk))
                     top = hits.most_common(2)
                     if top and (len(top) == 1 or top[0][1] > top[1][1]):
                         starts[top[0][0]] = orow  # a tie leaves the copy unmapped
@@ -4605,7 +4603,7 @@ def _range_total(it: Item, out: Out) -> Reading | None:
         if c.last < c.first + len(caption):
             continue
         code = c.first + len(caption)
-        if [t.key for t in out.toks[c.first : code]] != caption:
+        if out.token_keys[c.first : code] != caption:
             continue
         tail = c.text[out.toks[code].start :]
         prefix = re.match(
@@ -4615,7 +4613,7 @@ def _range_total(it: Item, out: Out) -> Reading | None:
             start = out.toks[code].start + prefix.end()
             toks = [j for j in range(code, c.last + 1) if out.toks[j].start >= start]
             readings.append(Reading(toks, _strip(c.text[start:])))
-    return readings[0] if len(readings) == 1 else None
+    return unique_match(readings)
 
 
 def _calculation_rows(
@@ -5269,7 +5267,7 @@ def _repeated_id_reading(ref: Reference, out: Out, occ: list[Occ | None], x: int
         if any(out.toks[t].box for t in toks):
             return None
         matches.append(out.read_tokens(toks))
-    return matches[0] if len(matches) == 1 else None
+    return unique_match(matches)
 
 
 def _rule_subfield_reading(it: Item, out: Out) -> tuple[bool, Reading | None]:
@@ -5322,7 +5320,7 @@ def _rule_subfield_reading(it: Item, out: Out) -> tuple[bool, Reading | None]:
             toks = out.cells[following].word_tokens
             if toks and all(_isdigits(out.toks[t].key) for t in toks):
                 matches.append(out.read_tokens(toks))
-    return code and (numbered or bool(matches)), matches[0] if len(matches) == 1 else None
+    return code and (numbered or bool(matches)), unique_match(matches)
 
 
 def _numbered_choice_cell(label: str, out: Out) -> int | None:
@@ -5518,7 +5516,7 @@ def _coded_caption_mark(out: Out, items: list[Item], x: int, loc: FieldLocation,
                     and len(loc.number) <= 6
                     and loc.number.isdecimal()
                     and following[:1] == [str(int(loc.number) + 1)]
-                    and [t.key for t in out.toks[out.cells[end].first : out.cells[end].last + 1]] == following
+                    and out.token_keys[out.cells[end].first : out.cells[end].last + 1] == following
                 ):
                     if marked_copy or prior >= 0:
                         return -1
@@ -5543,11 +5541,11 @@ def _printed_box(out: Out, loc: FieldLocation, ref: Reference) -> int | None:
     caption search could otherwise steal the next branch's selection.
     """
     lo, hi = 0, len(out.toks)
-    keys = out.keys()
+    keys = out.token_keys
 
     def starts(label: str) -> list[int]:
         words = word_keys(label)
-        return [i for i in range(lo, hi - len(words) + 1) if words and keys[i : i + len(words)] == words]
+        return phrase_starts(keys, words, lo, hi)
 
     if loc.row:
         row = word_keys(loc.row)
@@ -6076,7 +6074,7 @@ def _inline_option_marks(
                 break
             mark = pos if leading else pos + len(option)
             first = pos + int(leading)
-            if first + len(option) > c.last + 1 or [t.key for t in out.toks[first : first + len(option)]] != option:
+            if first + len(option) > c.last + 1 or out.token_keys[first : first + len(option)] != option:
                 break
             if mark <= c.last and not out.toks[mark].box:
                 break
@@ -6089,14 +6087,12 @@ def _inline_option_marks(
                 if following is not None:
                     first = following.first
                     following_keys = [t.key for t in out.toks[first : following.last + 1] if not t.box]
-                    if out.toks[first].box or any(
-                        following_keys[i : i + len(options[-1])] == options[-1] for i in range(len(following_keys))
-                    ):
+                    if out.toks[first].box or phrase_starts(following_keys, options[-1]):
                         continue
                 if len(marks) < len(options):
                     marks.append(-1)
             matches.append(marks)
-    return matches[0] if len(matches) == 1 else None
+    return unique_match(matches)
 
 
 def _rating_mark(out: Out, c: Cell) -> int:
@@ -6320,11 +6316,7 @@ def _column_option_marks(ref: Reference, out: Out) -> dict[int, int]:
                     pos = cell.first
                     if x in options:
                         # Two named marks in one owner cell, for example Yes [ ] No [x].
-                        if (
-                            not words
-                            or words[0] != number
-                            or not any(words[j : j + len(expected)] == expected for j in range(1, len(words)))
-                        ):
+                        if not words or words[0] != number or not phrase_starts(words, expected, 1):
                             continue
                         ts = out.toks[cell.first : cell.last + 1]
                         if len(ts) == 4 and ts[1].box and ts[3].box and ts[0].key != ts[2].key:
@@ -6627,7 +6619,7 @@ def _question_grid_marks(ref: Reference, out: Out, claimed: list[bool]) -> dict[
 
     def cell_tokens(ci: int) -> tuple[str, ...]:
         cell = out.cells[ci]
-        return tuple(t.key for t in out.toks[cell.first : cell.last + 1])
+        return tuple(out.token_keys[cell.first : cell.last + 1])
 
     hits: dict[int, int] = {}
     for grid in out.grids:
@@ -6659,7 +6651,7 @@ def _question_grid_marks(ref: Reference, out: Out, claimed: list[bool]) -> dict[
         count = len(left)
         if not 3 <= count == len(right) <= 26 or count > len(pairs):
             continue
-        if any(len(row) != 2 or not out.independent(row) for row in left + right):
+        if not out.rectangular(left + right, 2, separate=True):
             continue
         if out.cells[left[-1][1]].last + 1 != out.cells[right[0][0]].first:
             continue
@@ -6759,7 +6751,7 @@ def _question_grid_marks(ref: Reference, out: Out, claimed: list[bool]) -> dict[
                     or keys != labels[0] + labels[1]
                     or re.findall(r"\d+\.\d+", cell.text) != [numbers[0] for numbers in codes]
                     or any(tokens.count(" " + " ".join(q) + " ") != 1 for q in pairs)
-                    or any(len(row) != col + 3 or -1 in row for row in grid)
+                    or not out.rectangular(grid, col + 3)
                 ):
                     continue
                 if all(
@@ -7111,7 +7103,7 @@ def _captioned_row_slot(out: Out, code: str, column: str, caption: str, header: 
             if not stub or label[-len(stub) :] != stub:
                 continue
             category = label[: -len(stub)]
-            if category and not any(band[i : i + len(category)] == category for i in range(len(band))):
+            if category and not phrase_starts(band, category):
                 continue
             cell = row[col]
             if out.cells[cell].merged or out.cells[row[0]].merged:
@@ -8018,7 +8010,7 @@ def _scoped_line_readings(ref: Reference, out: Out) -> dict[int, Reading | None]
         if candidates.keys() & siblings.keys():
             for owner, [x] in siblings.items():
                 readings = candidates.get(owner, [])
-                results[x] = readings[0] if len(readings) == 1 else None
+                results[x] = unique_match(readings)
 
     for x, reading in _paired_column_readings(ref, out, groups).items():
         record_slot(results, x, reading)
@@ -8106,11 +8098,7 @@ def _code_beside_group(it: Item, ref: Reference, out: Out) -> int | None:
     label = it.label_words
     if len(label) < 3 or it.ctx or not ref.page_text:
         return None
-    hits = [
-        j
-        for j, t in enumerate(out.toks)
-        if t.key == label[0] and [tok.key for tok in out.toks[j : j + len(label)]] == label
-    ]
+    hits = [j for j, t in enumerate(out.toks) if t.key == label[0] and out.token_keys[j : j + len(label)] == label]
     if len(hits) != 1:
         return None
     ci = out.tcell[hits[0]]
@@ -8508,16 +8496,16 @@ def _printed_continuation(out: Out, o: Occ, rd: Reading, form: str) -> Reading |
         and keys[0] in {"years", "months", "weeks", "days", "hours", "minutes"}
         and rd.toks[-1] == cell.last
         and re.fullmatch(r"\s*\[_{2,}\]\s*", cell.text[out.toks[cell.last].end :])
-        and " " + " ".join(t.key for t in out.toks[o.start : cell.last + 1]) + " " in form
+        and " " + " ".join(out.token_keys[o.start : cell.last + 1]) + " " in form
     ):
         return Reading([], "", exact=True)
     if len(keys) < 2 or keys[0] in DATE_UNITS or any(out.toks[j].box for j in rd.toks):
         return None
-    context = " " + " ".join(t.key for t in out.toks[max(o.start, o.end - 5) : o.end + 1]) + " "
+    context = " " + " ".join(out.token_keys[max(o.start, o.end - 5) : o.end + 1]) + " "
     # When a long caption ends with a phrase repeated by its instruction,
     # anchor on the full caption before looking for an inserted answer.
     if o.end - o.start >= 6 and form.count(context) > 1:
-        full = " " + " ".join(t.key for t in out.toks[o.start : o.end + 1]) + " "
+        full = " " + " ".join(out.token_keys[o.start : o.end + 1]) + " "
         if form.count(full) == 1:
             context = full
     # Some PDF text layers fuse spaces inside the caption or instruction.
@@ -8577,7 +8565,7 @@ def _unnumbered_subfields(ref: Reference, out: Out, occ: list[Occ | None], used:
             continue
         if not (m := re.fullmatch(r"(\d+)\.([b-y])\. (.+ .+)", it.label)):
             continue
-        cells = [c for c in out.cells if c.text.strip()]
+        cells = out.visible_cells
         headings = [j for j, c in enumerate(cells) if c.text.startswith("#") and word_keys(c.text) == word_keys(it.ctx)]
         if len(headings) != 1:
             continue
@@ -9444,8 +9432,7 @@ class _FieldBindings:
                     readings.extend(
                         rd
                         for rd in before
-                        if rd.toks[0] >= len(title)
-                        and [t.key for t in out.toks[rd.toks[0] - len(title) : rd.toks[0]]] == title
+                        if rd.toks[0] >= len(title) and out.token_keys[rd.toks[0] - len(title) : rd.toks[0]] == title
                     )
             else:
                 readings += before + read_inside(out, o, it.label, stop)
@@ -9575,8 +9562,8 @@ class _TextEvaluation:
         # and the remaining clause to be contiguous in the source.
         if rd.padding_only and o and o.q >= CLEAN_Q and ref.page_text:
             cell = out.token_cell(o.end)
-            caption_prefix = " " + " ".join(t.key for t in out.toks[o.start : o.end + 1]) + " "
-            clause = [t.key for t in out.toks[o.end + 1 : cell.last + 1]]
+            caption_prefix = " " + " ".join(out.token_keys[o.start : o.end + 1]) + " "
+            clause = out.token_keys[o.end + 1 : cell.last + 1]
             # A second column can interrupt a printed instruction
             # that quotes its own caption. Verify the whole first
             # column and the empty answer row below the merged cell.
@@ -9614,19 +9601,6 @@ class _TextEvaluation:
         """Remove only complete printed number frames. The original reading remains a candidate."""
         out = self.layout.out
         variants: list[_ReadingVariant] = []
-        # The token span of individual boxed digits drops leading
-        # punctuation, including minus signs. Read the complete
-        # currency suffix of the field before joining its digits.
-        if o and o.q == 1 and it.value and "][" in rd.text.replace(" ", "") and keys[-2:] == ["0", "0"]:
-            line = out.token_cell(o.end)
-            suffix = line.text[out.toks[o.end].end :]
-            if bracket := re.fullmatch(
-                r"\s*[$£€¥]\s*([−-]?)\s*(?:\[\s*\]\s*)*((?:\[\s*\d\s*\]\s*){2,})"
-                r"[.,•·]\s*(?:0\s+0|\[\s*0\s*\]\s*\[\s*0\s*\])\s*",
-                suffix,
-            ):
-                digits = "".join(word_keys(bracket[2]))
-                variants.append((rd, [digits], bracket[1] + digits))
         if self.repeated and o and it.value and len(keys) == 2 and keys[0] == "00" and keys[1].isdigit():
             c = out.token_cell(o.end)
             if (
@@ -10218,7 +10192,7 @@ def _id_near_caption(out: Out, o: Occ, want: str) -> bool:
     (``- [1a] **Wages**``, ``**1a Wages**``, ``1.10 TIN``), baked onto the first caption word, or right after it."""
     cell = out.tcell[o.start]
     for j in range(o.start - 1, max(out.cells[cell].first, o.start - 4) - 1, -1):
-        if out.toks[j].key == want or "".join(t.key for t in out.toks[j : o.start]) == want:
+        if out.toks[j].key == want or "".join(out.token_keys[j : o.start]) == want:
             return True
     first = out.toks[o.start].key
     if len(first) > len(want) and first.startswith(want):
@@ -10705,7 +10679,7 @@ def _paired_outlines(ref: Reference, text: str) -> str:
         if tuple(captions) not in pairs or (not split and line == parts[i]):
             continue
         phrase = word_keys(" ".join(captions))
-        if sum(words[j : j + len(phrase)] == phrase for j in range(len(words))) != pairs[tuple(captions)]:
+        if len(phrase_starts(words, phrase)) != pairs[tuple(captions)]:
             continue
         if split:
             line += " " + name.strip()
@@ -10763,7 +10737,7 @@ def score_forms(ref: Reference, output_markdown: str) -> FormsResult:
             )
     inline_labels = (
         _inline_control_labels(ref)
-        if _SLOT.search(output_markdown or "") or "<th>" in (output_markdown or "").lower()
+        if _CONTROL.search(output_markdown or "") or "<th>" in (output_markdown or "").lower()
         else None
     )
     binary = []

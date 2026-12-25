@@ -20,6 +20,7 @@ from .forms_v2_inputs import (
     _date_unit,
     _isdigits,
     _section_caption,
+    phrase_starts,
     record_slot,
     word_keys,
 )
@@ -310,8 +311,8 @@ def _dotted_row(ref: Reference, out: Out, start: int, label: list[str], count: i
     stops = [paper[j + 1] for j, line in enumerate(paper[:-1]) if line == label * count]
     if len(stops) != 1 or len(stops[0]) < 4:
         return []
-    words = out.keys()
-    starts = [i for i in range(start, len(words)) if words[i : i + len(label)] == label]
+    words = out.token_keys
+    starts = phrase_starts(words, label, start)
     if len(starts) != count:
         return []
     # Only the first heading of the following row delimits this one.
@@ -321,7 +322,7 @@ def _dotted_row(ref: Reference, out: Out, start: int, label: list[str], count: i
     repeated = unit >= 2 and boundary[:unit] * count == boundary
     if repeated:
         boundary = boundary[:unit]
-    ends = [i for i in range(starts[-1] + len(label), len(words)) if words[i : i + len(boundary)] == boundary]
+    ends = phrase_starts(words, boundary, starts[-1] + len(label))
     if len(ends) != (count if repeated else 1) or ends[0] - starts[0] > count * (len(label) + 4):
         return []
     readings: list[Reading | None] = []
@@ -381,7 +382,7 @@ def _repeated_caption_row(
             blanks: list[Reading | None] = []
             for a, b in bands:
                 cell = out.cells[row[a]]
-                keys = [t.key for t in out.toks[cell.first : cell.last + 1]]
+                keys = out.token_keys[cell.first : cell.last + 1]
                 empty = keys == label and all(not out.cells[ci].text.strip() for ci in row[a + 1 : b])
                 blanks.append(Reading([], "") if empty else None)
             return blanks
@@ -568,7 +569,7 @@ def _numbered_owner_inputs(ref: Reference, out: Out) -> dict[int, Reading | None
             if c.table >= 0:
                 continue
             keys = out.cells[ci].words
-            active |= any(keys[j : j + len(title)] == title for j in range(len(keys) - len(title) + 1))
+            active |= bool(phrase_starts(keys, title))
             if not active:
                 continue
             for hit in entry.finditer(c.text.replace("*", " ").replace(":", " ")):
@@ -618,7 +619,7 @@ def _anchored_text(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 continue
             start = c.first + bool(out.toks[c.first].box)
             first = start + len(title)
-            if first <= c.last + 1 and [t.key for t in out.toks[start:first]] == title:
+            if first <= c.last + 1 and out.token_keys[start:first] == title:
                 found.append((ci, first))
         if len(found) != 1:
             continue
@@ -758,9 +759,9 @@ def _anchored_text(ref: Reference, out: Out) -> dict[int, Reading | None]:
                         )
                     ):
                         continue
-                    if end <= line.last + 1 and [t.key for t in out.toks[pos:end]] == label:
+                    if end <= line.last + 1 and out.token_keys[pos:end] == label:
                         hits.append((j, end))
-                    elif end <= line.last and "".join(t.key for t in out.toks[pos : end + 1]) == "".join(label):
+                    elif end <= line.last and "".join(out.token_keys[pos : end + 1]) == "".join(label):
                         hits.append((j, end + 1))
             if _expanded_caption(out, hits, loc, it.label, ref.page_text):
                 ci, first = hits[loc.body_row - 1]
@@ -807,7 +808,7 @@ def _anchored_text(ref: Reference, out: Out) -> dict[int, Reading | None]:
                     if (
                         next_caption
                         and j - len(next_caption) + 1 >= first
-                        and [t.key for t in out.toks[j - len(next_caption) + 1 : j + 1]] == next_caption
+                        and out.token_keys[j - len(next_caption) + 1 : j + 1] == next_caption
                     ):
                         slot = j - len(next_caption) + 1
                     elif " " + " ".join([*label, out.toks[j].key]) + " " in (ref.printed_words):
@@ -860,9 +861,7 @@ def _anchored_text(ref: Reference, out: Out) -> dict[int, Reading | None]:
         last = c.last + 1
         end = len(c.text)
         if until:
-            stops = [
-                j for j in range(first, last - len(until) + 1) if [t.key for t in out.toks[j : j + len(until)]] == until
-            ]
+            stops = phrase_starts(out.token_keys, until, first, last)
             if len(stops) != 1:
                 continue
             last = stops[0]
@@ -1183,11 +1182,7 @@ def _segmented_record_ids(ref: Reference, out: Out) -> dict[int, Reading | None]
             continue
         for grid in out.grids:
             start = len(grid) - 2 * loc.body_rows
-            if (
-                not 1 <= loc.body_row <= loc.body_rows
-                or start < 2
-                or any(len(row) != loc.width or -1 in row for row in grid)
-            ):
+            if not 1 <= loc.body_row <= loc.body_rows or start < 2 or not out.rectangular(grid, loc.width):
                 continue
             col = loc.column - 1
             if out.cells[grid[0][0]].words != word_keys(loc.anchor) or out.cells[
@@ -1232,7 +1227,7 @@ def _compact_id_columns(ref: Reference, out: Out) -> dict[int, Reading | None]:
         for grid in out.grids:
             if len(grid) != p.body_rows + 1 or not 1 <= p.body_row < len(grid) or len(grid[0]) >= p.width:
                 continue
-            if any(len(row) != len(grid[0]) or -1 in row or not out.independent(row) for row in grid):
+            if not out.rectangular(grid, separate=True):
                 continue
             # Expand each code back to one printed column. All records must
             # have the same code positions, and each code must occur once.
@@ -1721,7 +1716,7 @@ def _anchored_lines(ref: Reference, out: Out) -> dict[int, Reading | None]:
                         and sibling_item.ctx == it.ctx
                         and sibling
                         and j + len(sibling) <= cell.last
-                        and [t.key for t in out.toks[j + 1 : j + 1 + len(sibling)]] == sibling
+                        and out.token_keys[j + 1 : j + 1 + len(sibling)] == sibling
                     )
                     if (numbered or adjacent) and re.fullmatch(r"\s*:\s*_{3,}\s*", tail):
                         results[x] = Reading([], "")
@@ -1951,7 +1946,7 @@ def _bounded_parts(
         if _BLANK_MARK.search(c.text[:end]):
             return missing
         tail = c.text[end:]
-        stops = [j for j in range(2, len(keys[i])) if keys[i][j : j + len(until)] == until]
+        stops = phrase_starts(keys[i], until, 2)
         if len(stops) == 1 and c.table < 0:
             tail = c.text[end : out.toks[c.first + stops[0]].start].rstrip(" |")
         elif c.table < 0:

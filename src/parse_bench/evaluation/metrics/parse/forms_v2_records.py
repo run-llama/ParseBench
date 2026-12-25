@@ -20,6 +20,7 @@ from .forms_v2_inputs import (
     _date_unit,
     _isdigits,
     _strip,
+    phrase_starts,
     record_slot,
     word_keys,
 )
@@ -315,7 +316,7 @@ def _continues_named_grid(out: Out, table: int, paper: str, counts: Counter[str]
     # consecutive row codes, with the subtitle in its printed position.
     numbers: list[int] = []
     for row in [*above[1:], *grid]:
-        if len(row) != len(grid[0]) or -1 in row or not out.independent(row):
+        if len(row) != len(grid[0]) or not out.independent(row):
             return False
         code = out.cells[row[0]].text.strip()
         if not re.fullmatch(r"[0-9]{2,4}", code) or counts[code] != 1:
@@ -427,7 +428,7 @@ def _ordered_grid_readings(ref: Reference, out: Out) -> dict[int, Reading | None
             # A continuation grid without column names must reproduce
             # every row of the same distinct caption sequence in every column.
             height = len(grid) - 1
-            if height < 2 or any(len(row) != width + 1 or -1 in row or not out.independent(row) for row in grid):
+            if height < 2 or not out.rectangular(grid, width + 1, separate=True):
                 continue
             labels = [out.cells[row[0]].words for row in grid[1:]]
             if not labels[0] or not labels[0][0].isdigit():
@@ -447,9 +448,7 @@ def _ordered_grid_readings(ref: Reference, out: Out) -> dict[int, Reading | None
             # The complete row stubs may follow the table. Require its
             # printed owner, headers, ordered stubs and closing subtitle.
             owner_keys = sections[table][1:]
-            if len(set(top)) != len(top) or any(
-                len(row) != len(top) or -1 in row or not out.independent(row) for row in grid
-            ):
+            if len(set(top)) != len(top) or not out.rectangular(grid, len(top), separate=True):
                 continue
             targets = {}
             sequence = [key for col in top for key in col]
@@ -706,7 +705,7 @@ def _paired_owner_readings(ref: Reference, out: Out) -> dict[int, Reading | None
     if len(owners) < 2:
         return {}
     results: dict[int, Reading | None] = {}
-    headings: list[tuple[str, ...]] = []
+    headings: list[tuple[tuple[str, ...], Cell]] = []
     rows: dict[tuple[int, ...], list[Reading | None]] = {}
     previous_heading = False
     for c in out.cells:
@@ -721,13 +720,14 @@ def _paired_owner_readings(ref: Reference, out: Out) -> dict[int, Reading | None
             if not previous_heading or name not in owners:
                 headings.clear()
             if name in owners:
-                headings.append(name)
+                headings.append((name, c))
             previous_heading = True
             continue
         previous_heading = False
         if len(headings) != 2:
             continue
-        common = owners[headings[0]].keys() & owners[headings[1]].keys()
+        left, right = (owners[key] for key, _ in headings)
+        common = left.keys() & right.keys()
         if not common:
             continue
         prefix, sep, body = c.text.partition(":")
@@ -745,7 +745,7 @@ def _paired_owner_readings(ref: Reference, out: Out) -> dict[int, Reading | None
             continue
         if names[0] != caption:
             names.append(caption[len(names[0]) + 1 :])
-        fields = [owners[key][k] for key in headings for k in names]
+        fields = [owner[k] for owner in (left, right) for k in names]
         if any(len(xs) != 1 for xs in fields):
             continue
         ids = tuple(x for [x] in fields)
@@ -753,7 +753,9 @@ def _paired_owner_readings(ref: Reference, out: Out) -> dict[int, Reading | None
         slots = list(re.compile(r"\S+").finditer(c.text, offset))
         if any(ref.items[x].location for x in ids):
             if len(ids) != 2 or any(
-                not (loc := ref.items[x].location) or loc.column != j + 2 or tuple(word_keys(loc.anchor)) != headings[j]
+                not (loc := ref.items[x].location)
+                or loc.column != j + 2
+                or word_keys(loc.anchor) != headings[j][1].words
                 for j, x in enumerate(ids)
             ):
                 continue
@@ -1184,7 +1186,7 @@ def _cjk_row_values(out: Out, number: str, title: str) -> list[Cell]:
                 values.append(out.cells[row[pos]])
 
     # Flattened rows keep all three components on consecutive nonempty lines.
-    lines = [c for c in out.cells if c.text.strip()]
+    lines = out.visible_cells
     for i, c in enumerate(lines[1:-1], 1):
         if c.table >= 0 or c.text.strip() != number:
             continue
@@ -1220,7 +1222,7 @@ def _repeated_row_ids(ref: Reference, out: Out) -> dict[int, Reading | None]:
         records = [[fields.get((i, title), []) for title in titles] for i in range(1, len(grid))]
         if any(len(xs) != 1 for row in records for xs in row):
             continue
-        if any(len(row) != len(titles) or not out.independent(row) for row in grid):
+        if not out.rectangular(grid, len(titles), separate=True):
             continue
         guides: dict[int, str] = {}
         for i, row in enumerate(grid[1:], 1):
@@ -1386,7 +1388,7 @@ def _record_grid_readings(ref: Reference, out: Out) -> dict[int, Reading | None]
             continue
         for grid in out.grids:
             depth = len(grid) - len(fields)
-            if depth not in (1, 2) or not grid[0] or any(len(row) != len(grid[0]) or -1 in row for row in grid):
+            if depth not in (1, 2) or not grid[0] or not out.rectangular(grid):
                 continue
             head = grid[0]
             # Require the local printed question. A page may start midway
@@ -1516,7 +1518,7 @@ def _continuation_areas(ref: Reference, out: Out) -> dict[int, Reading | None]:
         # Its sole entered value belongs to the first line only.
         if rows[0].table >= 0:
             grid = out.grids[rows[0].table]
-            if len(grid) != 2 or any(len(row) != 2 or not out.independent(row) for row in grid):
+            if len(grid) != 2 or not out.rectangular(grid, 2, separate=True):
                 continue
             head, (caption, answer) = grid
             stub = out.cells[caption].words
@@ -1957,7 +1959,7 @@ def _numbered_cell_fields(ref: Reference, out: Out) -> dict[int, Reading | None]
             continue
         starts = []
         for _, name in fields:
-            hits = [i for i in range(len(owner), len(keys)) if keys[i : i + len(name)] == name]
+            hits = phrase_starts(keys, name, len(owner))
             if len(hits) != 1:
                 break
             starts.append(hits[0])
@@ -1999,8 +2001,8 @@ def _checklist_row_inputs(ref: Reference, out: Out) -> dict[int, Reading | None]
         section = re.sub(r"^[A-Z]\d+ ", "", section)
         # Both neighboring stubs must survive. A second copy of this
         # caption could contradict an apparently empty answer.
-        tokens = out.keys()
-        starts = [j for j in range(len(tokens)) if tokens[j : j + len(caption)] == caption]
+        tokens = out.token_keys
+        starts = phrase_starts(tokens, caption)
         ci = next((out.tcell[j] for j in starts if out.token_cell(j).table >= 0), None)
         if ci is None:
             # A nested list can present the text answer independently
@@ -2102,7 +2104,7 @@ def _slash_pair(
     if not any(line.rstrip().endswith("/") and word_keys(line) == prefix for line in printed):
         return None
     tokens = tuple(t.key for t in out.toks)
-    hits = [j for j in range(len(tokens)) if tokens[j : j + len(owner)] == owner]
+    hits = phrase_starts(tokens, owner)
     if len(hits) != 1:
         return None
     ci = out.tcell[hits[0]]
@@ -2163,7 +2165,7 @@ def _slash_pair(
     else:
         second = word_keys(right)
     all_words = words + second
-    if any(all_words[j : j + len(title)] == title for j in range(len(prefix), len(all_words))):
+    if phrase_starts(all_words, title, len(prefix)):
         return None
     end = c.first + len(all_words)
     if tokens[c.first : end] != tuple(all_words):

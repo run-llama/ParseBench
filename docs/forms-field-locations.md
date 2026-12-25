@@ -97,6 +97,37 @@ Omitted and unchecked marks are neutral. A detached mark or incomplete
 caption may lack enough evidence to assign the claim. Keep the usual
 checkbox rule for every visible control.
 
+## Counting correct answers
+
+Use `result = score_forms(ref, markdown)`. The field index in
+`result.field_matches` points into `ref.items` and excludes anchors. Each
+scored field appears once, including a blank or an unchecked option.
+
+| Field match | Meaning |
+| --- | --- |
+| `True` | The scorer linked the answer to the field and accepted it. |
+| `False` | The scorer recorded a field error, including a missing answer. |
+| `None` | The output gave insufficient evidence to check this field individually. |
+
+`result.field_accuracy` divides the number of matches by the number of
+scored fields. For example, two matches, one error and one unresolved field
+give 2/4. The value is `None` when there are no scored fields. To pool pages,
+sum the three counts in `result.metadata()["field_counts"]` across pages,
+then divide the total matched count by the sum of all three totals.
+
+The published `result.score` still uses severity, coverage and grouping.
+A repeated omission can count once toward a severity limit while leaving
+several field errors. Extra fields, dropped printed IDs and table structure
+affect the page score separately. A value found somewhere in a flattened
+table can preserve content credit even when the row is unknown. That field
+stays unverified in the match count.
+
+For a new output format, start with the cells and tokens in
+`forms_v2_inputs.py`. Check the field and the text it owns before changing
+value comparison in `forms_v2_values.py`. The scoring policy in
+`forms_v2_score.py` takes the resulting field decisions and has no Markdown
+parser or provider configuration.
+
 ## Verifying a change
 
 1. Inspect the released PDF. A blank source template can explain a missing

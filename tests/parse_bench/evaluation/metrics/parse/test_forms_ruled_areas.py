@@ -85,13 +85,13 @@ def test_a_numbered_owner_record_can_wrap_or_lose_spaces_between_its_captions() 
 
 
 def test_a_caption_leader_does_not_consume_either_owner_input() -> None:
-    owners = ["Primary member", "Other member"]
+    owners = ["Primary member", "Other member (if applicable)"]
     items = [
         Item("text", owner + " — Town", location=FieldLocation(anchor=owner, row="Town", column=j, width=3))
         for j, owner in enumerate(owners, 2)
     ]
     ref = Reference(items, [], source="rules")
-    md = "**Primary member**\n\n**Other member**\n\nTown: [___] [___] [___]"
+    md = "**Primary member**\n\n**Other member (if applicable)**\n\nTown: [___] [___] [___]"
     assert score_forms(ref, md).score == 1
     assert score_forms(ref, md[:-6]).score == 1
     for j, bad in enumerate(("[___] Paris [___]", "[___] [___] Paris")):

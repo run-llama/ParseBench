@@ -581,3 +581,32 @@ def test_conflicting_duplicate_line_cannot_turn_other_codes_into_answers() -> No
     for copies in (middle + conflict, conflict + middle):
         assert charged(first + copies + last) == {1}
         assert charged(first + copies + last.replace("78.29", "1.12")) == {1, 2}
+
+
+def test_boxed_amount_after_a_numbered_caption_keeps_the_first_digit_and_the_decimal() -> None:
+    def grade(expected: str, amount: str) -> float:
+        ref = reference_from_rules(
+            [{"type": "form_field", "label": "7 Total costs (lines 2 to 6)", "value_type": "text", "value": expected}]
+        )
+        assert ref
+        return score_forms(ref, f"| 7 Total costs (lines 2 to 6) £ {amount} |").score
+
+    for marker in ("", "[___]", '<input type="text" size="1"/>'):
+        value = f"{marker} 1 {marker} 7 · {marker} 0 {marker} 0"
+        assert grade("17", value) == 1
+        assert grade("-17", "− " + value) == 1
+        for wrong in ("7", "-17", "1700", "171"):
+            assert grade(wrong, value) < 1
+        assert grade("17", value.replace("7", "8")) < 1
+        assert grade("17", "− " + value) < 1
+        fraction = f"{marker} 1 {marker} 7 · {marker} 3 {marker} 6"
+        assert grade("17.36", fraction) == 1
+        assert grade("1736", fraction) < 1
+        assert grade("17.36", fraction.replace("3", "7")) < 1
+    table = "<table><tr>\n<td>7 Total costs (lines 2 to 6)<br/>£ [  ] [1] [7] • [0] [0]</td>\n </tr></table>"
+    ref = reference_from_rules(
+        [{"type": "form_field", "label": "7 Total costs (lines 2 to 6)", "value_type": "text", "value": "17"}]
+    )
+    assert ref
+    assert score_forms(ref, table).score == 1
+    assert score_forms(ref, table.replace("[1]", "[2]")).score < 1

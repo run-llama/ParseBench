@@ -24,6 +24,7 @@ from .forms_v2_inputs import (
     Reference,
     _date_unit,
     _isdigits,
+    phrase_starts,
     record_slot,
     word_keys,
 )
@@ -171,10 +172,10 @@ def _question_explanations(ref: Reference, out: Out) -> dict[int, Reading | None
         numbers = re.findall(r"\b(\d+) " + re.escape(" ".join(nxt.label.split()[:4])) + r"\b", tail)
         if len(numbers) != 1:
             continue
-        keys = out.keys()
+        keys = out.token_keys
         title, example = word_keys(label), word_keys(note[1])
-        starts = [i for i in range(len(keys)) if keys[i : i + len(title)] == title]
-        stops = [i for i in range(len(keys)) if keys[i : i + len(following)] == following]
+        starts = phrase_starts(keys, title)
+        stops = phrase_starts(keys, following)
         if not starts or not stops or len(example) < 3 or len(title) < 3:
             continue
         a, b = starts[0] + len(title), stops[0] - 1
@@ -248,11 +249,7 @@ def _scoped_numbered_lines(ref: Reference, out: Out) -> dict[int, Reading | None
             prompt = words
             continue
         for x, owner, title, note in fields.get(prompt[0] if prompt else "", []):
-            if (
-                heading != owner
-                or words[: len(title)] != title
-                or not any(prompt[j : j + len(note)] == note for j in range(len(prompt)))
-            ):
+            if heading != owner or words[: len(title)] != title or not phrase_starts(prompt, note):
                 continue
             # Some tables repeat record titles as headings. Only skip
             # complete sequences so that conflicting answers remain visible.
@@ -488,7 +485,7 @@ def _printed_code_lines(ref: Reference, out: Out) -> dict[int, Reading | None]:
     # then the codes down a column. Require both neighbouring codes
     # at their original column and the exact printed caption above.
     if leading and ref.page_text:
-        lines = [c for c in out.cells if c.text.strip()]
+        lines = out.visible_cells
         amounts: dict[str, list[tuple[int, int]]] = {}
         for j, c in enumerate(lines):
             if c.table < 0 and (m := re.fullmatch(r"\s*(\d[A-Z]{2})\s+([-+−]?\d+)\s*", c.text)):
@@ -838,7 +835,7 @@ def _adjacent_subfields(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 continue
             caption = word_keys(owner)
             for _, c in out.lines:
-                if [t.key for t in out.toks[c.first : c.first + len(caption)]] != caption:
+                if out.token_keys[c.first : c.first + len(caption)] != caption:
                     continue
                 start = c.first + len(caption)
                 if start + 2 != c.last or any(not t.key.isalpha() for t in out.toks[start : c.last + 1]):
@@ -862,7 +859,7 @@ def _adjacent_subfields(ref: Reference, out: Out) -> dict[int, Reading | None]:
                     active = word_keys(re.sub(r"\s*\(\w\)\s*$", "", c.text)) == word_keys(b.ctx)
                 if not active or c.table >= 0 or c.last - c.first != len(keys) + 2:
                     continue
-                if [t.key for t in out.toks[c.first : c.last - 2]] != keys:
+                if out.token_keys[c.first : c.last - 2] != keys:
                     continue
                 if re.fullmatch(r"\d{1,2} \d{1,2} \d{4}", c.text[out.toks[c.last - 2].start :].strip()):
                     for index, t in zip((x, y, z), range(c.last - 2, c.last + 1), strict=True):
@@ -1022,7 +1019,7 @@ def _gutter_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
         reading = None
         if c.table >= 0:
             row = out.grids[c.table][c.row]
-            if len(row) not in (2, 3) or min(row) < 0 or i != len(words) or not out.independent(row):
+            if len(row) not in (2, 3) or i != len(words) or not out.independent(row):
                 continue
             code = out.cells[row[1]].text.strip()
             if len(row) == 3:
@@ -1277,7 +1274,7 @@ def _numbered_caption_conflicts(ref: Reference, out: Out) -> dict[int, Reading |
         for c in out.cells:
             if c.table >= 0 or c.last < c.first:
                 continue
-            keys = [t.key for t in out.toks[c.first : c.last + 1]]
+            keys = out.token_keys[c.first : c.last + 1]
             if loc.after:
                 if label[-1] not in keys:
                     continue
@@ -1510,7 +1507,7 @@ def _last_row_code(
         i
         for i in range(first, len(out.toks))
         if out.toks[i].key == until[0]
-        and [t.key for t in out.toks[i : i + len(until)]] == until
+        and out.token_keys[i : i + len(until)] == until
         and out.tcell[i] == out.tcell[i + len(until) - 1]
     ]
     if len(ends) != 1 or ends[0] <= first + 1:
@@ -1612,7 +1609,7 @@ def _bounded_blocks(ref: Reference, out: Out) -> dict[int, Reading | None]:
             t
             for t, tok in enumerate(out.toks)
             if tok.key == start[0]
-            and [v.key for v in out.toks[t : t + len(start)]] == start
+            and out.token_keys[t : t + len(start)] == start
             and out.tcell[t] == out.tcell[t + len(start) - 1]
         ]
         if len(hits) != 1:
@@ -1668,7 +1665,7 @@ def _bounded_blocks(ref: Reference, out: Out) -> dict[int, Reading | None]:
             c = out.cells[ci]
             if c.table >= 0:
                 tables.add(c.table)
-            boundary = [t.key for t in out.toks[j : j + len(stop)]] == stop and out.tcell[j + len(stop) - 1] == ci
+            boundary = out.token_keys[j : j + len(stop)] == stop and out.tcell[j + len(stop) - 1] == ci
             if len(tables) > 1 or out.toks[j].box:
                 break
             if (
@@ -1769,7 +1766,7 @@ def _detached_entry(ref: Reference, out: Out, prefix: list[str], end_keys: list[
         elif pos < cell.last and out.toks[pos + 1].box:
             pos += 2
         first_answer = pos + len(prefix)
-        if first_answer <= cell.last + 1 and [t.key for t in out.toks[pos:first_answer]] == prefix:
+        if first_answer <= cell.last + 1 and out.token_keys[pos:first_answer] == prefix:
             starts.append(first_answer)
     if len(starts) == len(ends) == 1 and starts[0] < ends[0]:
         entered = list(range(starts[0], ends[0]))
@@ -1836,7 +1833,7 @@ def _bounded_inputs(ref: Reference, out: Out) -> dict[int, Reading | None]:
                             result[x] = Reading(tokens, body)
                 continue
             first = c.first + len(prefix) - 1
-            if [t.key for t in out.toks[c.first : first + 1]] != prefix:
+            if out.token_keys[c.first : first + 1] != prefix:
                 continue
             stop = next((out.toks[j].start for j in range(first + 1, c.last + 1) if out.toks[j].box), len(c.text))
             end = c.text[:stop].rstrip()

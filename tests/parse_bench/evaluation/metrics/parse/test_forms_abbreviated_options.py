@@ -1,6 +1,6 @@
 """Printed question IDs keep adjacent choices and their trailing fields together."""
 
-from parse_bench.evaluation.metrics.parse.forms_v2 import reference_from_rules, score_forms
+from parse_bench.evaluation.metrics.parse.forms_v2 import reference_from_rules, render_reference, score_forms
 
 
 def test_repeated_subquestion_uses_its_part_for_each_option_and_trailing_slot() -> None:
@@ -91,3 +91,22 @@ def test_checked_option_is_bound_by_its_name_even_after_a_printed_prompt() -> No
     assert score_forms(ref, md.replace("[x] Red [ ] Green", "[ ] Red [x] Green")).score < 1
     assert score_forms(ref, md.replace("[ ] Blue", "")).score < 1
     assert score_forms(ref, md.replace("[ ] Blue", "[ ] Blue [x] Red")).score < 1
+
+
+def test_full_field_label_does_not_change_the_part_for_the_following_question() -> None:
+    ref = reference_from_rules(
+        [
+            {
+                "type": "form_field",
+                "label": [question, label] if label else f"Part 2. {question} Apt./Ste./Flr. Number",
+                "value_type": "checkbox" if label else "text",
+                "value": False if label else None,
+            }
+            for question in ("3.a.", "4.a.")
+            for label in ("Apt.", "Ste.", "Flr.", "")
+        ]
+    )
+    assert ref
+    md = render_reference(ref)
+    assert score_forms(ref, md).score == 1
+    assert score_forms(ref, md.replace("Number**:", "Number**: 105", 1)).score < 1

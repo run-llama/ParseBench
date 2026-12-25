@@ -241,3 +241,21 @@ def test_an_answer_next_to_a_rowspan_stays_with_its_own_caption() -> None:
     )
     assert score_forms(ref, md.format("")).score == 1
     assert [(e.item, e.kind) for e in score_forms(ref, md.format("770")).events] == [(3, "invented value")]
+
+
+def test_html_metadata_keeps_the_same_two_answers_and_cannot_supply_a_missing_value() -> None:
+    ref = Reference([Item("text", "Room", "B42"), Item("text", "Desk")], [], "rules")
+    md = (
+        'Room <input value="B42" type="text" size="4" id="r"/> '
+        'Desk <input data-value="D77" style="width: 9em" type="text">'
+    )
+    assert score_forms(ref, md).field_accuracy == 1
+    for wrong in (
+        md.replace("B42", "D77"),
+        md.replace('value="B42"', 'placeholder="B42"'),
+        md.replace('value="B42"', 'value="B42" hidden'),
+        md.replace('value="B42"', 'value="B42" value="D77"'),
+        md.replace('data-value="D77"', 'name="B42" value="D77"'),
+        md.replace('data-value="D77"', 'value="D77"').replace('value="B42"', 'name="B42"'),
+    ):
+        assert score_forms(ref, wrong).score < 1

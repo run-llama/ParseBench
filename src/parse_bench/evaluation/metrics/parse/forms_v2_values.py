@@ -520,9 +520,9 @@ def _compare_value(
     if blank_got:
         return Verdict("major", "value lost")
     ae, ag = _amount(expected or ""), _amount(got)
-    if ae is not None and ag is not None and not _isdigits(_strip(expected or "")):
-        # amounts compare as numbers: grouping, decimal style, currency and trailing zeros are format (a reference
-        # written as plain digits, an ID or an amount without its separators, keeps the comparison below)
+    if ae is not None and ag is not None and (_CURRENCY.match(got.lstrip()) or not _isdigits(_strip(expected or ""))):
+        # A currency sign disambiguates a numeric answer from an ID.
+        # Compare the amount before dropping punctuation from the tokens.
         if ae == ag or _decimal_kept(expected or "", got):
             return Verdict("ok", "")
         if "." in ae and "." not in ag and ae.split(".")[0] == ag:
