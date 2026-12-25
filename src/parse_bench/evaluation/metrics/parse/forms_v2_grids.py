@@ -2245,113 +2245,6 @@ def paired_record_answers(ref: Reference, out: Out) -> tuple[dict[int, Reading |
     return values, marks
 
 
-def part_answers(ref: Reference, out: Out) -> tuple[dict[int, Reading | None], dict[int, int]]:
-    """Bind continuation fields and checkbox labels within 'Part 2. 4.a.' question blocks."""
-    fields: dict[tuple[str, str], dict[int, str]] = {}
-    for x, it in ref.unpositioned:
-        if it.kind not in ("text", "box", "sig") or it.table >= 0 or it.group >= 0:
-            continue
-        if m := re.fullmatch(r"Part (\d+)\. (\d+\.(?:[A-Za-z]\.)?) (.+)", it.path):
-            fields.setdefault((m[1], m[2].casefold()), {})[x] = m[3]
-    if not fields or ref.source != "rules":
-        return {}, {}
-
-    # A new item or heading ends the previous question. Repeating an
-    # identifier makes both copies ambiguous, even if the labels agree.
-    blocks: dict[tuple[str, str], list[Cell]] = {}
-    contexts: dict[tuple[str, str], list[str]] = {}
-    part = ""
-    key = ("", "")
-    context: list[str] = []
-    for c in out.cells:
-        if c.table >= 0:
-            key = ("", "")
-        elif m := re.match(r"^[#* ]*Part (\d+)[.]\s*[*]*", c.text):
-            part = m[1]
-            context = []
-            key = ("", "")
-        elif not part or c.first > c.last:
-            continue
-        elif m := re.match(r"^[* ]*Section [A-Za-z][.]", c.text):
-            context = word_keys(c.text)
-            key = ("", "")
-        elif c.text.startswith("#"):
-            key = ("", "")
-        elif m := re.match(r"^[* ]*(\d+\.(?:[a-zA-Z]\.)?)[*]*(?:\s|$)", c.text):
-            key = (part, m[1].casefold())
-            if key in fields:
-                contexts[key] = context
-                blocks[key] = [] if key in blocks else [c]
-        elif key in blocks and blocks[key]:
-            blocks[key].append(c)
-
-    values: dict[int, Reading | None] = {}
-    marks = {}
-    for key, lines in blocks.items():
-        if not lines:
-            continue
-        group = fields[key]
-        options = {}
-        for x, title in group.items():
-            # The first option may carry the prompt as a parent in the rule.
-            name = title.removeprefix("— ").split(" — ")[-1]
-            label = tuple(word_keys(name))
-            if ref.items[x].kind == "box":
-                options[label] = x
-            elif ref.items[x].kind == "text" and len(group) >= 2 and len(label) >= 2 and name == title:
-                for c in lines[1:]:
-                    end = c.first + len(label) - 1
-                    if end > c.last or tuple(t.key for t in out.toks[c.first : end + 1]) != label:
-                        continue
-                    tail = c.text[out.toks[end].end :]
-                    # Allow printed parenthetical hints before an isolated value.
-                    m = re.fullmatch(
-                        r"\)?(?:\s*\((?:if applicable|if any|mm/dd/yyyy)\))?:?\s+"
-                        r"(\[_{2,}\]|[\w'’-]+|\d{1,2}/\d{1,2}/\d{4})\s*",
-                        tail,
-                        re.I,
-                    )
-                    if m:
-                        values[x] = None if x in values else out.read(c, out.toks[end].end + m.start(1))
-        if not options:
-            continue
-        first = lines[0]
-        ids = [t for c in lines for t in c.tokens if out.toks[t].box]
-        if len(options) == 1 and ids and ids[0] == first.first + len(word_keys(key[1])) and ids[0] <= first.last:
-            x = next(iter(options.values()))
-            caption = group[x]
-            if qualifier := re.match(r"^\((\w+)\) ", caption):
-                if qualifier[1].casefold() not in contexts[key]:
-                    continue
-                caption = caption[qualifier.end() :]
-            label = tuple(word_keys(caption.partition("...")[0]))
-            if (
-                len(label) >= 6
-                and ids[0] + len(label) <= first.last
-                and tuple(t.key for t in out.toks[ids[0] + 1 : ids[0] + 1 + len(label)]) == label
-            ):
-                marks[x] = ids[0]
-        elif len(options) >= 2 and len(ids) == len(options) == len(group):
-            # Require a printed prompt as well as a complete list. Short
-            # answers like Yes and No can repeat under adjacent questions.
-            prompts = {tuple(word_keys(s.split(" — ")[0])) for s in group.values() if " — " in s}
-            if len(prompts) != 1:
-                continue
-            prompt = next(iter(prompts))
-            head = tuple(t.key for t in out.toks[first.first : min(first.last + 1, ids[0])])
-            if not prompt or not any(head[i : i + len(prompt)] == prompt for i in range(len(head))):
-                continue
-            # A complete box-first list may wrap onto subsequent lines.
-            found = {}
-            for t in ids:
-                c = out.token_cell(t)
-                end = next((j for j in ids if t < j <= c.last), c.last + 1)
-                found[tuple(tok.key for tok in out.toks[t + 1 : end])] = t
-            if found.keys() == options.keys():
-                marks.update({x: found[name] for name, x in options.items()})
-    return values, marks
-
-
 def _anchored_grid_fields(ref: Reference, out: Out) -> dict[int, Reading | None]:
     """A named cell can hold multiple amounts, each between a printed caption and unit."""
     result: dict[int, Reading | None] = {}
@@ -2548,9 +2441,6 @@ def owner_grid_answers(ref: Reference, out: Out) -> tuple[dict[int, Reading | No
         if ref.source == "rules":
             left.update(_repeated_owner_columns(ref, out))
             left.update(_list_line_pairs(ref, out))
-        values, marks = part_answers(ref, out)
-        left.update(values)
-        right.update(marks)
         return left, right
     if ref.source != "rules":
         return {}, {}

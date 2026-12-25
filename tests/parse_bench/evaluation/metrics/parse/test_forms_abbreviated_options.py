@@ -51,3 +51,43 @@ def test_block_options_accept_both_mark_directions_only_with_complete_captions()
     assert score_forms(ref, md.replace("Res. [x] Com. [ ] Ind. [ ]", "Res. [ ] Com. [x] Ind. [ ]")).score < 1
     assert score_forms(ref, md.replace("[x] Com.", "[x] Res.")).score < 1
     assert score_forms(ref, md.replace("3. Delivery", "4. Delivery")).score < 1
+
+
+def test_numbered_choices_stay_with_their_owner_across_markdown_lines() -> None:
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": f"3. {owner} {name}", "value_type": "checkbox", "value": name == checked}
+            for owner, checked in [("Home address", "Unit"), ("Work address", "Desk")]
+            for name in ("Unit", "Desk", "Floor")
+        ]
+    )
+    assert ref
+    home = "- **Home address:**\n  - **3. Street:** High St\n    - ☒ Unit\n    - ☐ Desk\n    - ☐ Floor"
+    work = "### Work address\n3. Street: Main St\nUnit Desk Floor: [ ] [x] [ ]"
+    md = f"{home}\n{work}"
+    assert score_forms(ref, md).score == 1
+    for wrong in [
+        md.replace("☒ Unit", "☐ Unit"),
+        md.replace("☐ Desk", "☒ Desk"),
+        md.replace("☐ Desk", "☐ Yard"),
+        md.replace("☐ Floor", "4. ☐ Floor"),
+        md.replace("Home address", "Work address"),
+        md.replace("[ ] [x] [ ]", "[x] [ ] [ ]"),
+        md + "\n[x] Floor",
+    ]:
+        assert score_forms(ref, wrong).score < 1
+
+
+def test_checked_option_is_bound_by_its_name_even_after_a_printed_prompt() -> None:
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": f"2. {name}", "value_type": "checkbox", "value": name == "Red"}
+            for name in ("Red", "Green", "Blue")
+        ]
+    )
+    assert ref
+    md = "2. Colour: [x] Red [ ] Green [ ] Blue"
+    assert score_forms(ref, md).score == 1
+    assert score_forms(ref, md.replace("[x] Red [ ] Green", "[ ] Red [x] Green")).score < 1
+    assert score_forms(ref, md.replace("[ ] Blue", "")).score < 1
+    assert score_forms(ref, md.replace("[ ] Blue", "[ ] Blue [x] Red")).score < 1

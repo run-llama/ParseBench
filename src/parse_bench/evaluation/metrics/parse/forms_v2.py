@@ -146,8 +146,8 @@ from .forms_v2_inputs import (  # noqa: F401
 from .forms_v2_options import (
     _numbered_option_marks,
     _rating_header,
-    abbreviated_option_lines,
     circled_option_marks,
+    numbered_answers,
     option_identifiers,
     printed_option_marks,
     section_option_marks,
@@ -9189,7 +9189,7 @@ class _FieldBindings:
             occ[x] = None
 
         grid_answers, self.grid_marks = owner_grid_answers(ref, out)
-        line_answers, line_marks = abbreviated_option_lines(ref, out)
+        line_answers, line_marks = numbered_answers(ref, out)
         self.grid_marks.update(line_marks)
         details, detail_marks = option_identifiers(ref, out)
         line_answers.update(details)

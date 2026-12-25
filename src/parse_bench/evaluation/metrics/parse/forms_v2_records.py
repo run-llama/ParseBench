@@ -705,14 +705,13 @@ def _paired_owner_readings(ref: Reference, out: Out) -> dict[int, Reading | None
             owners.setdefault(owner_key, {}).setdefault(tuple(word_keys(p.row)), []).append(x)
     if len(owners) < 2:
         return {}
-    headings: list[Cell] = []
-    pair: list[dict[tuple[str, ...], list[int]]] = []
     results: dict[int, Reading | None] = {}
+    headings: list[tuple[str, ...]] = []
+    rows: dict[tuple[int, ...], list[Reading | None]] = {}
     previous_heading = False
     for c in out.cells:
         if c.section_break:
             headings.clear()
-            pair.clear()
             continue
         if not c.text.strip():
             continue
@@ -721,19 +720,17 @@ def _paired_owner_readings(ref: Reference, out: Out) -> dict[int, Reading | None
             name = tuple(word_keys(c.text.partition("(")[0]))
             if not previous_heading or name not in owners:
                 headings.clear()
-                pair.clear()
             if name in owners:
-                headings.append(c)
-                pair.append(owners[name])
+                headings.append(name)
             previous_heading = True
             continue
         previous_heading = False
-        if len(pair) != 2 or pair[0] is pair[1]:
+        if len(headings) != 2:
             continue
-        common = pair[0].keys() & pair[1].keys()
+        common = owners[headings[0]].keys() & owners[headings[1]].keys()
         if not common:
             continue
-        prefix, sep, body = c.text.rpartition(":")
+        prefix, sep, body = c.text.partition(":")
         if not sep:
             if not (tail := re.search(r"(?:\s+(?:\[_{2,}\]|[-+−]?\d+)){2,}\s*$", c.text)):
                 continue
@@ -748,14 +745,15 @@ def _paired_owner_readings(ref: Reference, out: Out) -> dict[int, Reading | None
             continue
         if names[0] != caption:
             names.append(caption[len(names[0]) + 1 :])
-        fields = [owner[k] for owner in pair for k in names]
+        fields = [owners[key][k] for key in headings for k in names]
         if any(len(xs) != 1 for xs in fields):
             continue
-        ids = [x for [x] in fields]
-        slots = list(re.compile(r"\S+").finditer(c.text, len(c.text) - len(body)))
+        ids = tuple(x for [x] in fields)
+        offset = len(c.text) - len(body)
+        slots = list(re.compile(r"\S+").finditer(c.text, offset))
         if any(ref.items[x].location for x in ids):
             if len(ids) != 2 or any(
-                not (loc := ref.items[x].location) or loc.column != j + 2 or word_keys(loc.anchor) != headings[j].words
+                not (loc := ref.items[x].location) or loc.column != j + 2 or tuple(word_keys(loc.anchor)) != headings[j]
                 for j, x in enumerate(ids)
             ):
                 continue
@@ -764,13 +762,24 @@ def _paired_owner_readings(ref: Reference, out: Out) -> dict[int, Reading | None
                 slots = slots[1:]
             if not any(_BLANK_MARK.fullmatch(m[0]) for m in slots):
                 slots = []
-        elif not all(re.fullmatch(r"\[_{2,}\]|[-+−]?\d+", m[0]) for m in slots):
+        elif (
+            sep
+            and len(names) == 1
+            and (
+                len(slots) != 2
+                or not all(_BLANK_MARK.fullmatch(m[0]) or re.fullmatch(r"[-+−]?\d+", m[0]) for m in slots)
+            )
+        ):
+            # An echoed label supplies one entry per occurrence, including
+            # when a line break separates the two owners.
+            for piece in body.split(prefix + ":"):
+                rows.setdefault(ids, []).append(out.explicit_slot(c, offset, piece) if ":" not in piece else None)
+                offset += len(piece) + len(prefix) + 1
             continue
-        if len(slots) != len(ids):
-            results.update(dict.fromkeys(ids))
-            continue
-        for x, m in zip(ids, slots, strict=True):
-            record_slot(results, x, out.read(c, m.start(), m.end()))
+        rows.setdefault(ids, []).extend(out.read(c, m.start(), m.end()) for m in slots)
+    for indices, entries in rows.items():
+        for j, x in enumerate(indices):
+            record_slot(results, x, entries[j] if len(entries) == len(indices) else None)
     return results
 
 
