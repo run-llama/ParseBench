@@ -3352,6 +3352,12 @@ def read_inside(out: Out, occ: Occ, label: str, stop: list[bool]) -> list[Readin
         _, hits = _window_hits(phrase, [_weight(k) for k in phrase], keys)
         gap = [occ.start + j for j in range(len(keys)) if j not in hits]
         if gap and gap[-1] - gap[0] == len(gap) - 1 and not any(out.toks[t].box for t in gap):
+            # A complete one-line field can contain two copies with
+            # conflicting digits. Neither response can settle the conflict.
+            if first == last and rest and (occ.start, rest[-1]) == (out.cells[first].first, out.cells[first].last):
+                inner, tail = out.span(gap), out.span(rest)
+                if len(hits) == len(full) and inner != tail and re.split(r"\d+", inner) == re.split(r"\d+", tail):
+                    return [Reading(gap + rest, inner + " | " + tail, contradicted=True)]
             cands.append(Reading(gap, out.span(gap), before=True))
             if below and all(out.tcell[t] not in (first, last) for t in gap):
                 # a value split over the lines of its caption: "Area code" / "(842)" / "Phone (other)" / "555-8508"
@@ -8596,21 +8602,38 @@ def _unnumbered_subfields(ref: Reference, out: Out, occ: list[Occ | None], used:
 
 
 def _captioned_pairs(ref: Reference, out: Out, occ: list[Occ | None]) -> dict[int, Reading]:
-    """Two side-by-side slots above their captions retain both em-space dividers."""
+    """Bind both slots together, before comparing either value."""
     result: dict[int, Reading] = {}
-    if not any(c.table >= 0 and "\u2003" in c.text for c in out.cells):
-        return result
-    for x in range(len(occ) - 1):
-        a, b = occ[x : x + 2]
-        if a is None or b is None or a.end + 1 != b.start or out.tcell[a.start] != out.tcell[b.end]:
+    for x, (a, b) in enumerate(zip(occ, occ[1:], strict=False)):
+        if a is None or b is None or out.tcell[a.start] != out.tcell[b.end]:
             continue
         cell = out.token_cell(a.start)
-        if cell.table < 0 or b.end != cell.last or cell.text.count("\u2003") != 2:
-            continue
         first, second = ref.items[x : x + 2]
+        if first.kind != "text" or second.kind != "text" or b.end != cell.last:
+            continue
+        # "Sizes: 2 large 3 small" places the first quantity inside
+        # the full caption and the second immediately before its own.
+        if a.start == cell.first and a.end + 2 == b.start and cell.table < 0:
+            owner, sep, left = first.label.rpartition(": ")
+            if not sep or not left:
+                continue
+            right = second.label.removeprefix(owner + sep)
+            i, j = a.start + len(word_keys(owner)), b.start - 1
+            if (
+                i < j - 1
+                and out.keys(range(a.start, i)) == word_keys(owner)
+                and out.keys(range(i + 1, j)) == word_keys(left)
+                and out.keys(range(b.start, b.end + 1)) == word_keys(right)
+                and out.toks[i].key.isdigit()
+                and out.toks[j].key.isdigit()
+            ):
+                result[x], result[x + 1] = out.read_tokens([i]), out.read_tokens([j])
+            continue
+        if cell.table < 0 or a.end + 1 != b.start or cell.text.count("\u2003") != 2:
+            continue
         owner, _, left = first.path.rpartition(" — ")
         other, _, right = second.path.rpartition(" — ")
-        if first.kind != "text" or second.kind != "text" or not owner or owner != other:
+        if not owner or owner != other:
             continue
         labels = cell.text[out.toks[a.start].start :].split("\u2003")
         values = cell.text[: out.toks[a.start].start].split("\u2003")

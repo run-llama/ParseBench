@@ -255,8 +255,7 @@ def _boxed_currency(text: str) -> str:
     body = re.sub(r"\[[ \t]*(\d?)[ \t]*\]", r" \1 ", m[1].replace(_BLANK, " ")).strip()
     if not re.fullmatch(r"[+−-]?\s*\d(?:\s+\d)*\s*[.,·•]\s*\d\s+\d", body):
         return text
-    amount = re.split(r"[.,·•]", "".join(body.split()))
-    whole, cents = amount
+    whole, cents = re.split(r"[.,·•]", "".join(body.split()))
     return text[: m.start(1)] + " " + whole + ("" if cents == "00" else "." + cents)
 
 
@@ -269,15 +268,10 @@ def clean_text(text: str) -> str:
         values = [_ENTITY.sub(_entity, _input_value(m)).strip() for m in controls]
         left, right = text[: controls[0].start()], text[controls[-1].end() :]
         gaps = [text[a.end() : b.start()] for a, b in zip(controls, controls[1:], strict=False)]
-        # Keep literal markup in an answer as data. Adjacent controls
-        # can form one entry only when their boundaries are explicit.
-        # Values embedded in a sentence keep their place. Require
-        # printed words after each control so a competing second
-        # answer cannot be discarded as part of a wrapped caption.
-        if (
-            not gaps
-            or (len(gaps) == 1 and gaps[0].strip() == "@")
-            or all(any(c.isalpha() for c in _TAG.sub("", part)) for part in [*gaps, right])
+        # Keep controls separated by printed words in their original
+        # order. A value inside a quoted attribute is data, not markup.
+        if (len(gaps) == 1 and gaps[0].strip() == "@") or all(
+            any(c.isalpha() for c in _TAG.sub("", part)) for part in gaps
         ):
             parts = [clean_text(left), values[0] or _BLANK]
             for gap, value in zip(gaps, values[1:], strict=True):
@@ -581,6 +575,62 @@ def _html_rows(inner: str) -> list[list[str]]:
     return rows
 
 
+def _inline_fields(line: str, labels: dict[str, set[str]] | None) -> list[str]:
+    """Keep edits to one captioned response inside its own column."""
+    if not labels or not (controls := list(_SLOT.finditer(line))):
+        return [line]
+
+    def printed(names: list[str]) -> bool:
+        return all(left and left in labels.get(right, ()) for left, right in zip(names, names[1:], strict=False))
+
+    # Wide gaps delimit columns only with the same sequence of labels on
+    # paper. A response can be a control or text after the printed title.
+    columns = re.split(r"[ \t]{2,}", line.strip())
+    if len(columns) >= max(2, len(controls)) and "|" not in line:
+        names = [" ".join(word_keys(_SLOT.sub("", col))) for col in columns]
+        if printed(names) or printed(
+            [name if _SLOT.search(col) else name.rpartition(" ")[0] for name, col in zip(names, columns, strict=True)]
+        ):
+            return columns
+    # Otherwise each boundary needs a distinct control and caption.
+    if len(controls) < 2:
+        return [line]
+    starts = [0] + [m.end() for m in controls]
+    parts = [_TEXT_WRAPPER.sub("", line[pos : m.start()]) for pos, m in zip(starts[:-1], controls, strict=True)]
+    if _TEXT_WRAPPER.sub("", line[starts[-1] :]).strip() or any("<" in part for part in parts):
+        return [line]
+    before, *gaps = parts
+    captions = [" ".join(word_keys(part)) for part in parts]
+    values = [_input_value(m).strip() for m in controls]
+    if len(controls) > 2 and any(not g.rstrip().endswith(":") for g in gaps):
+        # A series of empty slots can have its units printed after them.
+        separate = any(values) and printed(captions)
+    else:
+        separate = all(
+            any(not prev or (" " + left).endswith(" " + prev) for prev in labels.get(right, ()))
+            for left, right in zip(captions, captions[1:], strict=False)
+        )
+    if not any(values):
+        # Codes and date units often separate parts of one answer.
+        separate &= len(set(captions)) == len(captions) and all(
+            any(w.isalpha() and w not in DATE_UNITS for w in cap.split()) for cap in captions[1:]
+        )
+    elif len(controls) == 2:
+        # Two controls interrupting one exact caption belong to a
+        # single field. Keep both values so neither can hide the other.
+        if not separate and captions[1] and "" in labels.get(" ".join(captions), ()):
+            answer = " ".join(v for v in values if v)
+            return [" ".join([*parts, f'<input type="text" value="{answer}">'])]
+        if not before.strip() and not gaps[0].strip():
+            right = " ".join(word_keys(values[1]))
+            separate |= any("" in owners and right.startswith(label + " ") for label, owners in labels.items())
+            separate |= bool(gaps[0]) and all(values)
+    if not separate:
+        return [line]
+    starts[-1] = len(line)
+    return [line[a:b] for a, b in zip(starts, starts[1:], strict=False)]
+
+
 def read_output(
     md: str,
     shared_heads: frozenset[tuple[str, ...]] = frozenset(),
@@ -784,50 +834,9 @@ def read_output(
                 continue
         if _strip(line):
             open_head = []
-        # A conjunction or correction between controls can describe two
-        # competing answers. Split only at another field caption.
-        if inline_labels and len(controls := list(_SLOT.finditer(line))) >= 2:
-            before = _TEXT_WRAPPER.sub("", line[: controls[0].start()])
-            gaps = [
-                _TEXT_WRAPPER.sub("", line[a.end() : b.start()]) for a, b in zip(controls, controls[1:], strict=False)
-            ]
-            after = _TEXT_WRAPPER.sub("", line[controls[-1].end() :])
-            labels = inline_labels
-            captions = [" ".join(word_keys(part)) for part in [before, *gaps]]
-            separate = all(
-                any(not prev or (" " + left).endswith(" " + prev) for prev in labels.get(right, ()))
-                for left, right in zip(captions, captions[1:], strict=False)
-            )
-            if len(controls) > 2:
-                separate &= all(gap.rstrip().endswith(":") for gap in gaps)
-            if not any(_input_value(m).strip() for m in controls):
-                # Field codes and date units often separate parts of one answer.
-                separate &= len(set(captions)) == len(captions) and all(
-                    any(w.isalpha() and w not in DATE_UNITS for w in cap.split()) for cap in captions[1:]
-                )
-            elif len(controls) == 2:
-                # A line break in a single prompt can also appear as a
-                # spare empty control after the end of the caption.
-                separate |= (
-                    bool(captions[1])
-                    and not _input_value(controls[1]).strip()
-                    and "" in labels.get(" ".join(captions), ())
-                )
-                # A preceding control must not erase a separately captioned
-                # answer inside the second control on the same line.
-                if not before.strip() and not gaps[0].strip():
-                    right = " ".join(word_keys(_input_value(controls[1])))
-                    separate |= any("" in owners and right.startswith(label + " ") for label, owners in labels.items())
-                    separate |= bool(gaps[0]) and all(_input_value(m).strip() for m in controls)
-            if separate and "<" not in before and all("<" not in g for g in gaps) and not after.strip():
-                pos = 0
-                for m in controls[:-1]:
-                    cells.append(Cell(text=line[pos : m.end()], line=line_no))
-                    line_no += 1
-                    pos = m.end()
-                line = line[pos:]
-        cells.append(Cell(text=line, line=line_no))
-        line_no += 1
+        for entry in _inline_fields(line, inline_labels):
+            cells.append(Cell(text=entry, line=line_no))
+            line_no += 1
         i += 1
     toks: list[Tok] = []
     tcell: list[int] = []

@@ -259,3 +259,45 @@ def test_html_metadata_keeps_the_same_two_answers_and_cannot_supply_a_missing_va
         md.replace('data-value="D77"', 'value="D77"').replace('value="B42"', 'name="B42"'),
     ):
         assert score_forms(ref, wrong).score < 1
+
+
+def test_each_printed_column_retains_its_own_answer_under_a_numbered_prompt() -> None:
+    labels = ["Origin locality", "District", "Station code"]
+    heading = "Part 4. Transit\n3. Departure\n"
+    ref = Reference(
+        [Item("text", "Part 4. 3. " + name) for name in labels],
+        [],
+        "rules",
+        page_text=heading + "  ".join(labels),
+    )
+    fields = [name + " [___]" for name in labels]
+    md = heading + "  ".join(fields)
+    assert score_forms(ref, md).field_accuracy == 1
+    for i, label in enumerate(labels):
+        for value in ("87219", '<input type="text" value="87219">'):
+            changed = score_forms(ref, md.replace(fields[i], label + " " + value))
+            assert [(e.item, e.kind) for e in changed.events] == [(i, "invented value")]
+    removed = score_forms(ref, md.replace("  " + fields[-1], ""))
+    assert [e.item for e in removed.events] == [2]
+
+
+def test_conflicting_entries_inside_and_after_the_same_caption_fail_in_either_order() -> None:
+    ref = Reference([Item("text", "3.a. Street Number and Name", "11 Square")], [], "rules")
+    assert score_forms(ref, "3.a. Street Number 11 Square and Name").score == 1
+    for first, second in [("11 Square", "22 Square"), ("22 Square", "11 Square")]:
+        for first_value, last_value in [
+            (first, second),
+            (f'<input type="text" value="{first}">', f'<input type="text" value="{second}">'),
+        ]:
+            line = f"3.a. Street Number {first_value} and Name {last_value}"
+            assert score_forms(ref, line).field_matches == {0: False}
+
+
+def test_a_quantity_before_each_caption_cannot_be_borrowed_by_the_other_caption() -> None:
+    ref = Reference([Item("text", "Facilities: Mirrors", "3"), Item("text", "Facilities: Doors", "8")], [], "rules")
+    line = "Facilities: 3 Mirrors 8 Doors"
+    assert score_forms(ref, line).field_accuracy == 1
+    assert score_forms(ref, line.replace("3", "8")).field_matches == {0: False, 1: True}
+    swapped = score_forms(ref, "Facilities: 8 Mirrors 3 Doors")
+    assert swapped.field_matches == {0: False, 1: False}
+    assert [s["reading"] for s in swapped.states] == ["8", "3"]

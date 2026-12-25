@@ -437,7 +437,7 @@ def _part_readings(
             label = tuple(word_keys(name))
             if ref.items[x].kind == "box":
                 options[label] = x
-            elif ref.items[x].kind == "text" and len(group) >= 2 and len(label) >= 2 and name == title:
+            elif ref.items[x].kind == "text" and len(group) >= 2 and label and name == title:
                 for c in lines[1:]:
                     end = c.first + len(label) - 1
                     if end > c.last or tuple(out.token_keys[c.first : end + 1]) != label:
