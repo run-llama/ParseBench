@@ -12,23 +12,47 @@ from collections import Counter
 from dataclasses import replace
 from itertools import pairwise
 
-from .forms_v2 import (
+from .forms_v2_inputs import (
     _BLANK_MARK,
     Cell,
     FieldLocation,
     Out,
     Reading,
     Reference,
-    _cell_tokens,
     _date_unit,
-    _grid_cell,
-    _header_path,
-    _is_blank,
     _isdigits,
-    _question_grid_id,
-    _span_text,
     word_keys,
 )
+from .forms_v2_values import _is_blank
+
+
+def _question_grid_id(out: Out, first: int) -> str:
+    # One instruction can intervene. A different question, heading
+    # or preceding table terminates the search for the printed number.
+    preceding = [c for c in out.cells[:first] if c.last >= c.first][-2:]
+    for c in reversed(preceding):
+        if c.table >= 0:
+            break
+        number = re.match(r"^(?:#{1,6}\s+)?(?:\*\*)?([0-9]{1,3})[.)]?(?:\*\*)?\s+", c.text)
+        if number:
+            return number[1]
+        if c.text.startswith("#"):
+            break
+    return ""
+
+
+def _header_path(out: Out, grid: list[list[int]], row: int, col: int) -> list[list[str]]:
+    """Read the printed path above one column, resolving its horizontal header bands."""
+    path = []
+    for cells in grid[:row]:
+        if col >= len(cells) or cells[col] < 0:
+            continue
+        left = col
+        while left and cells[left] >= 0 and out.cells[cells[left]].colspanned:
+            left -= 1
+        if cells[left] >= 0 and (keys := out.cells[cells[left]].words):
+            path.append(keys)
+    return path
 
 
 def legend_slots(ref: Reference, out: Out) -> dict[int, tuple[int, int]]:
@@ -763,7 +787,7 @@ def _named_row_cell(ref: Reference, out: Out, loc: FieldLocation) -> int | None:
             return -1
     for ci in body:
         cell = out.cells[ci]
-        below = _grid_cell(out, cell.table, cell.row + 1, cell.col)
+        below = out.cell_at(cell.table, cell.row + 1, cell.col)
         if below >= 0 and out.cells[below].rowspanned:
             return -1
     # A summary label can span the initial columns. For the answer
@@ -1392,7 +1416,7 @@ def _tiered_single_row(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 if x in result or out.cells[ci].merged or c.marks:
                     result[x] = None
                 else:
-                    result[x] = Reading(_cell_tokens(out, ci), c.text)
+                    result[x] = Reading(out.cells[ci].word_tokens, c.text)
     return result
 
 
@@ -1448,7 +1472,7 @@ def _split_record_rows(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 if any(t.box for ci in cells for t in out.toks[out.cells[ci].first : out.cells[ci].last + 1]):
                     result[x] = None
                     continue
-                tokens = [t for ci in cells for t in _cell_tokens(out, ci)]
+                tokens = [t for ci in cells for t in out.cells[ci].word_tokens]
                 result[x] = Reading(tokens, " ".join(out.cells[ci].text.strip() for ci in cells).strip())
     return result
 
@@ -1494,8 +1518,8 @@ def _ordinal_table_readings(ref: Reference, out: Out) -> dict[int, Reading | Non
             if out.cells[ci].merged or not headers:
                 continue
             if not keys or keys == headers[-1]:
-                tokens = _cell_tokens(out, ci)
-                results[x] = Reading(tokens, _span_text(out, tokens))
+                tokens = out.cells[ci].word_tokens
+                results[x] = out.read_tokens(tokens)
             elif field and len(keys) > 1:
                 # Two explicitly named entries can share one numbered cell.
                 text = out.cells[ci].text
@@ -1508,7 +1532,7 @@ def _ordinal_table_readings(ref: Reference, out: Out) -> dict[int, Reading | Non
                     if not name or width < 1 or keys != headers[-1][:width] + name:
                         continue
                     a, b = pair.span(j + 1)
-                    tokens = [t for t in _cell_tokens(out, ci) if a <= out.toks[t].start < b]
+                    tokens = [t for t in out.cells[ci].word_tokens if a <= out.toks[t].start < b]
                     results[x] = Reading(tokens, pair[j + 1])
     return results
 
@@ -1572,8 +1596,8 @@ def _indexed_records(ref: Reference, out: Out) -> tuple[dict[int, Reading | None
                 fields = [x for x in rows[num] if ref.items[x].kind == "text" and captions[x] in (title, short)]
                 if len(fields) == 1:
                     x = fields[0]
-                    ts = _cell_tokens(out, target)
-                    values[x] = Reading(ts, _span_text(out, ts)) if x not in values else None
+                    ts = out.cells[target].word_tokens
+                    values[x] = out.read_tokens(ts) if x not in values else None
                 boxes = [x for x in rows[num] if ref.items[x].kind == "box" and captions[x][: len(title)] == title]
                 if boxes:
                     cell = out.cells[target]
@@ -1680,8 +1704,8 @@ def _owner_matrices(ref: Reference, out: Out) -> tuple[dict[int, Reading | None]
             continue
         for match in matches:
             for x, ci in match:
-                tokens = _cell_tokens(out, ci)
-                readings[x] = Reading(tokens, _span_text(out, tokens)) if x not in readings else None
+                tokens = out.cells[ci].word_tokens
+                readings[x] = out.read_tokens(tokens) if x not in readings else None
         for opts, ci in options_by_row:
             cell = out.cells[ci]
             # Each option owns one adjacent mark. Mixed mark direction
@@ -2216,7 +2240,7 @@ def paired_record_answers(ref: Reference, out: Out) -> tuple[dict[int, Reading |
                 if choices:
                     marks[x] = choices.get(option.removesuffix("（○）"), -1)
             else:
-                values[x] = Reading(_cell_tokens(out, ci), cell.text.strip())
+                values[x] = Reading(out.cells[ci].word_tokens, cell.text.strip())
     return values, marks
 
 
@@ -2415,7 +2439,7 @@ def _repeated_owner_columns(ref: Reference, out: Out) -> dict[int, Reading | Non
                 label = heads[0]
                 labels.append(label)
                 if step == 1:
-                    last = _cell_tokens(out, ci)[len(label.split()) - 1]
+                    last = out.cells[ci].word_tokens[len(label.split()) - 1]
                     values.append(out.read(cell, out.toks[last].end))
                 else:
                     values.append(out.read(out.cells[row[col + 1]], 0))
@@ -2649,7 +2673,7 @@ def owner_grid_answers(ref: Reference, out: Out) -> tuple[dict[int, Reading | No
         ci, part = targets[0]
         cell = out.cells[ci]
         unique = len(targets) == 1
-        tokens = _cell_tokens(out, ci)
+        tokens = out.cells[ci].word_tokens
         if ref.items[x].kind == "box":
             mark = -1
             if not part and unique and cell.first == cell.last and out.toks[cell.first].box:
@@ -2671,5 +2695,5 @@ def owner_grid_answers(ref: Reference, out: Out) -> tuple[dict[int, Reading | No
                     readings[x] = None
                     continue
                 tokens = tokens[:1] if part == 1 else tokens[1:]
-            readings[x] = Reading(tokens, _span_text(out, tokens))
+            readings[x] = out.read_tokens(tokens)
     return readings, marks if any(t >= 0 for t in marks.values()) else {}

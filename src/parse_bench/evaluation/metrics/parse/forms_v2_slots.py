@@ -11,7 +11,11 @@ from collections import Counter
 from collections.abc import Callable, Mapping
 from itertools import groupby
 
-from .forms_v2 import (
+from .forms_v2_amounts import AMOUNTS_READERS
+from .forms_v2_dates import DATES_READERS
+from .forms_v2_fields import FIELDS_READERS, _following_fragment
+from .forms_v2_grids import _ordinal_table_readings
+from .forms_v2_inputs import (
     _BLANK_MARK,
     _ROW_COLUMN,
     Cell,
@@ -20,14 +24,8 @@ from .forms_v2 import (
     Reference,
     _date_unit,
     _isdigits,
-    _next_cell,
-    _span_text,
     word_keys,
 )
-from .forms_v2_amounts import AMOUNTS_READERS
-from .forms_v2_dates import DATES_READERS
-from .forms_v2_fields import FIELDS_READERS, _following_fragment
-from .forms_v2_grids import _ordinal_table_readings
 from .forms_v2_options import OPTIONS_READERS
 from .forms_v2_records import RECORDS_READERS, _owner_block_readings
 
@@ -222,7 +220,7 @@ def _question_explanations(ref: Reference, out: Out) -> dict[int, Reading | None
         ):
             results[x] = None
         else:
-            results[x] = Reading(toks, _span_text(out, toks))
+            results[x] = out.read_tokens(toks)
     return results
 
 
@@ -1369,7 +1367,7 @@ def _transfer_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
         owners = titles.get(caption, [])
         dest, start = c, m.end()
         if start == len(c.text):
-            ci = _next_cell(out, i)
+            ci = out.next_line(i)
             if ci < 0 or ci > i + 2:
                 continue
             dest, start = out.cells[ci], 0
@@ -1433,7 +1431,7 @@ def _inline_writeins(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 detail = tail[: m.start()].strip()
                 offset = start + m.start(1)
             else:
-                ci = _next_cell(out, i)
+                ci = out.next_line(i)
                 if ci < 0 or ci > i + 2 or not (m := split.fullmatch(out.cells[ci].text)):
                     continue
                 right = out.cells[ci]
@@ -1532,7 +1530,7 @@ def _last_row_code(
             claims = {out.toks[j + 1].key for j in labels}
             if len(claims) > 1 and all(k.isdecimal() for k in claims):
                 entry = list(range(first, cut))
-                return Reading(entry, _span_text(out, entry)), None
+                return out.read_tokens(entry), None
         return None
     if len(cells) > span:
         return None
@@ -1560,8 +1558,8 @@ def _last_row_code(
                 return None
     left = list(range(first, cut))
     right = list(range(index + 1, end))
-    text = " ".join(_span_text(out, ts) for ts in (left, right) if ts)
-    return Reading(left + right, text), Reading([index], _span_text(out, [index]))
+    text = " ".join(out.span(ts) for ts in (left, right) if ts)
+    return Reading(left + right, text), out.read_tokens([index])
 
 
 def _numbered_grid_entry(out: Out, start: list[str], stop: list[str], span: int) -> Reading | None:
@@ -1588,7 +1586,7 @@ def _numbered_grid_entry(out: Out, start: list[str], stop: list[str], span: int)
         ci = row[0] if right.colspanned else row[1]
         answer = out.cells[ci]
         if out.cells[ci].words[: len(stop)] == stop:
-            return Reading(tokens, _span_text(out, tokens)) if tokens else None
+            return out.read_tokens(tokens) if tokens else None
         if not answer.text.strip() or answer.marks:
             break
         tokens.extend(answer.tokens)
@@ -1728,7 +1726,7 @@ def _bounded_blocks(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 ):
                     tokens = list(range(first, start_cell.last + 1))
                 if tokens:
-                    result[x] = Reading(tokens, _span_text(out, tokens))
+                    result[x] = out.read_tokens(tokens)
                 else:
                     # Marker-only cells have no tokens between the captions.
                     middle = [z.text for z in out.cells[anchor + 1 : ci] if z.text.strip()]
@@ -1790,7 +1788,7 @@ def _detached_entry(ref: Reference, out: Out, prefix: list[str], end_keys: list[
         # Retain markup such as [Redacted] on a standalone response line.
         if out.cells[first].first == entered[0] and first == out.tcell[entered[-1]]:
             return Reading(entered, text)
-        return Reading(entered, _span_text(out, entered))
+        return out.read_tokens(entered)
     return None
 
 
@@ -1855,7 +1853,7 @@ def _bounded_inputs(ref: Reference, out: Out) -> dict[int, Reading | None]:
             tokens = [j for j in range(first + 1, c.last + 1) if a <= out.toks[j].start < boundary]
             # A unit attached to a word can obscure the unary sign in a
             # token-based span. The annotated boundaries already isolate it.
-            text = raw if p.unit and re.fullmatch(r"[−-]\s*\d[\d,.]*", raw) else _span_text(out, tokens)
+            text = raw if p.unit and re.fullmatch(r"[−-]\s*\d[\d,.]*", raw) else out.span(tokens)
             result[x] = Reading(tokens, text) if x not in result else None
     return result
 
@@ -1916,7 +1914,7 @@ def _subprompt_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 ci = matches[0] - 1
             parts = []
             for head in heads:
-                ci = _next_cell(out, ci)
+                ci = out.next_line(ci)
                 if ci < 0:
                     break
                 c = out.cells[ci]
@@ -1939,7 +1937,7 @@ def _subprompt_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
                     continue
                 if p.prefix and len(parts) == 2 and re.fullmatch(r"\[_{2,}\]", parts[1].text):
                     parts = parts[:1]
-                following = _next_cell(out, ci)
+                following = out.next_line(ci)
                 if following >= 0 and any(
                     re.match(r"\s*" + re.escape(head) + r":?\s+", out.cells[following].text) for head in heads
                 ):

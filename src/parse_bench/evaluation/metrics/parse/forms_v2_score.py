@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from .forms_v2 import Item, Reference
+    from .forms_v2_inputs import Item, Reference
 
 FLOOR = {"critical": 0.10, "major": 0.05, "minor": 0.01, "minor_cap": 0.15}
 LOSS = {"critical": 1.0, "major": 0.5, "minor": 0.2, "ok": 0.0}
@@ -54,6 +54,17 @@ class FormsResult:
     ids_found: int = 0  # located fields whose printed id came back with the caption
     ids_total: int = 0  # located fields that have a printed id
 
+    # Indexed by Reference.items, excluding anchors. None means the output
+    # did not preserve enough structure to check the individual answer.
+    field_matches: dict[int, bool | None] = field(default_factory=dict)
+
+    @property
+    def field_accuracy(self) -> float | None:
+        """Share of all scored fields with a matched answer and no field error."""
+        if not self.field_matches:
+            return None
+        return sum(match is True for match in self.field_matches.values()) / len(self.field_matches)
+
     def counts(self) -> dict[str, int]:
         c = {"critical": 0, "major": 0, "minor": 0}
         for e in self.events:
@@ -64,6 +75,7 @@ class FormsResult:
     def metadata(self, max_examples: int = 25) -> dict[str, Any]:
         from parse_bench.evaluation.metric_policy import atom_inputs
 
+        counts = Counter(self.field_matches.values())
         kinds = dict(Counter(e.kind for e in self.events))
         ordered = sorted(self.events, key=lambda e: (-SEV_ORDER.get(e.cls, 0), not e.charged))
         return {
@@ -72,6 +84,8 @@ class FormsResult:
             "floor": self.floor,
             "coverage": self.coverage,
             "atoms": self.atoms,
+            "field_accuracy": self.field_accuracy,
+            "field_counts": {"matched": counts[True], "mismatched": counts[False], "unverified": counts[None]},
             "located": self.located,
             "lanes": self.lanes,
             "events": self.counts(),
@@ -205,6 +219,7 @@ def score_fields(
     *,
     ids_total: int,
     unchecked: int,
+    resolved: set[int],
 ) -> FormsResult:
     """Compute accuracy from the final field decisions, with no knowledge of the output format.
 
@@ -218,6 +233,11 @@ def score_fields(
     for e in events:
         if e.item in loss and e.lane != "ids":
             loss[e.item] = max(loss[e.item], LOSS[e.cls])
+    # A value present somewhere on the page can preserve the legacy
+    # content score of a flattened table. Only an owned response counts
+    # as a match here. Repeated errors on one field count once.
+    observed = resolved | {state["item"] for state in states if state["verdict"] == "ok"}
+    field_matches = {x: False if error else True if x in observed else None for x, error in loss.items()}
     floor = _severity_floor(events, items, n_atoms)
     proportional = _clamp01(1 - sum(loss.values()) / (n_atoms + PRIOR_ATOMS))
     n_located = sum(x in located for x in scored)
@@ -249,6 +269,7 @@ def score_fields(
     )
     return FormsResult(
         score=score,
+        field_matches=field_matches,
         proportional=proportional,
         floor=floor,
         coverage=coverage,

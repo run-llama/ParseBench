@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 
-from .forms_v2 import (
+from .forms_v2_inputs import (
     _BLANK,
     _BLANK_MARK,
     MONTHS,
@@ -17,12 +17,9 @@ from .forms_v2 import (
     Out,
     Reading,
     Reference,
-    _cell_tokens,
     _date_unit,
     _isdigits,
-    _next_cell,
     _section_caption,
-    _span_text,
     word_keys,
 )
 
@@ -70,7 +67,7 @@ def _boxes_before_captions(ref: Reference, out: Out) -> dict[int, Reading | None
             continue
         for (x, col), end in zip(fields, [*starts[1:], starts[-1] + 1], strict=True):
             tokens = list(range(data.first + col - 1, data.first + end))
-            results[x] = Reading(tokens, _span_text(out, tokens))
+            results[x] = out.read_tokens(tokens)
     return results
 
 
@@ -78,7 +75,7 @@ def _pair_copy(
     ref: Reference, out: Out, end: int, first: Reading | None, last: Reading | None, slot: str, separator: str
 ) -> tuple[Reading | None, Reading | None]:
     """A second answer-only line must not conceal a filled side of the same pair."""
-    j = _next_cell(out, end)
+    j = out.next_line(end)
     if j < 0:
         return first, last
     c = out.cells[j]
@@ -148,7 +145,7 @@ def _anchored_line_columns(ref: Reference, out: Out) -> dict[int, Reading | None
                     continue
                 i, cut = rows[0]
                 tail, mark, next_label = bodies[i][cut:].replace("☒", "☐").partition("☐")
-                following = _next_cell(out, i)
+                following = out.next_line(i)
                 stop = word_keys(loc.until)
                 continuation = word_keys(next_label) if mark else out.cells[following].words if following >= 0 else []
                 if stop and continuation[: len(stop)] == stop:
@@ -344,7 +341,7 @@ def _dotted_row(ref: Reference, out: Out, start: int, label: list[str], count: i
         if any(out.toks[t].box for t in answer):
             readings.append(None)
         else:
-            readings.append(Reading(answer, _span_text(out, answer)))
+            readings.append(out.read_tokens(answer))
     return readings
 
 
@@ -488,7 +485,7 @@ def _mail_pair(ref: Reference, out: Out, ci: int, start: int) -> tuple[Reading |
     """Locate two responses around the printed @, on the caption line or just below it."""
     c = out.cells[ci]
     line = c.text[start:]
-    nxt = _next_cell(out, ci)
+    nxt = out.next_line(ci)
     slot = r"(?:[\w.+-]+|\[_{2,}\])"
     left, sep, right = line.partition("@")
     a, b = ci, ci
@@ -530,16 +527,16 @@ def _mail_pair(ref: Reference, out: Out, ci: int, start: int) -> tuple[Reading |
     last = out.explicit_slot(out.cells[b], pos + domain.start(1), domain[1]) if domain[1] else None
     # Keep a detached domain with its separator. A conflicting second mailbox
     # cannot be silently discarded even when the first one was complete.
-    j = _next_cell(out, b)
+    j = out.next_line(b)
     if not domain[1] and j == b + 1 and _BLANK_MARK.fullmatch(out.cells[j].text.strip()):
         last = Reading([], "")
-        b, j = j, _next_cell(out, j)
+        b, j = j, out.next_line(j)
     if j >= 0:
         extra = out.cells[j].text.strip()
         if re.fullmatch(r"(?:[\w-]+\.)+[A-Za-z]{2,}", extra) and extra not in ref.page_text:
             if last and last.toks:
                 return None, None
-            last = Reading(_cell_tokens(out, j), extra)
+            last = Reading(out.cells[j].word_tokens, extra)
             b = j
     return _pair_copy(ref, out, b, first, last, slot, "@")
 
@@ -643,7 +640,7 @@ def _anchored_text(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 and all(not out.cells[row[0]].text.strip() for row in block[1:])
             ):
                 cell = block[loc.column - 1][1]
-                result[x] = Reading(_cell_tokens(out, cell), out.cells[cell].text)
+                result[x] = Reading(out.cells[cell].word_tokens, out.cells[cell].text)
                 continue
         # A numbered amount row can share its printed stub with the
         # preceding row. Match every numbered cents mask in column order.
@@ -691,7 +688,7 @@ def _anchored_text(ref: Reference, out: Out) -> dict[int, Reading | None]:
                     and sum(out.cells[j].words[: len(label)] == label for j in section) == 1
                     and (a.fill or (a.table >= 0 and out.grids[a.table] == [[slot]]))
                 ):
-                    result[x] = Reading(_cell_tokens(out, slot), a.text)
+                    result[x] = Reading(out.cells[slot].word_tokens, a.text)
                     continue
         if label:
             # Search only this section. A subsequent heading or a grid is
@@ -822,16 +819,16 @@ def _anchored_text(ref: Reference, out: Out) -> dict[int, Reading | None]:
                         squares = len(tokens) > 1 and all(out.toks[t].box == 2 for t in tokens)
                         result[x] = Reading([], "") if squares else None
                     elif tokens:
-                        result[x] = Reading(tokens, _span_text(out, tokens))
+                        result[x] = out.read_tokens(tokens)
                     elif not raw.strip(" *\t_"):
                         result[x] = Reading([], "")
                     break
                 if x in result:
                     continue
                 if first > c.last and not _BLANK_MARK.search(c.text[start:]):
-                    following = _next_cell(out, ci)
+                    following = out.next_line(ci)
                     if following >= 0 and re.fullmatch(r"\s*\d+\s*", out.cells[following].text):
-                        result[x] = Reading(_cell_tokens(out, following), out.cells[following].text)
+                        result[x] = Reading(out.cells[following].word_tokens, out.cells[following].text)
                         continue
                 if c.text[start:].count(":") > 1:
                     continue
@@ -839,7 +836,7 @@ def _anchored_text(ref: Reference, out: Out) -> dict[int, Reading | None]:
         if c.text[start:].lstrip().startswith("—"):
             continue
         if loc.after:
-            if first <= c.last or _BLANK_MARK.search(c.text[start:]) or (ci := _next_cell(out, ci)) < 0:
+            if first <= c.last or _BLANK_MARK.search(c.text[start:]) or (ci := out.next_line(ci)) < 0:
                 continue
             if loc.body_rows and not label:
                 # A signature can terminate a stack of text fields. Count
@@ -847,7 +844,7 @@ def _anchored_text(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 lines: list[int] = []
                 while ci >= 0 and len(lines) <= loc.body_rows and not out.cells[ci].text.startswith("[signature:"):
                     lines.append(ci)
-                    ci = _next_cell(out, ci)
+                    ci = out.next_line(ci)
                 if ci < 0 or len(lines) != loc.body_rows or not 1 <= loc.body_row <= len(lines):
                     result[x] = None
                     continue
@@ -913,7 +910,7 @@ def _anchored_text(ref: Reference, out: Out) -> dict[int, Reading | None]:
             and len(label) > 1
             and not tokens
             and active_blank
-            and (j := _next_cell(out, ci)) >= 0
+            and (j := out.next_line(ci)) >= 0
             and not any(g.text.strip() for g in out.cells[ci + 1 : j])
         ):
             name, sep, answer = out.cells[j].text.partition(":")
@@ -935,7 +932,7 @@ def _anchored_text(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 result[x] = out.read(out.cells[j], len(name) + 1)
                 continue
         if tokens or active_blank:
-            result[x] = Reading(tokens, _span_text(out, tokens))
+            result[x] = out.read_tokens(tokens)
     return result
 
 
@@ -988,7 +985,7 @@ def _ordered_line_readings(ref: Reference, out: Out) -> dict[int, Reading | None
         width = max(cols)
         count = 1 + len(title)
         if len(captions[code]) == 2:
-            ci = _next_cell(out, ci)
+            ci = out.next_line(ci)
             if len(words) != count or ci < 0 or out.cells[ci].table >= 0:
                 continue
             sub = word_keys(captions[code][1])
@@ -1106,7 +1103,7 @@ def _year_first_slots(
     c = out.cells[i]
     if c.table >= 0:
         return []
-    nxt = _next_cell(out, i)
+    nxt = out.next_line(i)
     if _following_fragment(out, i, ref) or (nxt >= 0 and keys[nxt][:1] and keys[nxt][0] in units):
         return [None] * 3
     start = out.toks[c.first + len(owner) - 1].end
@@ -1145,7 +1142,7 @@ def _partial_date(
         date = re.fullmatch(rf"\s*{short}\s+{short}\s+(\[_{{2,}}\]|\d{{4}})\s*", body)
     if not date or (not ordered and "_" not in body) or not re.search(r"\d", body):
         return []
-    following = _next_cell(out, i)
+    following = out.next_line(i)
     keys = out.cells[following].words if following >= 0 else []
     if ordered and caption[0].isdigit() and keys[:1] == [caption[0]]:
         keys = keys[1:]
@@ -1371,8 +1368,8 @@ def _segmented_entries(ref: Reference, out: Out) -> dict[int, Reading | None]:
         # title once per part. Require all three adjacent, distinct slots.
         if p.width == 8 and not p.unit:
             matches = [i for i in range(len(out.cells)) if out.cells[i].words[: len(header)] == header]
-            if len(matches) == 3 and all(_next_cell(out, a) == b for a, b in zip(matches, matches[1:], strict=False)):
-                parts = [_cell_tokens(out, i)[len(header) :] for i in matches]
+            if len(matches) == 3 and all(out.next_line(a) == b for a, b in zip(matches, matches[1:], strict=False)):
+                parts = [out.cells[i].word_tokens[len(header) :] for i in matches]
                 if all(
                     len(ts) == 1 and re.fullmatch(r"\d{" + str(length) + "}", out.toks[ts[0]].key)
                     for ts, length in zip(parts, (2, 2, 4), strict=True)
@@ -1408,19 +1405,19 @@ def _segmented_entries(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 ):
                     continue
                 size -= 1
-            ts = _cell_tokens(out, ci)[size:]
+            ts = out.cells[ci].word_tokens[size:]
             if c.table < 0 and not ts:
-                j = _next_cell(out, ci)
+                j = out.next_line(ci)
                 while j >= 0 and len(ts) <= p.width:
                     row = out.cells[j]
                     if not fragment.fullmatch(row.text):
                         break
-                    ts.extend(_cell_tokens(out, j))
-                    j = _next_cell(out, j)
+                    ts.extend(out.cells[j].word_tokens)
+                    j = out.next_line(j)
             elif c.table >= 0:
                 grid = out.grids[c.table]
                 cols = grid[c.row][c.col + 1 :]
-                trailing = [t for j in cols if j >= 0 for t in _cell_tokens(out, j)]
+                trailing = [t for j in cols if j >= 0 for t in out.cells[j].word_tokens]
                 # When the caption covers the final two columns, its two
                 # inputs can also be on the row immediately beneath them.
                 if (
@@ -1431,7 +1428,7 @@ def _segmented_entries(ref: Reference, out: Out) -> dict[int, Reading | None]:
                     and (len(ts) == 1 or (not ts and out.cells[cols[0]].colspanned))
                     and c.row + 1 < len(grid)
                 ):
-                    trailing = [t for j in grid[c.row + 1][c.col :] if j >= 0 for t in _cell_tokens(out, j)]
+                    trailing = [t for j in grid[c.row + 1][c.col :] if j >= 0 for t in out.cells[j].word_tokens]
                 ts.extend(trailing)
             chunks = [out.toks[j].key for j in ts]
             if wrapped and [len(chunk) for chunk in chunks] != [2, 2, 4]:
@@ -1458,8 +1455,8 @@ def _segmented_entries(ref: Reference, out: Out) -> dict[int, Reading | None]:
 
 def _separate_details(ref: Reference, out: Out, x: int, amount: int, anchor: str) -> Reading | None:
     """One response line between a detached amount and the next printed instruction."""
-    detail = _next_cell(out, amount)
-    following = _next_cell(out, detail) if detail >= 0 else -1
+    detail = out.next_line(amount)
+    following = out.next_line(detail) if detail >= 0 else -1
     if following < 0 or any(out.cells[i].text.strip() for i in range(amount + 1, following) if i != detail):
         return None
     # In the source the full prompt and the following printed text are
@@ -1510,7 +1507,7 @@ def _anchored_tail_readings(ref: Reference, out: Out) -> dict[int, Reading | Non
                 continue
             j = i
             if it.kind == "text" and re.fullmatch(lead + r"\s*:?\s*", c.text, re.I):
-                j = _next_cell(out, i)
+                j = out.next_line(i)
                 if j < 0 or out.cells[j].table >= 0:
                     continue
                 c = out.cells[j]
@@ -1615,7 +1612,7 @@ def _listed_digits(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 if any(labels[h] for h in range(labels.index(prior) + 1, prev)):
                     continue
             elif out.cells[j].words + titles[x + 1] == word_keys(loc.until):
-                j = _next_cell(out, j)
+                j = out.next_line(j)
             else:
                 continue
         if j >= 0 and labels[j] and labels[j] == titles[x + 1] and re.match(r"\s*[-+*] +\S", out.cells[j].text):
@@ -1647,8 +1644,8 @@ def _anchored_lines(ref: Reference, out: Out) -> dict[int, Reading | None]:
             ]
         # The heading may be repeated as a list item with its own
         # fill line, followed immediately by the second labelled slot.
-        if len(starts) == 2 and end and not loc.after and _next_cell(out, starts[0]) == starts[1]:
-            slot = _next_cell(out, starts[1])
+        if len(starts) == 2 and end and not loc.after and out.next_line(starts[0]) == starts[1]:
+            slot = out.next_line(starts[1])
             if (
                 slot >= 0
                 and not _BLANK_MARK.search(out.cells[starts[0]].text)
@@ -1715,7 +1712,7 @@ def _anchored_lines(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 and ref.items[x - 1].kind == "text"
                 and word_keys(ref.items[x - 1].label) == heading
             ):
-                index = _next_cell(out, stops[0])
+                index = out.next_line(stops[0])
                 if index >= 0 and out.cells[index].table < 0 and out.cells[index].words[: len(heading)] == heading:
                     cell = out.cells[index]
                     start = out.toks[cell.first + len(heading) - 1].end
@@ -1754,7 +1751,7 @@ def _anchored_lines(ref: Reference, out: Out) -> dict[int, Reading | None]:
             if not lines and it.ctx and len(caption) == 1 and x + 1 < len(ref.items):
                 # A nested subcaption can follow a section number or a
                 # preceding blank. A label beside it must be its sibling.
-                hits = [j for i in section for j in _cell_tokens(out, i) if out.toks[j].key == caption[0]]
+                hits = [j for i in section for j in out.cells[i].word_tokens if out.toks[j].key == caption[0]]
                 if len(hits) == 1:
                     [j] = hits
                     cell = out.cells[out.tcell[j]]
@@ -1780,11 +1777,11 @@ def _anchored_lines(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 continue
             ci = lines[0]
         else:
-            ci = first if inline else _next_cell(out, first)
+            ci = first if inline else out.next_line(first)
             if ci < 0 or out.cells[ci].words[: len(caption)] != caption:
                 continue
         c = out.cells[ci]
-        tokens = _cell_tokens(out, ci)
+        tokens = out.cells[ci].word_tokens
         offset = out.toks[tokens[len(caption) - 1]].end if caption else 0
         if caption:
             gap = re.match(r"[:)*.]*\s+", c.text[offset:])
@@ -1817,7 +1814,7 @@ def _anchored_lines(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 continue
             pos = sum(bool(x) for x in parts[:ix])
             value = Reading([tokens[pos]], parts[ix]) if parts[ix] else Reading([], "")
-        following = _next_cell(out, ci)
+        following = out.next_line(ci)
         if following >= 0 and (
             out.cells[following].words[: len(caption)] == caption
             if caption
@@ -1831,7 +1828,7 @@ def _anchored_lines(ref: Reference, out: Out) -> dict[int, Reading | None]:
 
 def _following_fragment(out: Out, i: int, composite: Reference | None = None) -> bool:
     """A second numeric answer can be wrapped in Markdown or a closing parenthesis."""
-    following = _next_cell(out, i)
+    following = out.next_line(i)
     if following < 0:
         return False
     tail = out.cells[following].text.strip(" -*\t:`")
@@ -1901,7 +1898,7 @@ def _numbered_decimal_parts(
             continue
         for j, x in enumerate(amounts[title], 1):
             if parts[j]:
-                tokens = [t for t in _cell_tokens(out, i) if out.toks[t].start == end + parts.start(j)]
+                tokens = [t for t in out.cells[i].word_tokens if out.toks[t].start == end + parts.start(j)]
                 result[x] = Reading(tokens, parts[j] if tokens else "")
     return result
 
@@ -1919,7 +1916,7 @@ def _listed_parts(
         c = out.cells[i]
         if out.cells[i].words != list(caption) or not c.text.rstrip(" *").endswith(":") or _BLANK_MARK.search(c.text):
             return []
-        i = _next_cell(out, i)
+        i = out.next_line(i)
         if size == 3 and i >= 0 and ":" in out.cells[i].text and word_keys(out.cells[i].text.partition(":")[0]):
             # A date split into named children must retain every unit in
             # the annotated order. A bare list may use an empty key instead.
@@ -1953,7 +1950,7 @@ def _listed_parts(
             return []
         parts.append(out.explicit_slot(cell, start + match.start(1), match[1]))
         last = i
-        i = _next_cell(out, i)
+        i = out.next_line(i)
     if units and i >= 0 and _date_unit(out.cells[i].text.partition(":")[0]) in units:
         return []
     return [] if _following_fragment(out, last, ref) else parts
@@ -1979,10 +1976,10 @@ def _bounded_parts(
         for i, words in enumerate(keys):
             if words[: len(left_key)] != left_key or out.cells[i].table >= 0:
                 continue
-            j = _next_cell(out, i)
+            j = out.next_line(i)
             if j < 0 or keys[j][: len(right_key)] != right_key or hits and hits != [i, j]:
                 continue
-            k = _next_cell(out, j)
+            k = out.next_line(j)
             if k >= 0 and keys[k][: len(until)] == until:
                 return []
     if not hits:
@@ -2000,7 +1997,7 @@ def _bounded_parts(
             tail = c.text[end : out.toks[c.first + stops[0]].start].rstrip(" |")
         elif c.table < 0:
             # Even one line between prompts can contain a wrapped answer.
-            j = _next_cell(out, i)
+            j = out.next_line(i)
             if j < 0 or keys[j][: len(until)] != until:
                 return missing
         else:

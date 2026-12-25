@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 
-from .forms_v2 import (
+from .forms_v2_inputs import (
     _BLANK,
     CHECKED_CHARS,
     UNCHECKED_CHARS,
@@ -18,14 +18,64 @@ from .forms_v2 import (
     Reading,
     Reference,
     Tok,
-    _cell_tokens,
     _isdigits,
-    _next_cell,
-    _numbered_option_marks,
-    _rating_header,
     word_keys,
 )
 from .forms_v2_records import _numbered_sections
+
+
+def _rating_header(tokens: list[Tok], text: str, expected: list[str]) -> bool:
+    """A shortened word needs a printed period. A lone initial needs a second word."""
+    return len(tokens) == len(expected) and all(
+        t.key == word
+        or ((len(t.key) >= 3 or len(expected) > 1) and word.startswith(t.key) and text[t.end : t.end + 1] == ".")
+        for t, word in zip(tokens, expected, strict=True)
+    )
+
+
+def _numbered_option_marks(
+    out: Out, prompt: list[str], choices: dict[int, tuple[str, ...]], *, heading: bool = False
+) -> dict[int, int]:
+    """Bind a complete numbered list by the captions between consecutive marks."""
+    by_label = {label: x for x, label in choices.items()}
+    if not all(by_label) or len(by_label) != len(choices):
+        return {}
+    matches = []
+    heading_seen = False
+    for ci, c in enumerate(out.cells):
+        pos = c.first + len(prompt)
+        if c.table >= 0 or pos > c.last + 1 or [t.key for t in out.toks[c.first : pos]] != prompt:
+            continue
+        if heading:
+            if not c.text.startswith("#") or c.marks:
+                continue
+            if heading_seen:
+                return {}
+            heading_seen = True
+            pos = c.last + 1
+        if pos > c.last:
+            # A bare number is too weak to own choices on another line.
+            following = out.next_line(ci)
+            if len(prompt) == 1 or following < 0:
+                continue
+            c = out.cells[following]
+            pos = c.first
+        marks = [j for j in range(pos, c.last + 1) if out.toks[j].box]
+        if len(marks) != len(choices):
+            continue
+        # Both ends marked or neither end marked means direction is ambiguous.
+        leading = marks[0] == pos
+        if leading == (marks[-1] == c.last):
+            continue
+        bounds = [*marks, c.last + 1] if leading else [pos - 1, *marks]
+        found = {}
+        for j, mark in enumerate(marks):
+            label = tuple(t.key for t in out.toks[bounds[j] + 1 : bounds[j + 1]])
+            if label in by_label:
+                found[by_label[label]] = mark
+        if len(found) == len(choices):
+            matches.append(found)
+    return matches[0] if len(matches) == 1 else {}
 
 
 def _option_details(ref: Reference, out: Out) -> dict[int, Reading | None]:
@@ -52,7 +102,7 @@ def _option_details(ref: Reference, out: Out) -> dict[int, Reading | None]:
             result[x] = None
             continue
         result[x] = None
-        if (j := _next_cell(out, i)) >= 0:
+        if (j := out.next_line(i)) >= 0:
             row = out.cells[j]
             title, sep, body = row.text.partition(":")
             if not sep or tuple(word_keys(title)) not in titles:
@@ -416,7 +466,7 @@ def abbreviated_option_lines(ref: Reference, out: Out) -> tuple[dict[int, Readin
                 rd = Reading([], "")
             elif row[1] and row[1].casefold() != caption.casefold():
                 rd = out.read(c, row.start(1))
-            elif caption and (next_ci := _next_cell(out, ci)) >= 0:
+            elif caption and (next_ci := out.next_line(ci)) >= 0:
                 following = out.cells[next_ci]
                 if value := re.fullmatch(re.escape(caption) + r":?\s+(\[__+\]|[\w-]+)\s*", following.text):
                     rd = out.read(following, value.start(1))
@@ -941,7 +991,7 @@ def printed_option_marks(ref: Reference, out: Out) -> dict[int, int]:
         for i, c in out.lines:
             if c.first != c.last or not out.toks[c.first].box:
                 continue
-            after = _next_cell(out, i)
+            after = out.next_line(i)
             if after < 0 or not out.cells[after].text.startswith("#"):
                 continue
             for x, caption in lists:
@@ -1009,7 +1059,7 @@ def _followup_mark(out: Out, question: str, letter: str, prompt: str) -> int | N
         elif heading := re.match(r"(\d+)\.\s+", c.text):
             section = heading[1]
         elif section == question and (option := re.match(r"\(([a-z])\)\s+", c.text)):
-            nxt = _next_cell(out, ci)
+            nxt = out.next_line(ci)
             if nxt < 0:
                 continue
             line = out.cells[nxt]
@@ -1099,7 +1149,7 @@ def _inline_box_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
             match = re.fullmatch(r"\s*([-+−]?\d[\d,]*|\[_{2,}\])\s*[•·]\s*00\s*", tail)
             if match:
                 start = len(label) + 1 + match.start(1)
-                toks = [j for j in _cell_tokens(out, ci) if start <= out.toks[j].start < start + len(match[1])]
+                toks = [j for j in out.cells[ci].word_tokens if start <= out.toks[j].start < start + len(match[1])]
                 found[code] = Reading(toks, match[1])
             elif re.fullmatch(r"\s*[•·]\s*00\s*\[_{2,}\]\s*", tail):
                 found[code] = Reading([], "")

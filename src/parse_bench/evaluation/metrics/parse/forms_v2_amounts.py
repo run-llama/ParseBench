@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 
-from .forms_v2 import (
+from .forms_v2_inputs import (
     _BLANK_MARK,
     _ROW_COLUMN,
     CHECKED_CHARS,
@@ -18,11 +18,44 @@ from .forms_v2 import (
     Out,
     Reading,
     Reference,
-    _cell_tokens,
-    _lettered_stub,
-    _next_cell,
     word_keys,
 )
+from .forms_v2_values import _is_blank
+
+
+def _lettered_stub(ref: Reference, out: Out, ci: int) -> tuple[int, list[int]] | None:
+    """Identify a complete numbered side caption and its own trailing code or boxes."""
+    if ci < 0 or out.cells[ci].merged:
+        return None
+    cell = out.cells[ci]
+    tokens = list(cell.tokens)
+    keys = [out.toks[j].key for j in tokens]
+    fields = [
+        (x, tokens[len(label) :])
+        for x, it in enumerate(ref.items)
+        if it.kind == "text"
+        and it.table < 0
+        and re.match(r"^\d+[A-Z] ", it.label)
+        and (label := word_keys(it.label)) == keys[: len(label)]
+    ]
+    if len(fields) != 1:
+        return None
+    _, tail = fields[0]
+    if all(out.toks[j].box or out.toks[j].key.isdigit() for j in tail):
+        return fields[0]
+    # Short codes can be alphanumeric. Keep printed captions and
+    # instructions sharing this cell outside the preceding answer.
+    suffix = cell.text[out.toks[tail[0] - 1].end :].strip()
+    words = [out.toks[j].key for j in tail]
+    if not re.fullmatch(r"[^\W_]+(?:[ -][^\W_]+)?", suffix) and not _is_blank(words, suffix):
+        return None
+    for it in ref.items:
+        label = word_keys(it.label)
+        if label and (label[0] == words[0] or words == label[1:] or (len(label) == 1 and label[0] in words)):
+            return None
+    if len(words) > 1 and " " + " ".join(words) + " " in ref.printed_words:
+        return None
+    return fields[0]
 
 
 def _alternative_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
@@ -111,7 +144,7 @@ def _anchored_unit_amounts(ref: Reference, out: Out) -> dict[int, Reading | None
                 continue
             cut = m.end()
             if cut == len(c.text):
-                next_line = _next_cell(out, i)
+                next_line = out.next_line(i)
                 if next_line < 0:
                     continue
                 c, cut = out.cells[next_line], 0
@@ -556,13 +589,13 @@ def _subrow_line(ref: Reference, out: Out, ci: int, offset: int, code: str) -> t
             return desc, out.read(c, offset + pair.start(2))
     # A detached decimal or unnamed list item must immediately follow
     # the code or its description. Keep the two source locations.
-    k = _next_cell(out, ci)
+    k = out.next_line(ci)
     if k < 0 or c.table >= 0:
         return None, None
     note = out.read(c, offset)
     if not tail.strip() and re.fullmatch(_DESC, out.cells[k].text.strip()):
         note = out.read(out.cells[k])
-        k = _next_cell(out, k)
+        k = out.next_line(k)
     if note.text and not re.fullmatch(_DESC, note.text):
         return None, None
     if k < 0:
@@ -570,7 +603,7 @@ def _subrow_line(ref: Reference, out: Out, ci: int, offset: int, code: str) -> t
     cell = out.cells[k]
     indent = c.text[: len(c.text) - len(c.text.lstrip())]
     bullet = re.escape(indent) + r"-\s*:\s*" if _BLANK_MARK.fullmatch(note.text) else r"\s*"
-    after = _next_cell(out, k)
+    after = out.next_line(k)
     if after >= 0 and re.fullmatch(rf"(?:\s*-\s*:\s*.*|\s*{_ROW_MONEY}\s*)", out.cells[after].text):
         return None, None
     if value := re.fullmatch(rf"{bullet}({_ROW_MONEY})\s*", cell.text):
@@ -1105,7 +1138,7 @@ def _coded_amount_lines(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 value = value[2:-2].strip()
             if not value or re.fullmatch(r"\[_{2,}\]|[-+−]?\d[\d,]*\.\d{2}", value):
                 bound.add(code)
-                results[x] = Reading(_cell_tokens(out, rest[0]), value)
+                results[x] = Reading(out.cells[rest[0]].word_tokens, value)
             continue
         if c.last < c.first:
             continue
@@ -1372,11 +1405,11 @@ def _repeated_currency_frames(ref: Reference, out: Out) -> dict[int, Reading | N
             results[x] = None
             if mask[1] != "00" or not re.fullmatch(r"\d+\s*[.,]\s*00", amount):
                 continue
-            tail = _next_cell(out, end)
+            tail = out.next_line(end)
             if tail >= 0 and not re.match(r"\d{1,3}(?:\.\d+)?(?:\s+[A-Za-z]|$)", out.cells[tail].text.strip()):
                 continue
             if tail >= 0 and re.fullmatch(r"\d{1,3}(?:\.\d+)?", out.cells[tail].text.strip()):
-                title = _next_cell(out, tail)
+                title = out.next_line(tail)
                 if title < 0 or not re.match(r"[A-Za-z]", out.cells[title].text.strip()):
                     continue
             results[x] = out.read(line)
@@ -1450,10 +1483,10 @@ def _joint_amount_heading(ref: Reference, out: Out) -> dict[int, Reading | None]
         for i, c in out.lines:
             if c.words[: len(heading)] != heading:
                 continue
-            j = _next_cell(out, i)
+            j = out.next_line(i)
             if j < 0 or out.cells[j].words[: len(b)] != b:
                 continue
-            tail = _next_cell(out, j)
+            tail = out.next_line(j)
             if tail >= 0 and re.fullmatch(r"[£$€¥]?\s*[-+−]?\d[\d.,]*", out.cells[tail].text.strip()):
                 result[x] = result[x + 1] = None
                 continue
@@ -1821,7 +1854,7 @@ def _anchored_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
         for i, c in out.lines:
             if c.last < c.first:
                 continue
-            toks = _cell_tokens(out, i)
+            toks = out.cells[i].word_tokens
             keys = [out.toks[j].key for j in toks]
             for j in range(len(keys) - len(anchor) + 1):
                 if keys[j : j + len(anchor)] != anchor or (len(anchor) == 1 and j and not until):
@@ -1847,19 +1880,19 @@ def _anchored_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
             heading = out.cells[h]
             a, b = out.cells[i], out.cells[j]
             marks = a.marks
-            title = [out.toks[t].key for t in _cell_tokens(out, j) if out.toks[t].end <= offset]
+            title = [out.toks[t].key for t in out.cells[j].word_tokens if out.toks[t].end <= offset]
             if (
                 (
                     len(matches) == 2
                     or (
-                        _next_cell(out, h) == i
+                        out.next_line(h) == i
                         and out.cells[h].words == title
                         and not heading.marks
                         and not _BLANK_MARK.search(heading.text)
                         and re.fullmatch(r"[.:*\s]+", heading.text[start:])
                     )
                 )
-                and _next_cell(out, i) == j
+                and out.next_line(i) == j
                 and marks in ([a.first], [a.last])
                 and not _BLANK_MARK.search(a.text)
                 and not b.marks
@@ -1890,7 +1923,7 @@ def _anchored_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
             # A colon can introduce details, with the amount on a separate
             # line. Require the exact repeated identifier on that next line.
             after = re.match(r"[.*]*:\s+", tail)
-            following = _next_cell(out, ci)
+            following = out.next_line(ci)
             code = r"\s*\**" + re.escape(loc.number) + r"\**(?:\s*:\s*|\s+)(?:\[_{2,}\]|[-+−]?\d+(?:[,.]\d+)*)\s*"
             if after and following >= 0 and re.fullmatch(code, out.cells[following].text, re.I):
                 results[x] = out.read(cell, offset + after.end())
@@ -1911,7 +1944,7 @@ def _anchored_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
                     and loc.number.casefold() not in word_keys(tail)
                 )
             ):
-                ci = _next_cell(out, ci)
+                ci = out.next_line(ci)
                 if ci < 0:
                     continue
                 cell, offset = out.cells[ci], 0
@@ -1920,7 +1953,7 @@ def _anchored_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
             if not number_match:
                 continue
             offset += number_match.end()
-            following = _next_cell(out, ci)
+            following = out.next_line(ci)
             if following >= 0 and out.cells[following].words[:1] == [loc.number]:
                 results[x] = None
                 continue
@@ -1936,7 +1969,7 @@ def _anchored_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
         if re.fullmatch(r"(?:[☐☒]\s*(?:\[_{2,}\]\s+)?)?\[_{2,}\]", raw):
             results[x] = Reading([], "")
         elif until and raw and re.fullmatch(r"[\w.'’ -]+", raw):
-            results[x] = Reading([j for j in _cell_tokens(out, ci) if offset <= out.toks[j].start < end], raw)
+            results[x] = Reading([j for j in out.cells[ci].word_tokens if offset <= out.toks[j].start < end], raw)
         elif re.fullmatch(r"[-+−]?\d+(?:[,.]\d+)*", raw):
             results[x] = out.read(cell, offset)
     return results
