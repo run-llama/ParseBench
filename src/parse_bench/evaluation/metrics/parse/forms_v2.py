@@ -3984,7 +3984,7 @@ def _state_word(out: Out, o: Occ, stop: list[bool], standalone: bool) -> bool | 
 # ---------------------------------------------------------------------------
 
 
-def _dropped_blank_columns(
+def _map_row_columns(
     ref: Reference,
     tid: int,
     out: Out,
@@ -3993,45 +3993,37 @@ def _dropped_blank_columns(
     colmap: dict[int, int],
     head_col: int,
     width: int,
-) -> set[int]:
-    """Reference data columns of a row-header table that the output left out: columns blank in every row (a
-    spacer between a row header and its codes), taken only when the output grid is narrower by exactly their
-    number and the output cells where they would sit hold words in at least half of the rows (the remaining
-    columns shifted left). Their blank fields read as blank."""
-    rt = ref.tables[tid]
-    missing = rt.ncols - (width - head_col)
-    if missing <= 0 or not rowmap:
-        return set()
-    filled = {it.col for it in ref.items if it.table == tid and not (it.kind == "text" and it.value is None)}
-    blank = [c for c in range(1, rt.ncols) if c not in colmap and c not in filled]
-    if len(blank) != missing:
-        return set()
-    for c in blank:
-        cells = [out.cell_at(ot, orow, head_col + c) for orow in rowmap.values()]
-        worded = sum(1 for cell in cells if cell >= 0 and out.cells[cell].words)
-        if 2 * worded < len(cells):
-            return set()
-    return set(blank)
+) -> None:
+    """Resolve unmarked columns by order after the row header, independently of answer values.
 
-
-def _columns_by_value(
-    ref: Reference, tid: int, out: Out, ot: int, rowmap: dict[int, int], colmap: dict[int, int], cols: range
-) -> dict[int, int]:
-    """Reference columns not in ``colmap`` -> the output column (of ``cols``, each taken once) whose cells in the
-    mapped rows hold the most of the column's values exactly; a column with no such value is left out."""
-    hits: Counter[tuple[int, int]] = Counter()
-    for it in ref.items:
-        if it.table == tid and it.kind == "text" and it.value and it.col not in colmap and it.row in rowmap:
-            want = "".join(word_keys(it.value))
-            for oc in cols:
-                cell = out.cell_at(ot, rowmap[it.row], oc)
-                if want and cell >= 0 and "".join(out.cells[cell].words) == want:
-                    hits[(it.col, oc)] += 1
-    found: dict[int, int] = {}
-    for (c, oc), _ in sorted(hits.items(), key=lambda kv: (-kv[1], kv[0])):
-        if c not in found and oc not in found.values() and oc not in colmap.values():
-            found[c] = oc
-    return found
+    A narrower grid must account for the difference with blank spacers or
+    printed stubs joined to the row header. A surviving answer column with
+    no entries is insufficient evidence to shift other columns into place.
+    """
+    table = ref.tables[tid]
+    columns = list(range(1, table.ncols))
+    if table.ncols + head_col > width:
+        # Keep every named or populated column, in its original order.
+        filled = {
+            it.col
+            for it in ref.items
+            if it.table == tid and it.kind != "anchor" and (it.kind != "text" or it.value is not None)
+        }
+        columns = [c for c in columns if c in filled or table.captions[c] >= 0]
+        if len(columns) != width - head_col - 1:
+            return
+        for pos, c in enumerate(columns, head_col + 1):
+            if colmap.get(c, pos) != pos:
+                return
+            if c in filled and not any(
+                (cell := out.cell_at(ot, r, pos)) >= 0 and out.cells[cell].words for r in rowmap.values()
+            ):
+                return
+        for c in range(1, table.ncols):
+            if c not in columns:
+                colmap[c] = -1
+    for pos, c in enumerate(columns, head_col + 1):
+        colmap.setdefault(c, pos)
 
 
 def _table_totals(ref: Reference, out: Out, occ: list[Occ | None]) -> tuple[dict[int, int], set[int]]:
@@ -4224,20 +4216,7 @@ def map_table(
     grid = out.grids[ot]
     width = max((len(r) for r in grid), default=0)
     if head_col >= 0:
-        # row-header tables: data columns follow the header column in order (-1: a blank column left out)
-        dropped = _dropped_blank_columns(ref, tid, out, ot, rowmap, colmap, head_col, width)
-        # fewer output columns than reference ones: positions do not line up, columns map by their values
-        narrow = width - head_col < rt.ncols - len(dropped)
-        if narrow:
-            colmap.update(_columns_by_value(ref, tid, out, ot, rowmap, colmap, range(head_col + 1, width)))
-        pos = head_col
-        for c in range(1, rt.ncols if not narrow else 0):
-            if c in dropped:
-                colmap[c] = -1
-                continue
-            pos += 1
-            if c not in colmap and pos < width:
-                colmap[c] = pos
+        _map_row_columns(ref, tid, out, ot, rowmap, colmap, head_col, width)
     elif len(colmap) < rt.ncols and rt.ncols == width:
         for c in range(rt.ncols):
             colmap.setdefault(c, c)
@@ -9183,6 +9162,26 @@ class _FieldBindings:
         self.layout, self.tables = layout, tables
         ref, out, occ, used, stop = layout.ref, layout.out, layout.occ, layout.used, layout.stop
         items = ref.items
+        # Mark lines of alternating captions and responses once, in output
+        # order. A value after one title cannot also answer the next.
+        self.after_answer: dict[int, int] = {}
+        previous, owner = -1, ""
+        for start, end, ctx in sorted(
+            (o.start, o.end, items[x].ctx) for x, o in enumerate(occ) if o and o.q == 1 and items[x].kind == "text"
+        ):
+            c = out.token_cell(start)
+            if start == c.first:
+                previous, owner = end, ctx
+            elif (
+                c.first <= previous < start - 1
+                and owner == ctx
+                and not any(stop[previous + 1 : start])
+                and not _BLANK_MARK.search(c.text, out.toks[previous].end, out.toks[start].start)
+            ):
+                self.after_answer[start] = previous + 1
+                previous = end
+            else:
+                previous = -1
         self.column_cells = _shared_columns(layout)
         self.code_marks: set[int] = set()
         self.code_slots: dict[int, list[int]] = {}
@@ -9431,12 +9430,24 @@ class _FieldBindings:
             if it.table < 0 and "\n" in it.value:
                 if paragraph := _paragraph_value(out, o, it.value, stop):
                     readings.append(paragraph)
+            # Two independent answers may repeat before the next printed
+            # instruction. Use the tokens on this side, preserving signs.
+            if (left := self.after_answer.get(o.start)) is not None:
+                start, end = o.end + 1, o.end + 1 + o.start - left
+                if (
+                    end + 1 <= out.token_cell(o.end).last
+                    and out.token_keys[left : o.start] == out.token_keys[start:end]
+                ):
+                    instruction = " ".join(out.token_keys[end : end + 2])
+                    if " " + instruction + " " in ref.printed_words:
+                        readings.append(out.read_tokens(list(range(start, end))))
             # the field's printed id before its caption in its own cell (``12 Quantity``) is no value
             pid = "".join(word_keys(it.pid))
             before = [
                 rd
                 for rd in read_before(out, o, stop, tables.next_line_slots)
-                if not pid or out.tcell[rd.toks[0]] != out.tcell[o.start] or "".join(word_keys(rd.text)) != pid
+                if out.tcell[rd.toks[0]] != out.tcell[o.start]
+                or (left != rd.toks[0] and (not pid or "".join(word_keys(rd.text)) != pid))
             ]
             if it.location and _section_caption(it):
                 # A preceding cell normally belongs to another prompt. A

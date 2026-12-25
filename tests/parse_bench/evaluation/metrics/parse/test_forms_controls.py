@@ -301,3 +301,19 @@ def test_a_quantity_before_each_caption_cannot_be_borrowed_by_the_other_caption(
     swapped = score_forms(ref, "Facilities: 8 Mirrors 3 Doors")
     assert swapped.field_matches == {0: False, 1: False}
     assert [s["reading"] for s in swapped.states] == ["8", "3"]
+
+
+@pytest.mark.parametrize(("answer", "wrong"), [("1", "8"), ("North Bank", "South Bank")])
+def test_repeated_values_do_not_hide_an_edit_to_a_later_inline_field(answer: str, wrong: str) -> None:
+    captions = ["2.a. Origin", "2.b. Transit", "2.c. Destination"]
+    ref = Reference([Item("text", name, answer) for name in captions], [], "rules")
+    for template in ('<input type="text" value="{}">', "{}"):
+        fields = [name + " " + template.format(answer) for name in captions]
+        assert score_forms(ref, " ".join(fields)).field_accuracy == 1
+        for i, name in enumerate(captions):
+            edited = fields.copy()
+            edited[i] = name + " " + template.format(wrong)
+            result = score_forms(ref, " ".join(edited))
+            assert [(e.item, e.kind) for e in result.events] == [(i, "wrong value")]
+        fields[1] = captions[1] + " [___]"
+        assert score_forms(ref, " ".join(fields)).field_matches == {0: True, 1: False, 2: True}

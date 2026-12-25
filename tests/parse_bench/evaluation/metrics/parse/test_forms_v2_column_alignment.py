@@ -184,3 +184,15 @@ def test_dotted_field_id_under_spanning_header_is_separate_from_blank_amount() -
     assert score_forms(ref, md).score == 1
     for wrong in ("7.22", "58", "£ 52"):
         assert score_forms(ref, md.replace("7.22</td><td>", f"7.22</td><td>{wrong}")).score < 1
+
+
+def test_swapped_columns_cannot_self_correct_by_matching_the_expected_values() -> None:
+    rows = [["North", None, "120", None, "340"], ["South", None, "960", None, "790"]]
+    table = {"type": "table", "columns": [""] * 5, "rows": rows}
+    ref = reference_from_tree([{"page_number": 1, "items": [table]}])
+    assert ref
+    correct = "| North | 120 | 340 |\n|---|---|---|\n| South | 960 | 790 |\n"
+    swapped = "| North | 340 | 120 |\n|---|---|---|\n| South | 790 | 960 |\n"
+    errors = [e.expected for e in score_forms(ref, swapped).events if e.cls == "critical"]
+    assert sorted(errors) == ["120", "340", "790", "960"]
+    assert score_forms(ref, correct).score == 1
