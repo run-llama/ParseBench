@@ -34,6 +34,7 @@ _PROVIDER_MODULES = [
     "indra",
     "hpd_parsing",
     "infinity_parser2",
+    "infinity_parser3",
     "jinaocr",
     "kdl_frontier_nano",
     "landingai",
@@ -81,6 +82,12 @@ _PROVIDER_MODULES = [
 ]
 
 
+def load_provider(name: str) -> None:
+    """Load a single built-in provider when the registry key matches a module name."""
+    if name in _PROVIDER_MODULES:
+        importlib.import_module(f"{__name__}.{name}")
+
+
 def load_providers() -> None:
     """Import each provider module so it registers itself; skip ones whose SDK is missing.
 
@@ -89,6 +96,6 @@ def load_providers() -> None:
     """
     for module in _PROVIDER_MODULES:
         try:
-            importlib.import_module(f"parse_bench.inference.providers.parse.{module}")
+            load_provider(module)
         except ImportError:
             logger.debug("Skipping parse provider %s (missing dependency)", module)

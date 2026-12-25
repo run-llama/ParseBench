@@ -2642,6 +2642,11 @@ google = [
 indra = [
     { name = "pillow" },
 ]
+infinity-parser3 = [
+    { name = "httpx" },
+    { name = "pdf2image" },
+    { name = "pillow" },
+]
 landingai = [
     { name = "landingai-ade" },
 ]
@@ -2743,6 +2748,7 @@ requires-dist = [
     { name = "google-genai", marker = "extra == 'runners'", specifier = ">=1.0.0" },
     { name = "httpx", marker = "extra == 'anyformat'", specifier = ">=0.28.0" },
     { name = "httpx", marker = "extra == 'docling'", specifier = ">=0.28.0" },
+    { name = "httpx", marker = "extra == 'infinity-parser3'", specifier = ">=0.28.0" },
     { name = "httpx", marker = "extra == 'llamaparse'", specifier = ">=0.28.0" },
     { name = "httpx", marker = "extra == 'ocria'", specifier = ">=0.28.0" },
     { name = "httpx", marker = "extra == 'runners'", specifier = ">=0.28.0" },
@@ -2768,12 +2774,14 @@ requires-dist = [
     { name = "pandas", specifier = ">=2.0.0" },
     { name = "pdf2image", marker = "extra == 'anthropic'", specifier = ">=1.16.0" },
     { name = "pdf2image", marker = "extra == 'google'", specifier = ">=1.16.0" },
+    { name = "pdf2image", marker = "extra == 'infinity-parser3'", specifier = ">=1.16.0" },
     { name = "pdf2image", marker = "extra == 'local'", specifier = ">=1.16.0" },
     { name = "pdf2image", marker = "extra == 'openai'", specifier = ">=1.16.0" },
     { name = "pdf2image", marker = "extra == 'runners'", specifier = ">=1.16.0" },
     { name = "pillow", marker = "extra == 'anthropic'", specifier = ">=10.0.0" },
     { name = "pillow", marker = "extra == 'google'", specifier = ">=10.0.0" },
     { name = "pillow", marker = "extra == 'indra'", specifier = ">=10.0.0" },
+    { name = "pillow", marker = "extra == 'infinity-parser3'", specifier = ">=10.0.0" },
     { name = "pillow", marker = "extra == 'local'", specifier = ">=10.0.0" },
     { name = "pillow", marker = "extra == 'ocria'", specifier = ">=10.0.0" },
     { name = "pillow", marker = "extra == 'openai'", specifier = ">=10.0.0" },
@@ -2808,7 +2816,7 @@ requires-dist = [
     { name = "unstructured-client", marker = "extra == 'unstructured'", specifier = ">=0.26.0" },
     { name = "warp-ingest", extras = ["ocr"], marker = "extra == 'runners'", specifier = ">=2.0.1" },
 ]
-provides-extras = ["anthropic", "anyformat", "aws", "azure", "chunkr", "datalab", "dev", "docling", "extend", "fast", "google", "indra", "landingai", "liteparse", "llamaparse", "local", "ocria", "openai", "pymupdf4llm", "reducto", "runners", "unstructured", "upstage"]
+provides-extras = ["anthropic", "anyformat", "aws", "azure", "chunkr", "datalab", "dev", "docling", "extend", "fast", "google", "indra", "infinity-parser3", "landingai", "liteparse", "llamaparse", "local", "ocria", "openai", "pymupdf4llm", "reducto", "runners", "unstructured", "upstage"]
 
 [[package]]
 name = "partial-json-parser"
