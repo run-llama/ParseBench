@@ -16,6 +16,7 @@ from .forms_v2_inputs import (
     FieldLocation,
     Out,
     Reading,
+    Readings,
     Reference,
     _date_unit,
     _isdigits,
@@ -26,7 +27,7 @@ from .forms_v2_inputs import (
 )
 
 
-def _boxes_before_captions(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _boxes_before_captions(ref: Reference, out: Out) -> Readings:
     """A row of character boxes may be transcribed immediately above all its captions.
 
     Each column is the one-based starting box. The final field occupies
@@ -37,7 +38,7 @@ def _boxes_before_captions(ref: Reference, out: Out) -> dict[int, Reading | None
         loc = it.location
         if it.kind == "text" and loc and loc.prefix and loc.column and not (loc.width or loc.row or loc.header):
             groups.setdefault(loc.prefix, []).append((x, loc.column))
-    results: dict[int, Reading | None] = {}
+    results: Readings = {}
     for prefix, fields in groups.items():
         starts = [col - 1 for _, col in fields]
         if len(starts) < 3 or starts[0] != 0 or any(a >= b for a, b in zip(starts, starts[1:], strict=False)):
@@ -100,7 +101,7 @@ def _pair_copy(
     return pair[0], pair[1]
 
 
-def _anchored_line_columns(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _anchored_line_columns(ref: Reference, out: Out) -> Readings:
     """Recover a run of numbered amounts or answer lines from its annotated printed delimiters."""
     lines: dict[str, dict[str, list[int]]] = {}
     for x, it in enumerate(ref.items):
@@ -116,7 +117,7 @@ def _anchored_line_columns(ref: Reference, out: Out) -> dict[int, Reading | None
             and not p.unit
         ):
             lines.setdefault(p.anchor, {}).setdefault(p.number, []).append(x)
-    results: dict[int, Reading | None] = {}
+    results: Readings = {}
     if not lines:
         return results
     # Keep offsets stable when ignoring emphasis around printed captions.
@@ -366,7 +367,7 @@ def _repeated_caption_row(
         return []
     rows = []
     for row in out.grids[tid]:
-        starts = [i for i, j in enumerate(row) if j >= 0 and out.cells[j].words[: len(label)] == label]
+        starts = [i for i, j in enumerate(row) if j >= 0 and out.cells[j].starts_with(label)]
         if starts:
             rows.append((row, starts))
     if not rows:
@@ -434,7 +435,7 @@ def _record_owner(ref: Reference, out: Out, loc: FieldLocation, start: int, stop
     for row, offset in ((1, 1), (2, split + 1)):
         for j, caption in enumerate(records[row], offset):
             words = word_keys(caption)
-            if out.cells[lines[j]].words[: len(words)] != words or (lines[j] == hit) != (caption == loc.option):
+            if not out.cells[lines[j]].starts_with(words) or (lines[j] == hit) != (caption == loc.option):
                 return 0
     return owner
 
@@ -543,9 +544,9 @@ def _mail_pair(ref: Reference, out: Out, ci: int, start: int) -> tuple[Reading |
     return _pair_copy(ref, out, b, first, last, slot, "@")
 
 
-def _numbered_owner_inputs(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _numbered_owner_inputs(ref: Reference, out: Out) -> Readings:
     """A numbered input can put the owner in parentheses before or after the response."""
-    result: dict[int, Reading | None] = {}
+    result: Readings = {}
     for x, loc in ref.positioned_fields:
         it = ref.items[x]
         if not loc.anchor or loc.option != it.label:
@@ -586,7 +587,7 @@ def _numbered_owner_inputs(ref: Reference, out: Out) -> dict[int, Reading | None
     return result
 
 
-def _anchored_text(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _anchored_text(ref: Reference, out: Out) -> Readings:
     """Read an explicit field between two printed labels, or within a unique section."""
     result = _numbered_owner_inputs(ref, out)
     for x, it in enumerate(ref.items):
@@ -627,7 +628,7 @@ def _anchored_text(ref: Reference, out: Out) -> dict[int, Reading | None]:
         # caption also appears, let the ordinary matcher own that copy.
         full = it.label_words
         if full and full[0].isdigit() and full[1:] == title and not label:
-            if any(out.cells[j].words[: len(full)] == full for j in range(len(out.cells))):
+            if any(out.cells[j].starts_with(full) for j in range(len(out.cells))):
                 continue
         ci, first = found[0]
         c = out.cells[ci]
@@ -677,7 +678,7 @@ def _anchored_text(ref: Reference, out: Out) -> dict[int, Reading | None]:
         if len(label) >= 3 and until and not loc.after and first > c.last and c.table < 0:
             # One detached response can be a single-cell grid or an
             # explicit blank line. Both printed boundaries must survive.
-            stop = next((j for j in range(ci + 1, len(out.cells)) if out.cells[j].words[: len(until)] == until), -1)
+            stop = next((j for j in range(ci + 1, len(out.cells)) if out.cells[j].starts_with(until)), -1)
             section = [j for j in range(ci + 1, stop) if out.cells[j].table >= 0 or out.cells[j].text.strip()]
             if len(section) >= 2:
                 index, slot = section[-2:]
@@ -687,7 +688,7 @@ def _anchored_text(ref: Reference, out: Out) -> dict[int, Reading | None]:
                     and out.cells[index].words == label
                     and not _BLANK_MARK.search(q.text)
                     and not any(re.match(r"^\s*#*\s*\d+[.]\s+", out.cells[j].text) for j in section[:-2])
-                    and sum(out.cells[j].words[: len(label)] == label for j in section) == 1
+                    and sum(out.cells[j].starts_with(label) for j in section) == 1
                     and (a.fill or (a.table >= 0 and out.grids[a.table] == [[slot]]))
                 ):
                     result[x] = Reading(out.cells[slot].word_tokens, a.text)
@@ -739,7 +740,7 @@ def _anchored_text(ref: Reference, out: Out) -> dict[int, Reading | None]:
                             break
                 scope_end = j + 1
                 starts = range(first, line.last + 1) if j == ci else [line.first]
-                parallel = repeated and j > ci and out.cells[j].words[: len(label)] == label
+                parallel = repeated and j > ci and out.cells[j].starts_with(label)
                 if parallel or (inline and j > ci and line.text.count(":") >= 2):
                     starts = line.tokens
                 for pos in starts:
@@ -936,7 +937,7 @@ def _anchored_text(ref: Reference, out: Out) -> dict[int, Reading | None]:
     return result
 
 
-def _ordered_line_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _ordered_line_readings(ref: Reference, out: Out) -> Readings:
     """Bind numbered rows whose rules give column ordinals and optional totals."""
     rows: dict[str, dict[int, list[int]]] = {}
     captions: dict[str, list[str]] = {}
@@ -972,7 +973,7 @@ def _ordered_line_readings(ref: Reference, out: Out) -> dict[int, Reading | None
     for ci, c in enumerate(out.cells):
         if c.table < 0 and c.first <= c.last:
             candidates.setdefault(out.toks[c.first].key, []).append(ci)
-    results: dict[int, Reading | None] = {}
+    results: Readings = {}
     for code, cols in rows.items():
         lines = candidates.get(code, [])
         if not lines or len(captions[code]) not in (1, 2) or any(len(xs) != 1 for xs in cols.values()):
@@ -989,7 +990,7 @@ def _ordered_line_readings(ref: Reference, out: Out) -> dict[int, Reading | None
             if len(words) != count or ci < 0 or out.cells[ci].table >= 0:
                 continue
             sub = word_keys(captions[code][1])
-            if not sub or out.cells[ci].words[: len(sub)] != sub:
+            if not sub or not out.cells[ci].starts_with(sub):
                 continue
             count = len(sub)
         elif (full := printed.get(code)) and full[: len(title)] == title and words[1 : 1 + len(full)] == full:
@@ -1109,9 +1110,9 @@ def _partial_date(
     ]
 
 
-def _wrapped_digit_caption(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _wrapped_digit_caption(ref: Reference, out: Out) -> Readings:
     """An exact two-line caption ending in a parenthesis can own a row of digits."""
-    result: dict[int, Reading | None] = {}
+    result: Readings = {}
     titles = Counter(it.label.casefold() for it in ref.items if it.kind == "text")
     for x, it in ref.root_fields:
         label = it.label.casefold()
@@ -1132,9 +1133,9 @@ def _wrapped_digit_caption(ref: Reference, out: Out) -> dict[int, Reading | None
     return result
 
 
-def _trailing_input_series(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _trailing_input_series(ref: Reference, out: Out) -> Readings:
     """Bind the unlabelled final slot after a full run of captioned address components."""
-    result: dict[int, Reading | None] = {}
+    result: Readings = {}
     for x, loc in ref.positioned_fields:
         if not loc.anchor or loc.width < 4 or loc.column != loc.width:
             continue
@@ -1172,9 +1173,9 @@ def _trailing_input_series(ref: Reference, out: Out) -> dict[int, Reading | None
     return result
 
 
-def _segmented_record_ids(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _segmented_record_ids(ref: Reference, out: Out) -> Readings:
     """Two-line records may put segmented identifiers under their own lower heading."""
-    results: dict[int, Reading | None] = {}
+    results: Readings = {}
     for x, loc in ref.positioned_fields:
         if loc.unit != "-" or not loc.header or not loc.row:
             continue
@@ -1216,9 +1217,9 @@ def _segmented_record_ids(ref: Reference, out: Out) -> dict[int, Reading | None]
     return results
 
 
-def _compact_id_columns(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _compact_id_columns(ref: Reference, out: Out) -> Readings:
     """Recover the printed column index when every row joins a code to its answer."""
-    results: dict[int, Reading | None] = {}
+    results: Readings = {}
     if not out.grids:
         return results
     for x, p in ref.positioned_fields:
@@ -1253,7 +1254,7 @@ def _compact_id_columns(ref: Reference, out: Out) -> dict[int, Reading | None]:
     return results
 
 
-def _flat_grid_blanks(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _flat_grid_blanks(ref: Reference, out: Out) -> Readings:
     """Recover named grid rows printed as a row code followed by explicit markers."""
     rows: dict[str, dict[int, tuple[int, str]]] = {}
     for x, location in ref.positioned_fields:
@@ -1263,7 +1264,7 @@ def _flat_grid_blanks(ref: Reference, out: Out) -> dict[int, Reading | None]:
         if location.column in row:
             return {}
         row[location.column] = (x, location.header)
-    results: dict[int, Reading | None] = {}
+    results: Readings = {}
     for code, columns in rows.items():
         width = len(columns)
         if width < 2 or columns.keys() != set(range(1, width + 1)):
@@ -1299,13 +1300,13 @@ def _flat_grid_blanks(ref: Reference, out: Out) -> dict[int, Reading | None]:
     return results
 
 
-def _segmented_entries(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _segmented_entries(ref: Reference, out: Out) -> Readings:
     """Collect fixed-width entries split into digit boxes or short lists.
 
     A header with a width but no column describes one entry spanning all
     printed positions. An optional literal separator occupies positions too.
     """
-    result: dict[int, Reading | None] = {}
+    result: Readings = {}
     for x, p in ref.positioned_fields:
         if not p.header or not p.width or p.column or p.anchor or p.row or p.body_row:
             continue
@@ -1316,7 +1317,7 @@ def _segmented_entries(ref: Reference, out: Out) -> dict[int, Reading | None]:
         # A date split into day, month and year may repeat its complete
         # title once per part. Require all three adjacent, distinct slots.
         if p.width == 8 and not p.unit:
-            matches = [i for i in range(len(out.cells)) if out.cells[i].words[: len(header)] == header]
+            matches = [i for i in range(len(out.cells)) if out.cells[i].starts_with(header)]
             if len(matches) == 3 and all(out.next_line(a) == b for a, b in zip(matches, matches[1:], strict=False)):
                 parts = [out.cells[i].word_tokens[len(header) :] for i in matches]
                 if all(
@@ -1414,7 +1415,7 @@ def _separate_details(ref: Reference, out: Out, x: int, amount: int, anchor: str
     printed = ref.printed_words
     if not title or len(boundary) < 6 or printed.count(" " + " ".join(title + boundary) + " ") != 1:
         return None
-    if sum(out.cells[i].words[: len(title)] == title for i in range(len(out.cells))) != 1:
+    if sum(out.cells[i].starts_with(title) for i in range(len(out.cells))) != 1:
         return None
     c = out.cells[detail]
     if c.text.lstrip().startswith("#") or c.marks:
@@ -1432,9 +1433,9 @@ def _separate_details(ref: Reference, out: Out, x: int, amount: int, anchor: str
     return out.explicit_slot(c, len(name) + 1 if sep else 0, value)
 
 
-def _anchored_tail_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _anchored_tail_readings(ref: Reference, out: Out) -> Readings:
     """Use a printed caption to bound a signature marker or an amount followed by details."""
-    result: dict[int, Reading | None] = {}
+    result: Readings = {}
     for x, it in enumerate(ref.items):
         p = it.location
         if not p or not p.anchor or p.header or p.number or p.row or p.until:
@@ -1475,9 +1476,9 @@ def _anchored_tail_readings(ref: Reference, out: Out) -> dict[int, Reading | Non
     return result
 
 
-def _repeated_unit_inputs(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _repeated_unit_inputs(ref: Reference, out: Out) -> Readings:
     """An option with a dotted write-in can repeat its unit and caption before an explicit blank."""
-    result: dict[int, Reading | None] = {}
+    result: Readings = {}
     for x, p in ref.positioned_fields:
         if not p.anchor or p.width or p.number or p.until or not p.unit or not x:
             continue
@@ -1502,9 +1503,9 @@ def _repeated_unit_inputs(ref: Reference, out: Out) -> dict[int, Reading | None]
     return result
 
 
-def _listed_digits(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _listed_digits(ref: Reference, out: Out) -> Readings:
     """Collect indented, unlabelled digit boxes owned by one list heading."""
-    results: dict[int, Reading | None] = {}
+    results: Readings = {}
     child = re.compile(r"( +)[-+*] +: +(\d|\[_{2,}\])\s*")
     if not any(" : " in c.text and child.fullmatch(c.text) for c in out.cells):
         return results
@@ -1569,7 +1570,7 @@ def _listed_digits(ref: Reference, out: Out) -> dict[int, Reading | None]:
     return results
 
 
-def _anchored_lines(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _anchored_lines(ref: Reference, out: Out) -> Readings:
     """Resolve a subcaption in a bounded section, or N adjacent slots below a printed heading."""
     results = _listed_digits(ref, out)
     for x, it in enumerate(ref.items):
@@ -1588,9 +1589,7 @@ def _anchored_lines(ref: Reference, out: Out) -> dict[int, Reading | None]:
         inline = not starts and bool(caption) and not end and loc.width > 1
         if inline:
             caption = heading + caption
-            starts = [
-                i for i, c in enumerate(out.cells) if c.table < 0 and out.cells[i].words[: len(caption)] == caption
-            ]
+            starts = [i for i, c in enumerate(out.cells) if c.table < 0 and out.cells[i].starts_with(caption)]
         # The heading may be repeated as a list item with its own
         # fill line, followed immediately by the second labelled slot.
         if len(starts) == 2 and end and not loc.after and out.next_line(starts[0]) == starts[1]:
@@ -1602,7 +1601,7 @@ def _anchored_lines(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 and out.cells[slot].words in (caption, caption + end)
                 and re.search(r"\[_{2,}\]\s*$", out.cells[slot].text)
                 and not any(t.box for t in out.toks[out.cells[slot].first : out.cells[slot].last + 1])
-                and sum(out.cells[i].words[: len(caption)] == caption for i in range(len(out.cells))) == 1
+                and sum(out.cells[i].starts_with(caption) for i in range(len(out.cells))) == 1
             ):
                 results[x] = Reading([], "")
                 continue
@@ -1612,7 +1611,7 @@ def _anchored_lines(ref: Reference, out: Out) -> dict[int, Reading | None]:
             continue
         first = starts[0]
         if end:
-            stops = [i for i in range(first + 1, len(out.cells)) if out.cells[i].words[: len(end)] == end]
+            stops = [i for i in range(first + 1, len(out.cells)) if out.cells[i].starts_with(end)]
             if not stops or any(c.table >= 0 for c in out.cells[first + 1 : stops[0]]):
                 continue
             # A repeated alternative separator can bracket a single
@@ -1622,7 +1621,7 @@ def _anchored_lines(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 if (
                     1 <= len(rows) <= 2
                     and all(c.table < 0 and not c.fill for c in rows)
-                    and not any(out.cells[j].words[: len(caption)] == caption for j in range(first + 1, stops[0]))
+                    and not any(out.cells[j].starts_with(caption) for j in range(first + 1, stops[0]))
                     and rows[-1].text.rstrip().endswith(":")
                     and word_keys(" ".join(c.text for c in rows)) == end + caption
                     and not any(t.box for t in out.toks[rows[0].first : rows[-1].last + 1])
@@ -1662,7 +1661,7 @@ def _anchored_lines(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 and ref.items[x - 1].label_words == heading
             ):
                 index = out.next_line(stops[0])
-                if index >= 0 and out.cells[index].table < 0 and out.cells[index].words[: len(heading)] == heading:
+                if index >= 0 and out.cells[index].table < 0 and out.cells[index].starts_with(heading):
                     cell = out.cells[index]
                     start = out.toks[cell.first + len(heading) - 1].end
                     pair = re.fullmatch(r"\s*:\s*+(?:(\S+)\s+)?(\w+)\s*:\s*(\S*)\s*", cell.text[start:])
@@ -1671,7 +1670,7 @@ def _anchored_lines(ref: Reference, out: Out) -> dict[int, Reading | None]:
                         and word_keys(pair[2]) == caption
                         and [k for j in section for k in out.cells[j].words] in ([], end)
                         and not any(t.box for t in out.toks[out.cells[first].first : cell.last + 1])
-                        and sum(out.cells[j].words[: len(heading)] == heading for j in range(len(out.cells))) == 2
+                        and sum(out.cells[j].starts_with(heading) for j in range(len(out.cells))) == 2
                         and not any(out.cells[j].words[:1] == caption for j in range(len(out.cells)))
                     ):
                         results[x - 1] = out.explicit_slot(cell, start + pair.start(1), pair[1]) if pair[1] else None
@@ -1727,7 +1726,7 @@ def _anchored_lines(ref: Reference, out: Out) -> dict[int, Reading | None]:
             ci = lines[0]
         else:
             ci = first if inline else out.next_line(first)
-            if ci < 0 or out.cells[ci].words[: len(caption)] != caption:
+            if ci < 0 or not out.cells[ci].starts_with(caption):
                 continue
         c = out.cells[ci]
         tokens = out.cells[ci].word_tokens
@@ -1765,7 +1764,7 @@ def _anchored_lines(ref: Reference, out: Out) -> dict[int, Reading | None]:
             value = Reading([tokens[pos]], parts[ix]) if parts[ix] else Reading([], "")
         following = out.next_line(ci)
         if following >= 0 and (
-            out.cells[following].words[: len(caption)] == caption
+            out.cells[following].starts_with(caption)
             if caption
             else re.fullmatch(group, out.cells[following].text.replace(_BLANK, " "))
         ):
@@ -1811,7 +1810,7 @@ def _blank_parts(text: str, size: int) -> bool:
 
 def _numbered_decimal_parts(
     out: Out, keys: list[tuple[str, ...]], amounts: dict[tuple[str, ...], tuple[int, int]]
-) -> dict[int, Reading | None]:
+) -> Readings:
     """A numbered amount with a printed decimal comma has two components but one outer box."""
     if not amounts:
         return {}
@@ -1838,7 +1837,7 @@ def _numbered_decimal_parts(
         for i, end in hits
     ):
         return {}
-    result: dict[int, Reading | None] = {x: None for pair in amounts.values() for x in pair}
+    result: Readings = {x: None for pair in amounts.values() for x in pair}
     for title, hits in rows.items():
         if len(hits) != 1:
             continue
@@ -1980,7 +1979,7 @@ def _bounded_parts(
     return [Reading([], ""), Reading([], "")]
 
 
-def _whole_input_blanks(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _whole_input_blanks(ref: Reference, out: Out) -> Readings:
     """An explicit blank for one printed input can cover its individual digit groups.
 
     The annotation lists every component, in order, and the complete printed caption.
@@ -1996,7 +1995,7 @@ def _whole_input_blanks(ref: Reference, out: Out) -> dict[int, Reading | None]:
     if not parts:
         return {}
 
-    result: dict[int, Reading | None] = {}
+    result: Readings = {}
     amounts: dict[tuple[str, ...], tuple[int, int]] = {}
     keys = [tuple(out.cells[i].words) for i in range(len(out.cells))]
     for (caption, header), members in parts.items():

@@ -17,6 +17,7 @@ from .forms_v2_inputs import (
     FieldLine,
     Out,
     Reading,
+    Readings,
     Reference,
     record_slot,
     word_keys,
@@ -59,7 +60,7 @@ def _lettered_stub(ref: Reference, out: Out, ci: int) -> tuple[int, list[int]] |
     return fields[0]
 
 
-def _alternative_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _alternative_amounts(ref: Reference, out: Out) -> Readings:
     """Bind 'Caption $ [___] or 15 %' to a checkbox heading with a printed abbreviation."""
     fields: dict[tuple[str, tuple[str, ...]], dict[str, list[int]]] = {}
     headings: dict[str, list[tuple[str, ...]]] = {}
@@ -79,7 +80,7 @@ def _alternative_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
     # Both units must be explicit, either on one line or in two sibling entries.
     pair = re.compile(rf"\s*(.+?)\s+([$£€])\s*:?\s*{amount}(?:\s+or\s+{amount}\s*%)?\s*", re.I)
     percent = re.compile(rf"\s*or\s*%\s*:\s*{amount}\s*", re.I)
-    results: dict[int, Reading | None] = {}
+    results: Readings = {}
     heading: FieldLine | None = None
     owners: dict[str, set[int]] = {}
     owner = ""
@@ -128,9 +129,9 @@ def _alternative_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
     return results
 
 
-def _anchored_unit_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _anchored_unit_amounts(ref: Reference, out: Out) -> Readings:
     """An explicit numeric answer bounded by its caption and annotated printed unit."""
-    results: dict[int, Reading | None] = {}
+    results: Readings = {}
     for x, loc in ref.positioned_fields:
         if not (loc.anchor and loc.unit) or loc.row or loc.width:
             continue
@@ -154,14 +155,14 @@ def _anchored_unit_amounts(ref: Reference, out: Out) -> dict[int, Reading | None
     return results
 
 
-def _choice_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _choice_amounts(ref: Reference, out: Out) -> Readings:
     """A row can have both a choice group and a separate monetary answer."""
     groups = {
         loc.anchor: loc.choices
         for it in ref.items
         if it.kind == "box" and (loc := it.location) and loc.anchor and loc.choices
     }
-    result: dict[int, Reading | None] = {}
+    result: Readings = {}
     if not groups:
         return result
     for x, it in ref.caption_fields:
@@ -184,9 +185,9 @@ def _choice_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
     return result
 
 
-def _positioned_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _positioned_amounts(ref: Reference, out: Out) -> Readings:
     """Recover a full run of delimited amounts under a printed row caption."""
-    results: dict[int, Reading | None] = {}
+    results: Readings = {}
     for x, loc in ref.positioned_fields:
         if not loc.row or loc.header or loc.anchor or not 1 <= loc.column <= loc.width:
             continue
@@ -233,9 +234,9 @@ def _positioned_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
     return results
 
 
-def _lettered_total_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _lettered_total_readings(ref: Reference, out: Out) -> Readings:
     """'Section Caption (Total A)' can span a heading and a caption | A | amount row."""
-    results: dict[int, Reading | None] = {}
+    results: Readings = {}
     for x, it in ref.caption_fields:
         match = re.fullmatch(r"(?:(\d+\.\d+) )?(.+) \(Total ([A-Z])\)", it.path)
         if not match:
@@ -286,7 +287,7 @@ def _lettered_total_readings(ref: Reference, out: Out) -> dict[int, Reading | No
     return results
 
 
-def _spanning_numbered_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _spanning_numbered_amounts(ref: Reference, out: Out) -> Readings:
     """Two complete numbered captions may span two independently boxed amounts at the right."""
     if not any(c.rowspanned for c in out.cells):
         return {}
@@ -301,7 +302,7 @@ def _spanning_numbered_amounts(ref: Reference, out: Out) -> dict[int, Reading | 
     if not titles:
         return {}
     starts = Counter(tuple(out.cells[j].words) for j in range(len(out.cells)))
-    result: dict[int, Reading | None] = {}
+    result: Readings = {}
     for j, c in enumerate(out.cells):
         # A long shared caption can have consecutive row IDs in the
         # margin. Require both label texts, a stable amount column, and
@@ -338,7 +339,7 @@ def _spanning_numbered_amounts(ref: Reference, out: Out) -> dict[int, Reading | 
                         for v in (amount, out.cells[above[amount.col]])
                     ):
                         result[x] = out.read(amount)
-        if c.table < 0 or c.col + 2 != len(out.grids[c.table][c.row]):
+        if c.table < 0 or c.col + 2 != len(out.row_of(c)):
             continue
         heading = tuple(c.words)
         matches = titles.get(heading, [])
@@ -367,7 +368,7 @@ def _spanning_numbered_amounts(ref: Reference, out: Out) -> dict[int, Reading | 
     return result
 
 
-def _panel_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _panel_amounts(ref: Reference, out: Out) -> Readings:
     """Two panels can flatten as a run of numbered captions followed by answers in panel order."""
     decimal = re.compile(r"[-+−]?\d[\d,]*\.\d{2}")
     cells = out.visible_cells
@@ -387,7 +388,7 @@ def _panel_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
             copies.setdefault(heading, set()).add(lines[i + 1].replace(",", "").replace("−", "-"))
     # Index a row by the first line of its left panel. The next
     # repeated layout and consecutive right-hand number confirm it.
-    results: dict[int, Reading | None] = {}
+    results: Readings = {}
     runs: dict[int, tuple[int, int, bool, list[int]]] = {}
     incomplete: dict[int, tuple[int, int]] = {}
     for j in range(1, len(lines) - 2):
@@ -670,7 +671,7 @@ def _panel_title(ref: Reference, out: Out, c: Cell, code: str, title: list[str])
     return len(keys) >= 2 and keys == side(row) and " " + " ".join(group) + " " in ref.printed_words
 
 
-def _lettered_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _lettered_amounts(ref: Reference, out: Out) -> Readings:
     """Bind each printed subrow code to its parent, description and amount, independent of syntax."""
     amounts: dict[str, int] = {}
     labels: dict[str, int] = {}
@@ -687,7 +688,7 @@ def _lettered_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
         fields[m[1]] = x
     if not amounts:
         return {}
-    results: dict[int, Reading | None] = {}
+    results: Readings = {}
     seen: Counter[str] = Counter()
     explicit: dict[int, Reading] = {}
     packed = re.compile(rf"\b(\d+)\s+([^()\d]+\([^()]+\))\s+\1A\s+({_ROW_MONEY})\s+\1B\b")
@@ -832,7 +833,7 @@ def _lettered_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
     return results
 
 
-def _trailing_code_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _trailing_code_amounts(ref: Reference, out: Out) -> Readings:
     """Match 'Caption (printed instruction) | amount | 12A' across cells or lines."""
     titles: dict[tuple[str, ...], list[tuple[int, str]]] = {}
     for x, it in ref.root_fields:
@@ -842,7 +843,7 @@ def _trailing_code_amounts(ref: Reference, out: Out) -> dict[int, Reading | None
         return {}
     paper = ref.printed_words
     cells = [c for c in out.cells if not c.colspanned and (c.table >= 0 or c.text.strip())]
-    results: dict[int, Reading | None] = {}
+    results: Readings = {}
     for i, c in enumerate(cells):
         code = c.text.strip()
         if i < 2 or not re.fullmatch(r"\d+[A-Z]", code):
@@ -868,7 +869,7 @@ def _trailing_code_amounts(ref: Reference, out: Out) -> dict[int, Reading | None
     return results
 
 
-def _numbered_amount_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _numbered_amount_readings(ref: Reference, out: Out) -> Readings:
     """Read numbered zł amounts following printed instructions or inside an owner grid."""
     if not any("zł" in c.text for c in out.cells):
         return {}
@@ -879,7 +880,7 @@ def _numbered_amount_readings(ref: Reference, out: Out) -> dict[int, Reading | N
     if len(fields) < 3:
         return {}
 
-    results: dict[int, Reading | None] = {}
+    results: Readings = {}
     slot = re.compile(
         r"(?:^|\s)(?:\*\*)?(\d{2,3})\.(?:\*\*)?\s+(?:zł(?:,\s*gr)?\s*:?\s*)?(\[_{2,}\]|[-+−]?\d+(?:[.,]\d+)*)\s*$"
     )
@@ -942,7 +943,7 @@ def _numbered_amount_readings(ref: Reference, out: Out) -> dict[int, Reading | N
     return results
 
 
-def _bracketed_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _bracketed_amounts(ref: Reference, out: Out) -> Readings:
     """A shared title can identify a block whose amounts sit between printed field codes."""
     if not ref.page_text:
         return {}
@@ -968,7 +969,7 @@ def _bracketed_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
     if not peers:
         return {}
 
-    results: dict[int, Reading | None] = {}
+    results: Readings = {}
     counts = Counter(key for c in out.cells for key in code.findall(c.text))
     copies: dict[int, list[Reading]] = {}
     titles = {unique[key][1] for key in peers}
@@ -1008,7 +1009,7 @@ def _bracketed_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
     return results
 
 
-def _coded_grid_rows(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _coded_grid_rows(ref: Reference, out: Out) -> Readings:
     """Read 'Line 1234 — Caption — Column' from a caption | ID | values grid."""
     if not out.grids:
         return {}
@@ -1018,7 +1019,7 @@ def _coded_grid_rows(ref: Reference, out: Out) -> dict[int, Reading | None]:
             fields.setdefault(rule[1], []).append((x, word_keys(rule[2]), word_keys(rule[3])))
     if not fields:
         return {}
-    results: dict[int, Reading | None] = {}
+    results: Readings = {}
     seen: Counter[str] = Counter()
     for grid in out.grids:
         if len(grid) < 2:
@@ -1056,7 +1057,7 @@ def _coded_grid_rows(ref: Reference, out: Out) -> dict[int, Reading | None]:
 _ROW_ID = r"(?:\d{1,5}[A-Z]?|[A-Z])"
 
 
-def _coded_amount_lines(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _coded_amount_lines(ref: Reference, out: Out) -> Readings:
     """Resolve 'Caption 7A: amount' and paired lines under a shared heading."""
     fields: dict[str, list[tuple[int, str, str]]] = {}
     for x, it in ref.caption_fields:
@@ -1096,7 +1097,7 @@ def _coded_amount_lines(ref: Reference, out: Out) -> dict[int, Reading | None]:
 
     seen: Counter[str] = Counter()
     echoes: dict[str, set[str]] = {}
-    results: dict[int, Reading | None] = {}
+    results: Readings = {}
     previous: list[str] = []
     heading: list[str] = []
     bound: set[str] = set()
@@ -1115,7 +1116,7 @@ def _coded_amount_lines(ref: Reference, out: Out) -> dict[int, Reading | None]:
             # already occupies the answer slot. Only take an adjacent code.
             if code not in coded or c.col != 1:
                 continue
-            row = out.grids[c.table][c.row]
+            row = out.row_of(c)
             if -1 in row or not fits(code, out.cells[row[0]].words):
                 continue
             first = out.cells[row[0]]
@@ -1272,7 +1273,7 @@ def _coded_amount_lines(ref: Reference, out: Out) -> dict[int, Reading | None]:
     return results
 
 
-def _numbered_row_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _numbered_row_amounts(ref: Reference, out: Out) -> Readings:
     """Resolve a row code and caption followed by a numbered amount with printed cents."""
     fields: dict[tuple[str, ...], dict[str, list[int]]] = {}
     for x, it in ref.caption_fields:
@@ -1280,7 +1281,7 @@ def _numbered_row_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]
             fields.setdefault((pair[1].casefold(), *word_keys(pair[3])), {}).setdefault(pair[2], []).append(x)
     if not fields:
         return {}
-    result: dict[int, Reading | None] = {}
+    result: Readings = {}
     counts = Counter(out.toks[c.first].key for c in out.cells if c.first <= c.last)
     for i, c in enumerate(out.cells):
         heading = tuple(c.words)
@@ -1312,7 +1313,7 @@ def _numbered_row_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]
     return result
 
 
-def _paired_currency_masks(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _paired_currency_masks(ref: Reference, out: Out) -> Readings:
     """Two side-by-side numbered captions can precede both amounts in the same order."""
     labels: dict[str, int] = {}
     for x, it in ref.root_fields:
@@ -1322,7 +1323,7 @@ def _paired_currency_masks(ref: Reference, out: Out) -> dict[int, Reading | None
     lines = [c.text.strip() for c in cells]
     paper = " ".join(ref.page_text.split())
     ids = Counter(m[1] for line in lines if (m := re.match(r"[#* -]*(\d+)(?=\s|$|[*£$€¥])", line)))
-    result: dict[int, Reading | None] = {}
+    result: Readings = {}
     for j in range(4, len(cells)):
         if lines[j] not in {"£", "$", "€", "¥"} or not lines[j - 4].isdigit() or not lines[j - 2].isdigit():
             continue
@@ -1358,7 +1359,7 @@ def _paired_currency_masks(ref: Reference, out: Out) -> dict[int, Reading | None
     return result
 
 
-def _repeated_currency_frames(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _repeated_currency_frames(ref: Reference, out: Out) -> Readings:
     """Two printed currency masks under a numbered caption can precede one complete amount."""
     if not ref.page_text or not re.search(r"[$£€¥]\s*[.,•·]\s*0\s*0\s*[$£€¥]", ref.page_text):
         return {}
@@ -1372,7 +1373,7 @@ def _repeated_currency_frames(ref: Reference, out: Out) -> dict[int, Reading | N
     ]
     keys = out.token_keys
     text = " " + " ".join(keys) + " "
-    results: dict[int, Reading | None] = {}
+    results: Readings = {}
     for x, it in ref.caption_fields:
         if not re.match(r"\d+(?:\.\d+)? ", it.label):
             continue
@@ -1418,7 +1419,7 @@ def _repeated_currency_frames(ref: Reference, out: Out) -> dict[int, Reading | N
     return results
 
 
-def _printed_amount_frames(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _printed_amount_frames(ref: Reference, out: Out) -> Readings:
     """Read an explicit answer outside a printed amount mask or a short unit suffix."""
     if not ref.page_text or not any("□□" in c.text or "（" in c.text or "。" in c.text for c in out.cells):
         return {}
@@ -1427,7 +1428,7 @@ def _printed_amount_frames(ref: Reference, out: Out) -> dict[int, Reading | None
         if it.kind == "text" and not it.ctx and it.table < 0 and not it.location and not it.indexed_cell:
             titles.setdefault(tuple(it.label_words), []).append(x)
     paper = re.sub(r"\s+|□[□,.]*□", "", ref.page_text)
-    results: dict[int, Reading | None] = {}
+    results: Readings = {}
     counts = Counter(c.text.partition("：")[0].strip() for c in out.cells if c.table < 0 and "：" in c.text)
     for c in out.cells:
         if c.table >= 0:
@@ -1463,9 +1464,9 @@ def _printed_amount_frames(ref: Reference, out: Out) -> dict[int, Reading | None
     return results
 
 
-def _joint_amount_heading(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _joint_amount_heading(ref: Reference, out: Out) -> Readings:
     """'A and B fees £10' followed immediately by 'B fees £7' identifies both amounts."""
-    result: dict[int, Reading | None] = {}
+    result: Readings = {}
     for x, it in enumerate(ref.items[:-1]):
         nxt = ref.items[x + 1]
         if not it.ctx or any(t.kind != "text" or t.location or t.table >= 0 or t.indexed_cell for t in (it, nxt)):
@@ -1482,10 +1483,10 @@ def _joint_amount_heading(ref: Reference, out: Out) -> dict[int, Reading | None]
         if [keys.count(" " + " ".join(words) + " ") for words in (heading, a, b)] != [1, 0, 2]:
             continue
         for i, c in out.lines:
-            if c.words[: len(heading)] != heading:
+            if not c.starts_with(heading):
                 continue
             j = out.next_line(i)
-            if j < 0 or out.cells[j].words[: len(b)] != b:
+            if j < 0 or not out.cells[j].starts_with(b):
                 continue
             tail = out.next_line(j)
             if tail >= 0 and re.fullmatch(r"[£$€¥]?\s*[-+−]?\d[\d.,]*", out.cells[tail].text.strip()):
@@ -1504,13 +1505,13 @@ def _joint_amount_heading(ref: Reference, out: Out) -> dict[int, Reading | None]
     return result
 
 
-def _question_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _question_amounts(ref: Reference, out: Out) -> Readings:
     """The amount after a numbered question is independent of the options below it."""
     captions: dict[tuple[str, ...], list[int]] = {}
     for x, it in ref.root_fields:
         if re.fullmatch(r"(?:\d+[a-z]?|[a-z]) [^?]+\?", it.label) and len(title := it.label_words) >= 4:
             captions.setdefault(tuple(title), []).append(x)
-    results: dict[int, Reading | None] = {}
+    results: Readings = {}
     if not captions:
         return results
     repeats: dict[int, int] = {}
@@ -1552,9 +1553,9 @@ def _question_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
     return results
 
 
-def _lettered_currency_lines(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _lettered_currency_lines(ref: Reference, out: Out) -> Readings:
     """An amount may be repeated under its full heading and its lettered row inside one table cell."""
-    result: dict[int, Reading | None] = {}
+    result: Readings = {}
     for x, it in enumerate(ref.items):
         if (
             it.kind != "text"
@@ -1582,9 +1583,9 @@ def _lettered_currency_lines(ref: Reference, out: Out) -> dict[int, Reading | No
     return result
 
 
-def _wrapped_amount_notes(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _wrapped_amount_notes(ref: Reference, out: Out) -> Readings:
     """Match an empty money box between a wrapped caption and a printed side note."""
-    result: dict[int, Reading | None] = {}
+    result: Readings = {}
     if not ref.page_text:
         return result
     for x, it in enumerate(ref.items[:-1]):
@@ -1658,7 +1659,7 @@ def _wrapped_amount_notes(ref: Reference, out: Out) -> dict[int, Reading | None]
     return result
 
 
-def _instruction_block_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _instruction_block_amounts(ref: Reference, out: Out) -> Readings:
     """Read an answer after an entire printed numbered paragraph and its bullet list."""
     if not ref.page_text:
         return {}
@@ -1672,7 +1673,7 @@ def _instruction_block_amounts(ref: Reference, out: Out) -> dict[int, Reading | 
         if it.kind == "text" and not it.ctx and not it.location and not it.indexed_cell:
             labels.setdefault(tuple(it.label_words), []).append(x)
     paper = ref.printed_words
-    results: dict[int, Reading | None] = {}
+    results: Readings = {}
     for (i, line), (end, following) in zip(starts, starts[1:], strict=False):
         if int(following) != int(line) + 1 or end - i < 3:
             continue
@@ -1699,7 +1700,7 @@ def _instruction_block_amounts(ref: Reference, out: Out) -> dict[int, Reading | 
     return results
 
 
-def _equation_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _equation_readings(ref: Reference, out: Out) -> Readings:
     """Bind the amounts before and after the equals sign of a printed formula."""
     if not ref.page_text or "=" not in ref.page_text:
         return {}
@@ -1715,7 +1716,7 @@ def _equation_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
     for x, it in enumerate(ref.items):
         if it.kind == "text" and not it.location and not it.indexed_cell and it.table < 0:
             fields.setdefault(tuple(it.label_words), []).append(x)
-    result: dict[int, Reading | None] = {}
+    result: Readings = {}
     paper = {" ".join(line.split()) for line in ref.page_text.splitlines()}
     for ci, c in out.lines:
         if " =" not in c.text:
@@ -1789,9 +1790,9 @@ def _equation_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
     return result
 
 
-def _numbered_detail_rows(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _numbered_detail_rows(ref: Reference, out: Out) -> Readings:
     """A numbered amount may span the caption row and a separate line of details."""
-    result: dict[int, Reading | None] = {}
+    result: Readings = {}
     if not out.grids:
         return result
     for x, it in enumerate(ref.items[:-1]):
@@ -1831,9 +1832,9 @@ def _numbered_detail_rows(ref: Reference, out: Out) -> dict[int, Reading | None]
     return result
 
 
-def _anchored_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _anchored_amounts(ref: Reference, out: Out) -> Readings:
     """Read fields after explicit instructions, bounded by the line end or another printed phrase."""
-    results: dict[int, Reading | None] = {}
+    results: Readings = {}
     for x, loc in ref.positioned_fields:
         if not loc.anchor or loc.header or loc.width or loc.option or not (loc.number or loc.after or loc.inline):
             continue
@@ -1976,9 +1977,9 @@ def _anchored_amounts(ref: Reference, out: Out) -> dict[int, Reading | None]:
     return results
 
 
-def _bounded_calculations(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _bounded_calculations(ref: Reference, out: Out) -> Readings:
     """A box code and amount can move together just before their caption."""
-    results: dict[int, Reading | None] = {}
+    results: Readings = {}
     for x, it in ref.root_fields:
         if not it.printed_value_prefix or not (m := re.fullmatch(r"(.+) (\d+\.\d+)", it.label)):
             continue
@@ -2006,7 +2007,7 @@ def _bounded_calculations(ref: Reference, out: Out) -> dict[int, Reading | None]
         # The subtotal needs its own row or a clearly separate preceding
         # code and amount. A second unowned answer leaves the row ambiguous.
         if cells[j].table >= 0:
-            if -1 in out.grids[cells[j].table][cells[j].row] or any(c.rowspanned for c in cells[start:stop]):
+            if -1 in out.row_of(cells[j]) or any(c.rowspanned for c in cells[start:stop]):
                 continue
             if any((c.table, c.row) == (cells[j].table, cells[j].row) for c in cells[:start]):
                 continue
@@ -2027,7 +2028,7 @@ def _bounded_calculations(ref: Reference, out: Out) -> dict[int, Reading | None]
     return results
 
 
-def _dotted_amount_rows(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _dotted_amount_rows(ref: Reference, out: Out) -> Readings:
     """A dotted box ID can precede or follow a printed calculation."""
     titles: dict[tuple[str, ...], list[tuple[int, str, list[str]]]] = {}
     headings: dict[str, list[tuple[int, str]]] = {}
@@ -2045,7 +2046,7 @@ def _dotted_amount_rows(ref: Reference, out: Out) -> dict[int, Reading | None]:
             continue
         for title in (text + " " + code, code + " " + text):
             titles.setdefault(tuple(word_keys(title)), []).append((x, code, re.findall(r"\d+\.\d+", title)))
-    results: dict[int, Reading | None] = {}
+    results: Readings = {}
     if not titles and not headings:
         return results
     # A second printing may leave the formula after the amount.
@@ -2089,7 +2090,7 @@ def _dotted_amount_rows(ref: Reference, out: Out) -> dict[int, Reading | None]:
         text = c.text.strip()
         if c.table >= 0 and c.col:
             continue
-        row = out.grids[c.table][c.row] if c.table >= 0 else []
+        row = out.row_of(c) if c.table >= 0 else []
         if row and (-1 in row or not text):
             previous = ""
         if not text or -1 in row:

@@ -360,6 +360,9 @@ class Cell:
     marks: list[int] = field(default_factory=list)  # checkbox token positions in reading order
     merged: bool = False  # includes the origin and all covered positions
 
+    def starts_with(self, caption: list[str]) -> bool:
+        return self.words[: len(caption)] == caption
+
     @property
     def section_break(self) -> bool:
         """A table or Markdown heading closes any active label group."""
@@ -452,6 +455,10 @@ class Out:
             end = len(cell.text)
         tokens = [j for j in cell.tokens if start <= self.toks[j].start < end]
         return Reading(tokens, _strip(cell.text[start:end]))
+
+    def row_of(self, cell: Cell) -> list[int]:
+        """Physical positions of a table row, including placeholders for merged cells."""
+        return self.grids[cell.table][cell.row]
 
     def independent(self, row: Sequence[int]) -> bool:
         """All positions exist and each owns its own answer."""
@@ -1450,8 +1457,18 @@ class Occ:
     end: int
     q: float
 
+    @property
+    def tokens(self) -> range:
+        return range(self.start, self.end + 1)
 
-def record_slot(results: dict[int, Reading | None], x: int, reading: Reading | None) -> None:
+
+# A reader may leave an item out when it cannot identify its layout.
+# A present key with None means the layout applies but the answer is
+# unresolved. An explicit empty field is a Reading with no value tokens.
+type Readings = dict[int, Reading | None]
+
+
+def record_slot(results: Readings, x: int, reading: Reading | None) -> None:
     """A repeated claim on one slot is ambiguous, even if both entries have the same text."""
     results[x] = reading if x not in results else None
 

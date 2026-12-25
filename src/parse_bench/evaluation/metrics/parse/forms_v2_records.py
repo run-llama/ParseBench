@@ -16,6 +16,7 @@ from .forms_v2_inputs import (
     Cell,
     Out,
     Reading,
+    Readings,
     Reference,
     _date_unit,
     _isdigits,
@@ -26,7 +27,7 @@ from .forms_v2_inputs import (
 )
 
 
-def _lettered_rows(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _lettered_rows(ref: Reference, out: Out) -> Readings:
     """Read '12 Expenses (a) 0 (b) 130' under '(a) Direct (b) Indirect'."""
     rows: dict[str, list[tuple[int, str, list[str], list[str]]]] = {}
     for x, it in ref.caption_fields:
@@ -36,7 +37,7 @@ def _lettered_rows(ref: Reference, out: Out) -> dict[int, Reading | None]:
         return {}
 
     headers: dict[str, list[str]] = {}
-    result: dict[int, Reading | None] = {}
+    result: Readings = {}
     tags = re.compile(r"\(([a-z])\)\s+")
     amount = r"(?:\[_{2,}\]|[-+−]?\d[\d,.]*)"
     for c in out.cells:
@@ -81,7 +82,7 @@ def _lettered_rows(ref: Reference, out: Out) -> dict[int, Reading | None]:
     return result
 
 
-def _flat_lettered_rows(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _flat_lettered_rows(ref: Reference, out: Out) -> Readings:
     """Recover a complete A/B/... header followed by numbered rows of dates or addends."""
     rows: dict[tuple[str, str, str], dict[str, int]] = {}
     for x, it in ref.caption_fields:
@@ -99,7 +100,7 @@ def _flat_lettered_rows(ref: Reference, out: Out) -> dict[int, Reading | None]:
         return {}
     paper = ref.printed_words
     active: dict[str, tuple[list[str], list[int]]] = {}
-    slots: dict[int, Reading | None] = {}
+    slots: Readings = {}
     for _ci, c in enumerate(out.cells):
         if c.section_break:
             active = {}
@@ -143,7 +144,7 @@ def _flat_lettered_rows(ref: Reference, out: Out) -> dict[int, Reading | None]:
     return slots
 
 
-def _margin_row_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _margin_row_readings(ref: Reference, out: Out) -> Readings:
     """Resolve a margin number followed by a contiguous block of individually captioned lines."""
     groups: dict[str, dict[int, str]] = {}
     for x, it in ref.caption_fields:
@@ -168,7 +169,7 @@ def _margin_row_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
             group[y] = peer.label
         legends[number] = ctx
     groups = {k: g for k, g in groups.items() if len(set(g.values())) == len(g) >= 2}
-    hits: dict[int, Reading | None] = {}
+    hits: Readings = {}
     if not groups:
         return hits
     seen: set[str] = set()
@@ -186,7 +187,7 @@ def _margin_row_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 hits[x] = None
             continue
         seen.add(number)
-        block: dict[int, Reading | None] = {}
+        block: Readings = {}
         for line in out.cells[i + 1 :]:
             if line.table >= 0 or not line.text.strip():
                 break
@@ -208,7 +209,7 @@ def _margin_row_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
     return hits
 
 
-def _section_code_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _section_code_readings(ref: Reference, out: Out) -> Readings:
     """Match repeated section captions by their printed field codes.
 
     The same numbered section may use both 'code: answer' lines and
@@ -223,7 +224,7 @@ def _section_code_readings(ref: Reference, out: Out) -> dict[int, Reading | None
         return {}
     unique = {code: pairs[0] for code, pairs in fields.items() if len(pairs) == 1}
     headings = [i for i, c in enumerate(out.cells) if c.table < 0 and c.text.lstrip().startswith("#")]
-    results: dict[int, Reading | None] = {}
+    results: Readings = {}
     seen: Counter[str] = Counter()
     for i, start in enumerate(headings):
         title = out.cells[start].words
@@ -333,7 +334,7 @@ def _continues_named_grid(out: Out, table: int, paper: str, counts: Counter[str]
     return " " + " ".join([*word_keys(before), *titles[0], *word_keys(after)]) + " " in paper
 
 
-def _ordered_grid_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _ordered_grid_readings(ref: Reference, out: Out) -> Readings:
     """Recover a rectangular group of rules listed one column at a time."""
     if not out.grids:
         return {}
@@ -409,7 +410,7 @@ def _ordered_grid_readings(ref: Reference, out: Out) -> dict[int, Reading | None
             elif c.table < 0 and c.text.startswith("**") and _isdigits(keys[0]):
                 if tuple(keys[1:]) in owners or (heading and _isdigits(heading[0]) and len(keys[0]) <= len(heading[0])):
                     heading = keys
-    results: dict[int, Reading | None] = {}
+    results: Readings = {}
     for table, grid in enumerate(out.grids):
         if len(grid) < 2 or len(grid[0]) < 3 or -1 in grid[0]:
             continue
@@ -588,9 +589,7 @@ def _numbered_sections(out: Out, *, skip_grids: bool = False) -> dict[str, list[
     return sections
 
 
-def _owner_block_readings(
-    out: Out, groups: dict[tuple[str, str, str], dict[str, list[int]]]
-) -> dict[int, Reading | None]:
+def _owner_block_readings(out: Out, groups: dict[tuple[str, str, str], dict[str, list[int]]]) -> Readings:
     """Read repeated captions inside numbered owner blocks, or owners below a shared caption."""
     rows: dict[tuple[str, str, str], dict[str, list[int]]] = {}
     for (kind, n, label), fields in groups.items():
@@ -603,7 +602,7 @@ def _owner_block_readings(
     if not rows:
         return {}
     sections = _numbered_sections(out, skip_grids=True)
-    results: dict[int, Reading | None] = {}
+    results: Readings = {}
     codes = Counter((n, label.partition(")")[0]) for n, label, _ in rows if label.startswith("("))
     for (number, caption, component), siblings in rows.items():
         if len(siblings) < 2 or any(len(xs) != 1 for xs in siblings.values()):
@@ -624,7 +623,7 @@ def _owner_block_readings(
             bullet = "**" if bold else "- "
             if i + 1 >= len(cells) or not cells[i + 1].text.startswith(bullet):
                 continue
-            answers: dict[int, Reading | None] = {}
+            answers: Readings = {}
             for entry in cells[i + 1 :]:
                 label, sep, tail = entry.text.partition(":")
                 if not sep or not label.startswith(bullet) or (bold and not tail.startswith("**")):
@@ -691,7 +690,7 @@ def _owner_block_readings(
     return results
 
 
-def _paired_owner_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _paired_owner_readings(ref: Reference, out: Out) -> Readings:
     """Two owner headings share one set of captions. Read the slots in the order of the headings."""
     owners: dict[tuple[str, ...], dict[tuple[str, ...], list[int]]] = {}
     for x, it in ref.caption_fields:
@@ -704,7 +703,7 @@ def _paired_owner_readings(ref: Reference, out: Out) -> dict[int, Reading | None
             owners.setdefault(owner_key, {}).setdefault(tuple(word_keys(p.row)), []).append(x)
     if len(owners) < 2:
         return {}
-    results: dict[int, Reading | None] = {}
+    results: Readings = {}
     headings: list[tuple[tuple[str, ...], Cell]] = []
     rows: dict[tuple[int, ...], list[Reading | None]] = {}
     previous_heading = False
@@ -847,7 +846,7 @@ def _fragmented_record_fields(ref: Reference, out: Out) -> dict[int, Reading]:
     return result
 
 
-def _repeated_line_blocks(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _repeated_line_blocks(ref: Reference, out: Out) -> Readings:
     """Match adjacent caption cycles with explicit ordinals under separate headings."""
     rows: dict[str, list[tuple[int, tuple[str, ...], int]]] = {}
     for x, it in ref.caption_fields:
@@ -878,7 +877,7 @@ def _repeated_line_blocks(ref: Reference, out: Out) -> dict[int, Reading | None]
                 blocks.append(block)
     if len(blocks) != len(rows):
         return {}
-    results: dict[int, Reading | None] = {}
+    results: Readings = {}
     start = 0
     for (owner, fields), block in zip(rows.items(), blocks, strict=True):
         title = " " + " ".join(word_keys(owner)) + " "
@@ -905,9 +904,9 @@ def _repeated_line_blocks(ref: Reference, out: Out) -> dict[int, Reading | None]
     return results
 
 
-def _numbered_cjk_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _numbered_cjk_readings(ref: Reference, out: Out) -> Readings:
     """Resolve 第N行 by both printed coordinates, and Japanese numbered sections by their own headings."""
-    results: dict[int, Reading | None] = {}
+    results: Readings = {}
 
     def record(x: int, c: Cell, match: re.Match[str] | None = None, group: int = 1) -> None:
         a, b = match.span(group) if match else (0, len(c.text))
@@ -1074,7 +1073,7 @@ def _numbered_cjk_readings(ref: Reference, out: Out) -> dict[int, Reading | None
     return results
 
 
-def _printed_id_columns(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _printed_id_columns(ref: Reference, out: Out) -> Readings:
     """Bind amount columns by printed IDs even when a row span shifts the column index."""
     results = _bracketed_amounts(ref, out)
     if not out.grids:
@@ -1204,7 +1203,7 @@ def _cjk_row_values(out: Out, number: str, title: str) -> list[Cell]:
     return values
 
 
-def _repeated_row_ids(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _repeated_row_ids(ref: Reference, out: Out) -> Readings:
     """A numbered register may repeat each row ID inside two or more entry cells."""
     if not out.grids:
         return {}
@@ -1212,7 +1211,7 @@ def _repeated_row_ids(ref: Reference, out: Out) -> dict[int, Reading | None]:
     for x, it in ref.root_fields:
         if m := re.fullmatch(r"([1-9]\d?) — ([^—]+)", it.label):
             fields.setdefault((int(m[1]), tuple(word_keys(m[2]))), []).append(x)
-    results: dict[int, Reading | None] = {}
+    results: Readings = {}
     for grid in out.grids:
         if len(grid) < 3 or len(grid[0]) < 2 or -1 in grid[0]:
             continue
@@ -1263,7 +1262,7 @@ def _repeated_row_ids(ref: Reference, out: Out) -> dict[int, Reading | None]:
     return results
 
 
-def _section_form_slots(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _section_form_slots(ref: Reference, out: Out) -> Readings:
     """Resolve short captions under numbered headings with a second, local field ID.
 
     A row needs its own explicit answer boundary: a date mask, a printed
@@ -1373,7 +1372,7 @@ def _record_header_matches(caption: str, upper: list[str], lower: list[str]) -> 
     return len(date) >= 4 and upper[-3:] == ["yyyy", "mm", "dd"] and upper[:-3][-len(date) :] == date
 
 
-def _record_grid_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _record_grid_readings(ref: Reference, out: Out) -> Readings:
     """Bind 'A) Guest 1 — Name' to a labelled row or a number printed in its first field."""
     groups: dict[tuple[str, str], dict[int, list[tuple[int, str]]]] = {}
     if not out.grids:
@@ -1381,7 +1380,7 @@ def _record_grid_readings(ref: Reference, out: Out) -> dict[int, Reading | None]
     for x, it in ref.caption_fields:
         if m := re.fullmatch(r"(?:[A-Z]\d+ )?([A-Z]\)|\d+\.|[A-Z]\d+) (\w+|table row) ([1-9]\d?) — (.+)", it.path):
             groups.setdefault((m[1], m[2]), {}).setdefault(int(m[3]), []).append((x, m[4]))
-    result: dict[int, Reading | None] = {}
+    result: Readings = {}
     marker = re.compile(r"^[* ]*([A-Z]\)|\d+\.|[A-Z]\d+)(?=[* ]|$)")
     for (section, owner), fields in groups.items():
         if len(fields) < 2 or set(fields) != set(range(1, len(fields) + 1)):
@@ -1441,7 +1440,7 @@ def _record_grid_readings(ref: Reference, out: Out) -> dict[int, Reading | None]
     return result
 
 
-def _record_line_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _record_line_readings(ref: Reference, out: Out) -> Readings:
     """Read '4. Name' under a standalone 4. heading, or numbered slots sharing a caption."""
     groups: dict[str, dict[tuple[str, ...], list[tuple[int, int]]]] = {}
     for x, it in ref.caption_fields:
@@ -1451,7 +1450,7 @@ def _record_line_readings(ref: Reference, out: Out) -> dict[int, Reading | None]
         return {}
     section = ""
     sections: Counter[str] = Counter()
-    result: dict[int, Reading | None] = {}
+    result: Readings = {}
     for c in out.cells:
         if c.section_break:
             section = ""
@@ -1489,9 +1488,9 @@ def _record_line_readings(ref: Reference, out: Out) -> dict[int, Reading | None]
     return result
 
 
-def _continuation_areas(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _continuation_areas(ref: Reference, out: Out) -> Readings:
     """One response starts on a separate line and continues in a multiline field."""
-    result: dict[int, Reading | None] = {}
+    result: Readings = {}
     for x, it in enumerate(ref.items[1:], 1):
         m = re.fullmatch(r"(.+) \(lines 2[–-]([3-9]|[1-9]\d)\)", it.label)
         if not m or ref.items[x - 1].label != m[1]:
@@ -1599,7 +1598,7 @@ def _continuation_sizes(values: list[str], rows: list[Reading]) -> list[int]:
     return sizes if sum(sizes) == count else []
 
 
-def _joined_lines(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _joined_lines(ref: Reference, out: Out) -> Readings:
     """Accept an entire ruled entry under one printed caption when line breaks disappear."""
     groups: dict[tuple[str, str, str], list[tuple[int, int, int]]] = {}
     for x, it in enumerate(ref.items):
@@ -1607,7 +1606,7 @@ def _joined_lines(ref: Reference, out: Out) -> dict[int, Reading | None]:
         if it.kind == "text" and loc and loc.line_of and loc.until:
             group = loc.line_of, loc.anchor, loc.until
             groups.setdefault(group, []).append((x, loc.body_row, loc.body_rows))
-    result: dict[int, Reading | None] = {}
+    result: Readings = {}
     for (caption, owner, until), lines in groups.items():
         size = len(lines)
         physical = lines[0][2]
@@ -1635,7 +1634,7 @@ def _joined_lines(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 continue
             lo = anchors[0] + 1
             hi = next((i for i in heads if i >= lo), hi)
-        hits = [i for i in range(lo, hi) if out.cells[i].words[: len(start)] == start]
+        hits = [i for i in range(lo, hi) if out.cells[i].starts_with(start)]
         if len(hits) != 1:
             continue
         i = hits[0]
@@ -1649,10 +1648,10 @@ def _joined_lines(ref: Reference, out: Out) -> dict[int, Reading | None]:
         blank_area = size < physical and all(
             (loc := ref.items[x].location) and loc.blank_tail == physical for x in members
         )
-        while 0 <= end < hi and out.cells[end].words[: len(stop)] != stop and (blank_area or len(responses) < size):
+        while 0 <= end < hi and not out.cells[end].starts_with(stop) and (blank_area or len(responses) < size):
             responses.append(out.read(out.cells[end]))
             end = out.next_line(end)
-        if not 0 <= end < hi or out.cells[end].words[: len(stop)] != stop:
+        if not 0 <= end < hi or not out.cells[end].starts_with(stop):
             continue
         # An entirely blank section can have extra ruled space after
         # its last annotated input. Any writing there contradicts that
@@ -1689,7 +1688,7 @@ def _joined_lines(ref: Reference, out: Out) -> dict[int, Reading | None]:
     return result
 
 
-def _continuation_blanks(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _continuation_blanks(ref: Reference, out: Out) -> Readings:
     """A printed prompt can own consecutive answer lines labelled (line 2), (line 3), ..."""
     groups: dict[str, list[tuple[int, int]]] = {}
     for x, it in ref.caption_fields:
@@ -1697,7 +1696,7 @@ def _continuation_blanks(ref: Reference, out: Out) -> dict[int, Reading | None]:
             groups.setdefault(m[1], []).append((int(m[2]), x))
         elif x and (suffix := re.fullmatch(r"(.+) \(\w+\)", it.path)) and ref.items[x - 1].path == suffix[1]:
             groups.setdefault(suffix[1], []).append((2, x))
-    result: dict[int, Reading | None] = {}
+    result: Readings = {}
     for label, lines in groups.items():
         first = lines[0][1] - 1
         if first < 0 or ref.items[first].kind != "text" or lines != [(n + 2, first + n + 1) for n in range(len(lines))]:
@@ -1730,9 +1729,7 @@ def _continuation_blanks(ref: Reference, out: Out) -> dict[int, Reading | None]:
         # The next option mark closes this block. A filled first line must
         # not invalidate a separate explicit blank on the second line.
         if title == words_to_match and len(title) >= 3 and len(lines) == 1:
-            candidates = [
-                i for i, c in enumerate(out.cells) if c.table < 0 and out.cells[i].words[: len(title)] == title
-            ]
+            candidates = [i for i, c in enumerate(out.cells) if c.table < 0 and out.cells[i].starts_with(title)]
             if len(candidates) == 1:
                 [i] = candidates
                 j = out.next_line(i)
@@ -1811,7 +1808,7 @@ def _continuation_blanks(ref: Reference, out: Out) -> dict[int, Reading | None]:
     return result
 
 
-def _inline_continuations(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _inline_continuations(ref: Reference, out: Out) -> Readings:
     """Bind numbered lines to a complete run of placeholders after their common caption."""
     groups: dict[tuple[str, ...], dict[tuple[str, ...], list[tuple[int, int]]]] = {}
     for x, it in ref.caption_fields:
@@ -1821,7 +1818,7 @@ def _inline_continuations(ref: Reference, out: Out) -> dict[int, Reading | None]
             groups.setdefault(tuple(word_keys(m[1])), {}).setdefault(tuple(word_keys(it.ctx)), []).append(
                 (int(m[2]), x)
             )
-    result: dict[int, Reading | None] = {}
+    result: Readings = {}
     for label, owners in groups.items():
         if not label or any(
             len(fields) < 2 or [j for j, _ in fields] != list(range(1, len(fields) + 1)) for fields in owners.values()
@@ -1854,9 +1851,7 @@ def _inline_continuations(ref: Reference, out: Out) -> dict[int, Reading | None]
     return result
 
 
-def _numbered_owner_column(
-    ref: Reference, out: Out, c: Cell, fields: list[tuple[int, list[str]]]
-) -> dict[int, Reading | None]:
+def _numbered_owner_column(ref: Reference, out: Out, c: Cell, fields: list[tuple[int, list[str]]]) -> Readings:
     """A numbered record in the first column can wrap into consecutive rows."""
     grid = out.grids[c.table]
     if c.col or not c.row or not grid[0] or grid[0][0] < 0 or out.cells[grid[0][0]].words:
@@ -1891,7 +1886,7 @@ def _numbered_owner_column(
         if title[-1].isalnum() and stop < len(c.text) and c.text[stop].isalnum():
             return {}
         spans.append((c, a, stop))
-    result: dict[int, Reading | None] = {}
+    result: Readings = {}
     for j, (x, _) in enumerate(fields):
         c, _, start = spans[j]
         end = spans[j + 1][1] if j + 1 < len(spans) and spans[j + 1][0] is c else len(c.text)
@@ -1929,13 +1924,13 @@ def _numbered_owner_column(
     return result
 
 
-def _numbered_cell_fields(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _numbered_cell_fields(ref: Reference, out: Out) -> Readings:
     """Keep caption sequences under 'Owner(1)', 'Owner(2)', ... inside their respective cells."""
     groups: dict[tuple[str, ...], list[tuple[int, list[str]]]] = {}
     for x, it in ref.caption_fields:
         if m := re.fullmatch(r"([^()—]+\(\d{1,2}\)) ([^—]+)", it.path):
             groups.setdefault(tuple(word_keys(m[1])), []).append((x, word_keys(m[2])))
-    result: dict[int, Reading | None] = {}
+    result: Readings = {}
     if len(groups) < 2:
         return result
     for owner, fields in groups.items():
@@ -1974,9 +1969,9 @@ def _numbered_cell_fields(ref: Reference, out: Out) -> dict[int, Reading | None]
     return result
 
 
-def _checklist_row_inputs(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _checklist_row_inputs(ref: Reference, out: Out) -> Readings:
     """The text input before two checklist columns may span several cells."""
-    result: dict[int, Reading | None] = {}
+    result: Readings = {}
     if not out.grids and not any(":" in c.text and c.text.startswith(" ") for c in out.cells):
         return result
     key = re.compile(r"( *)[-+*] +(?:\*\*)?([^*:]+)(?:\*\*)?:")
@@ -2069,7 +2064,7 @@ def _checklist_row_inputs(ref: Reference, out: Out) -> dict[int, Reading | None]
         if (
             not all(out.cells[j].colspanned for j in head[1:-2])
             or out.cells[head[-2]].words != word_keys(p.header)
-            or out.cells[head[-1]].words[: len(rival)] != rival
+            or not out.cells[head[-1]].starts_with(rival)
         ):
             continue
         result[x] = None
@@ -2109,7 +2104,7 @@ def _slash_pair(
         return None
     ci = out.tcell[hits[0]]
     c = out.cells[ci]
-    row = out.grids[c.table][c.row] if c.table >= 0 else [ci]
+    row = out.row_of(c) if c.table >= 0 else [ci]
     if not row or c.first != hits[0] or row[0] != ci or any(j < 0 for j in row):
         return None
     # A nested list may preserve both slots as sibling bullets instead
@@ -2177,13 +2172,13 @@ def _slash_pair(
     return out.read_tokens(a), out.read_tokens(b)
 
 
-def _paired_row_captions(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _paired_row_captions(ref: Reference, out: Out) -> Readings:
     """Two ordered responses follow the same caption in each numbered category."""
     rows: dict[tuple[str, ...], dict[str, list[int]]] = {}
     for x, it in ref.caption_fields:
         if m := re.fullmatch(r"(?:[A-Z]\d+ )?([^—]+ \d+) — (.+) \(([^()]+) ([12])\)", it.path):
             rows.setdefault(tuple(word_keys(m[1])), {}).setdefault(m[4], []).append(x)
-    results: dict[int, Reading | None] = {}
+    results: Readings = {}
     table_titles: set[tuple[str, ...]] = set()
     if len(rows) < 2:
         return results
@@ -2204,12 +2199,12 @@ def _paired_row_captions(ref: Reference, out: Out) -> dict[int, Reading | None]:
         ci = hits[0]
         c = out.cells[ci]
         if c.table >= 0:
-            row = out.grids[c.table][c.row]
+            row = out.row_of(c)
             if c.col != 0 or len(row) != 4 or not out.independent(row):
                 continue
             if any(out.toks[j].box for j in range(c.first, out.cells[row[-1]].last + 1)):
                 continue
-            if out.cells[row[1]].words != title or any(out.cells[j].words[: len(title)] != title for j in row[2:]):
+            if out.cells[row[1]].words != title or any(not out.cells[j].starts_with(title) for j in row[2:]):
                 continue
             table_titles.add(tuple(title))
             for x, j in zip((a, b), row[2:], strict=True):
@@ -2246,7 +2241,7 @@ def _paired_row_captions(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 continue
             section = word_keys(section_title)
             heads = [j for j, c in enumerate(out.cells) if c.table < 0 and out.cells[j].words == section]
-            if len(heads) == 1 and (j := out.next_line(heads[0])) >= 0 and out.cells[j].words[: len(keys)] == keys:
+            if len(heads) == 1 and (j := out.next_line(heads[0])) >= 0 and out.cells[j].starts_with(keys):
                 c = out.cells[j]
                 if not c.marks:
                     end = out.toks[c.first + len(keys) - 1].end

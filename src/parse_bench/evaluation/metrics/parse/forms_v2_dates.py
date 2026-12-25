@@ -21,6 +21,7 @@ from .forms_v2_inputs import (
     FieldLine,
     Out,
     Reading,
+    Readings,
     Reference,
     _date_unit,
     _isdigits,
@@ -30,7 +31,7 @@ from .forms_v2_inputs import (
 from .forms_v2_values import _label_order
 
 
-def _ordinal_date_blocks(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _ordinal_date_blocks(ref: Reference, out: Out) -> Readings:
     """Read '2.1 (2) Start (DD MM YYYY)' in repeated blocks without printed ordinals."""
     groups: dict[str, dict[int, dict[str, int]]] = {}
     for x, it in ref.root_fields:
@@ -39,7 +40,7 @@ def _ordinal_date_blocks(ref: Reference, out: Out) -> dict[int, Reading | None]:
             block[m[3]] = x if m[3] not in block else -1
     if not groups:
         return {}
-    hits: dict[int, Reading | None] = {}
+    hits: Readings = {}
     cells = out.visible_cells
     for number, rows in groups.items():
         if len(rows) < 2 or set(rows) != set(range(1, len(rows) + 1)):
@@ -87,9 +88,9 @@ def _ordinal_date_blocks(ref: Reference, out: Out) -> dict[int, Reading | None]:
     return hits
 
 
-def _footnoted_signatures(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _footnoted_signatures(ref: Reference, out: Out) -> Readings:
     """A signature panel can contain a separate entry beside a footnote symbol."""
-    result: dict[int, Reading | None] = {}
+    result: Readings = {}
     for x, it in enumerate(ref.items):
         if it.kind != "text" or it.table >= 0 or not (m := re.fullmatch(r"(.+) ([*†‡])(?: \([^)]+\)|: .+)", it.label)):
             continue
@@ -120,7 +121,7 @@ def _footnoted_signatures(ref: Reference, out: Out) -> dict[int, Reading | None]
 
 def _date_labels_below(out: Out, prompt: list[str], units: list[str]) -> list[int]:
     """Read three values over matching unit captions, preserving the printed order."""
-    titles = [(i, c) for i, c in enumerate(out.cells) if out.cells[i].words[: len(prompt)] == prompt]
+    titles = [(i, c) for i, c in enumerate(out.cells) if out.cells[i].starts_with(prompt)]
     if len(titles) != 1:
         return []
     [(i, c)] = titles
@@ -152,7 +153,7 @@ def _date_labels_below(out: Out, prompt: list[str], units: list[str]) -> list[in
     return [out.cells[t].first for t in row[1:4]]
 
 
-def _captioned_date_parts(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _captioned_date_parts(ref: Reference, out: Out) -> Readings:
     """Bind three separate date entries when a heading repeats their labels in order."""
     groups: dict[str, list[int]] = {}
     for x, it in enumerate(ref.items):
@@ -165,7 +166,7 @@ def _captioned_date_parts(ref: Reference, out: Out) -> dict[int, Reading | None]
             and it.label.isalpha()
         ):
             groups.setdefault(it.ctx, []).append(x)
-    results: dict[int, Reading | None] = {}
+    results: Readings = {}
     for ctx, xs in groups.items():
         if len(xs) != 3 or xs[-1] - xs[0] != 2:
             continue
@@ -198,7 +199,7 @@ def _captioned_date_parts(ref: Reference, out: Out) -> dict[int, Reading | None]
     return results
 
 
-def _inline_date_range(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _inline_date_range(ref: Reference, out: Out) -> Readings:
     """Bind two named endpoints on the same line, with optional units or field IDs."""
     names: dict[tuple[tuple[str, ...], str], list[int]] = {}
     for x, it in ref.caption_fields:
@@ -209,7 +210,7 @@ def _inline_date_range(ref: Reference, out: Out) -> dict[int, Reading | None]:
     part = r"(\w+)\s+(?:(\d+\.\d+)\s+)?(\d{4}/\d{2}/\d{2}|\d{2}\s*/\s*\d{2}\s*/\s*\d{4})"
     units = r"(\w+)\s+(\w+)\s+(\d{1,2})\s+(\w+)\s+(\d{1,2})\s+(\w+)\s+(\d{4})"
     seen: Counter[tuple[str, str]] | None = None
-    result: dict[int, Reading | None] = {}
+    result: Readings = {}
     previous: tuple[str, ...] = ()
     for i, c in enumerate(out.cells):
         context = previous
@@ -262,7 +263,7 @@ def _inline_date_range(ref: Reference, out: Out) -> dict[int, Reading | None]:
     return result
 
 
-def _dotted_date_ranges(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _dotted_date_ranges(ref: Reference, out: Out) -> Readings:
     """An exact question number and two adjacent, masked dates delimit a range."""
     groups: dict[str, dict[int, str]] = {}
     for x, it in ref.caption_fields:
@@ -281,7 +282,7 @@ def _dotted_date_ranges(ref: Reference, out: Out) -> dict[int, Reading | None]:
             counts[number] += 1
         elif number in groups and c.text.strip():
             blocks.setdefault(number, []).append(c)
-    result: dict[int, Reading | None] = {}
+    result: Readings = {}
     mask = re.compile(r"((?:\w+ )?\w+) \(?(\w+) (\w+) (\w+)\)?: (.+)")
     for code, block in blocks.items():
         dates = [
@@ -366,7 +367,7 @@ def _period_columns(
                 yield FieldLine(cell, 0, cell.text, -1), second
 
 
-def _period_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _period_readings(ref: Reference, out: Out) -> Readings:
     """Associate year and amount by the printed period, independent of presentation and order."""
     years: dict[tuple[str, str], dict[str, list[int]]] = {}
     amounts: dict[tuple[str, str], list[tuple[int, list[str], str]]] = {}
@@ -378,7 +379,7 @@ def _period_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
             years.setdefault((section, m[1]), {}).setdefault(m[2].casefold(), []).append(x)
         elif m := re.fullmatch(r"(\w+) (.+) ([$£€])", label):
             amounts.setdefault((section, m[1].casefold()), []).append((x, word_keys(m[2]), m[3]))
-    results: dict[int, Reading | None] = {}
+    results: Readings = {}
     if not years:
         return results
     year = re.compile(r"\s*(\w+)\s+(?:(?:year|yr)[:.]?\s+)?(\d{4}|\[_{2,}\])\s*:?\s*", re.I)
@@ -411,14 +412,14 @@ def _period_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
     return results
 
 
-def _signature_panels(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _signature_panels(ref: Reference, out: Out) -> Readings:
     """Separate an explicit signature from optional company details in its panel.
 
     A complete heading can describe all optional entries even when none apply.
     Once any are given, their line positions matter. The following printed
     section bounds the panel so a later signature cannot fill it.
     """
-    result: dict[int, Reading | None] = {}
+    result: Readings = {}
     for x, it in enumerate(ref.items):
         p = it.location
         if it.kind != "sig" or not p or not p.after or not p.anchor or not p.until or not p.body_rows:
@@ -436,7 +437,7 @@ def _signature_panels(ref: Reference, out: Out) -> dict[int, Reading | None]:
         title, stop = word_keys(p.anchor), word_keys(p.until)
         if not title or not stop:
             continue
-        heads = [i for i, c in enumerate(out.cells) if c.table < 0 and out.cells[i].words[: len(title)] == title]
+        heads = [i for i, c in enumerate(out.cells) if c.table < 0 and out.cells[i].starts_with(title)]
         if not heads:
             continue
         result[x] = None
@@ -496,7 +497,7 @@ def _signed_lines(ref: Reference, out: Out) -> dict[int, Reading]:
                 break
             if word_keys(out.cells[ci].text.partition(":")[0]) != title:
                 # A shared heading also scopes values written directly after each caption.
-                if heading != word_keys(field.ctx) or out.cells[ci].words[: len(title)] != title:
+                if heading != word_keys(field.ctx) or not out.cells[ci].starts_with(title):
                     break
         else:
             ci = out.next_line(ci)
@@ -599,7 +600,7 @@ def _signature_date_readings(ref: Reference, out: Out) -> dict[int, Reading]:
     return readings
 
 
-def _inline_date_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _inline_date_readings(ref: Reference, out: Out) -> Readings:
     """Resolve dates printed beneath a shorter heading and paired unit labels sharing a prefix."""
     labels: dict[tuple[str, ...], list[int]] = {}
     parts: dict[tuple[str, str], dict[str, list[int]]] = {}
@@ -611,7 +612,7 @@ def _inline_date_readings(ref: Reference, out: Out) -> dict[int, Reading | None]
                 parts.setdefault((m[1], owner[0]), {}).setdefault(unit[0], []).append(x)
         elif " — " not in path and len(keys := word_keys(path)) >= 4:
             labels.setdefault(tuple(keys), []).append(x)
-    results: dict[int, Reading | None] = {}
+    results: Readings = {}
     if not labels and not parts:
         return results
     heading: tuple[str, ...] = ()
@@ -630,7 +631,7 @@ def _inline_date_readings(ref: Reference, out: Out) -> dict[int, Reading | None]
                 and block[0].table < 0
                 and (m := re.fullmatch(r"(\d{1,2}[./-]\d{1,2}[./-]\d{4}) \[signature: [^]]+\]", block[0].text))
             ):
-                tokens = [j for j in range(block[0].first, block[0].last + 1) if out.toks[j].start < m.end(1)]
+                tokens = [j for j in block[0].tokens if out.toks[j].start < m.end(1)]
                 record_slot(results, x, Reading(tokens, m[1]))
         if heading and words[: len(heading)] == heading:
             if m := re.search(r" (\d{8}|\[_{2,}\])$", c.text):
@@ -648,7 +649,7 @@ def _inline_date_readings(ref: Reference, out: Out) -> dict[int, Reading | None]
     return results
 
 
-def _numbered_date_block(ref: Reference, out: Out, x: int) -> dict[int, Reading | None]:
+def _numbered_date_block(ref: Reference, out: Out, x: int) -> Readings:
     """The next printed question closes an inline date, including an empty Year cell."""
     title = ref.items[x].ctx
     m = re.match(r"(\d+\.)(\d{1,4}) ", title)
@@ -689,7 +690,7 @@ def _numbered_date_block(ref: Reference, out: Out, x: int) -> dict[int, Reading 
             end = out.next_line(end)
         if end < 0 or out.cells[end].text.strip() != boundary:
             return {}
-        result: dict[int, Reading | None] = {}
+        result: Readings = {}
         for n, (c, label) in enumerate(zip(lines, [title + " (Date)", "Month", "Year"], strict=True)):
             slot = re.fullmatch(re.escape(label) + r":\s*(\[_{2,}\]|_{2,}|\d{1,4})", c.text.strip())
             result[x + n] = None
@@ -737,7 +738,7 @@ def _numbered_date_block(ref: Reference, out: Out, x: int) -> dict[int, Reading 
         return {}
     # A duplicate transcript can expand a single Date stub into all
     # three units. Keep any answers between the exact printed prompts.
-    conflicts: dict[int, Reading | None] = {}
+    conflicts: Readings = {}
     for c in hits[1:]:
         text = " ".join(c.text.split())
         if c.table >= 0 or not text.startswith(title + " "):
@@ -769,7 +770,7 @@ def _numbered_date_block(ref: Reference, out: Out, x: int) -> dict[int, Reading 
             and not out.cells[below[5]].colspanned
             and re.fullmatch(r"\d{4}", (answer := out.cells[below[2]]).text.strip())
         ):
-            dates: dict[int, Reading | None] = {x + 2: Reading([answer.first], answer.text.strip())}
+            dates: Readings = {x + 2: Reading([answer.first], answer.text.strip())}
             if cells[2] == "Date":
                 dates[x] = Reading([], "")
             return dates | conflicts
@@ -778,8 +779,8 @@ def _numbered_date_block(ref: Reference, out: Out, x: int) -> dict[int, Reading 
     return {x + 2: Reading([], ""), **conflicts}
 
 
-def partial_date_answers(ref: Reference, out: Out) -> dict[int, Reading | None]:
-    results: dict[int, Reading | None] = {}
+def partial_date_answers(ref: Reference, out: Out) -> Readings:
+    results: Readings = {}
     for x, it in enumerate(ref.items):
         if it.kind != "anchor" or not it.label:
             continue
@@ -839,7 +840,7 @@ def partial_date_answers(ref: Reference, out: Out) -> dict[int, Reading | None]:
     return results
 
 
-def _dated_signatures(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _dated_signatures(ref: Reference, out: Out) -> Readings:
     """Date after a signature belongs to that signer, including numbered members of a group."""
     fields: dict[tuple[str, str], list[tuple[int, str]]] = {}
     for x, it in enumerate(ref.items):
@@ -858,7 +859,7 @@ def _dated_signatures(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 if full.endswith(" " + role) and len(word_keys(role)) >= 2:
                     role = full
             fields.setdefault((m[1], role), []).append((x, m[3] or ""))
-    results: dict[int, Reading | None] = {}
+    results: Readings = {}
     if not fields:
         return results
     section = group = owner = ""
@@ -903,9 +904,9 @@ def _dated_signatures(ref: Reference, out: Out) -> dict[int, Reading | None]:
     return results
 
 
-def _blank_date_guides(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _blank_date_guides(ref: Reference, out: Out) -> Readings:
     """Read an explicit blank between a unique question and its printed digit guide."""
-    readings: dict[int, Reading | None] = {}
+    readings: Readings = {}
     for x, it in enumerate(ref.items):
         if it.kind != "text" or it.table >= 0 or it.location or not re.search(r"(?: [A-Z]){8}$", it.label):
             continue
@@ -959,14 +960,14 @@ def _blank_date_guides(ref: Reference, out: Out) -> dict[int, Reading | None]:
     return readings
 
 
-def _owner_dates(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _owner_dates(ref: Reference, out: Out) -> Readings:
     """Read complete labelled dates below a shared caption and day/month/year mask."""
     groups: dict[tuple[str, ...], dict[tuple[str, ...], dict[str, list[int]]]] = {}
     for x, it in ref.caption_fields:
         if m := re.fullmatch(r"([^—]+) — ([^—]+) \((DD|MM|YYYY)\)", it.path):
             group = groups.setdefault(tuple(word_keys(m[1])), {})
             group.setdefault(tuple(word_keys(m[2])), {}).setdefault(m[3], []).append(x)
-    result: dict[int, Reading | None] = {}
+    result: Readings = {}
     for heading, owners in groups.items():
         if not heading or len(owners) < 2:
             continue
@@ -987,7 +988,7 @@ def _owner_dates(ref: Reference, out: Out) -> dict[int, Reading | None]:
     return result
 
 
-def _paired_date_endpoints(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _paired_date_endpoints(ref: Reference, out: Out) -> Readings:
     """Printed Y M D suffixes can be shared by two endpoints on one line."""
     groups: dict[str, list[tuple[str, str, int]]] = {}
     for x, it in ref.unpositioned:
@@ -997,7 +998,7 @@ def _paired_date_endpoints(ref: Reference, out: Out) -> dict[int, Reading | None
             if _date_unit(m[3]):
                 groups.setdefault(m[1], []).append((m[2], m[3], x))
 
-    result: dict[int, Reading | None] = {}
+    result: Readings = {}
     for title, parts in groups.items():
         if [_date_unit(u) for _, u, _ in parts] != ["y", "m", "d"] * 2:
             continue
@@ -1018,9 +1019,9 @@ def _paired_date_endpoints(ref: Reference, out: Out) -> dict[int, Reading | None
     return result
 
 
-def _anchored_years(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _anchored_years(ref: Reference, out: Out) -> Readings:
     """A numbered bilingual date can put the year before or after its unit."""
-    result: dict[int, Reading | None] = {}
+    result: Readings = {}
     for x, loc in ref.positioned_fields:
         it = ref.items[x]
         if not loc.number or not loc.anchor or _date_unit(it.label) != "y":
@@ -1103,9 +1104,9 @@ def _detached_signatures(out: Out, words: list[str], code: str, label: str) -> d
     return detached
 
 
-def _joint_signature_strips(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _joint_signature_strips(ref: Reference, out: Out) -> Readings:
     """A blank numbered strip has a date, a signature and one shared signing instruction."""
-    result: dict[int, Reading | None] = {}
+    result: Readings = {}
     for x, it in enumerate(ref.items[:-1]):
         loc = it.location
         sig = ref.items[x + 1]
@@ -1197,9 +1198,9 @@ def _joint_signature_strips(ref: Reference, out: Out) -> dict[int, Reading | Non
     return result
 
 
-def _signed_declarations(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _signed_declarations(ref: Reference, out: Out) -> Readings:
     """A signed name may be inline between a complete declaration and the printed signature label."""
-    result: dict[int, Reading | None] = {}
+    result: Readings = {}
     for x, it in enumerate(ref.items):
         if it.kind != "sig" or it.ctx or it.location or not ref.page_text or len(it.label_words) < 3:
             continue
@@ -1231,9 +1232,9 @@ def _signed_declarations(ref: Reference, out: Out) -> dict[int, Reading | None]:
     return result
 
 
-def _signature_conflicts(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _signature_conflicts(ref: Reference, out: Out) -> Readings:
     """Reject contradictory explicit answers to a single signature prompt."""
-    results: dict[int, Reading | None] = {}
+    results: Readings = {}
     for x, it in enumerate(ref.items):
         if it.kind != "sig" or not it.ctx or sum(t.label == it.label for t in ref.items) != 1:
             continue
@@ -1247,13 +1248,13 @@ def _signature_conflicts(ref: Reference, out: Out) -> dict[int, Reading | None]:
     return results
 
 
-def _single_dated_row(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _single_dated_row(ref: Reference, out: Out) -> Readings:
     """A numbered one-record section may split the middle column into date units."""
     fields: dict[str, dict[int, str]] = {}
     for x, it in ref.caption_fields:
         if m := re.fullmatch(r"(\d+\.\d+) (.+)", it.path):
             fields.setdefault(m[1], {})[x] = m[2]
-    result: dict[int, Reading | None] = {}
+    result: Readings = {}
     for section, group in fields.items():
         if len(group) != 5:
             continue
@@ -1318,7 +1319,7 @@ def _single_dated_row(ref: Reference, out: Out) -> dict[int, Reading | None]:
     return result
 
 
-def _date_bands(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _date_bands(ref: Reference, out: Out) -> Readings:
     """Associate three date units with their own printed heading and column span."""
     dates: dict[tuple[str, ...], list[tuple[int, str]]] = {}
     for x, it in ref.caption_fields:
@@ -1328,7 +1329,7 @@ def _date_bands(ref: Reference, out: Out) -> dict[int, Reading | None]:
     dates = {key: parts for key, parts in dates.items() if [p[1] for p in parts] == ["date", "month", "year"]}
     if not dates:
         return {}
-    result: dict[int, Reading | None] = {}
+    result: Readings = {}
     keys = out.token_keys
     text = " " + " ".join(keys) + " "
     for grid in out.grids:
@@ -1405,7 +1406,7 @@ def _date_bands(ref: Reference, out: Out) -> dict[int, Reading | None]:
     return result
 
 
-def _repeated_date_grids(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _repeated_date_grids(ref: Reference, out: Out) -> Readings:
     """Bind three date boxes to the distinct labelled record immediately above them."""
     groups: dict[tuple[str, str], dict[int, list[int]]] = {}
     for x, it in ref.caption_fields:
@@ -1414,7 +1415,7 @@ def _repeated_date_grids(ref: Reference, out: Out) -> dict[int, Reading | None]:
         title, unit = it.label.rsplit(" — ", 1)
         if _date_unit(unit) and (name := re.fullmatch(r"(.+) ([1-9]\d*)", it.ctx)):
             groups.setdefault((name[1], title), {}).setdefault(int(name[2]), []).append(x)
-    results: dict[int, Reading | None] = {}
+    results: Readings = {}
     for (_, title), owners in groups.items():
         if len(owners) < 2 or list(owners) != list(range(1, len(owners) + 1)):
             continue
@@ -1503,7 +1504,7 @@ def _repeated_date_grids(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 re.search(r"[+−-]", out.cells[ci].text) or _BLANK_MARK.search(out.cells[ci].text) for ci in unit_cells
             ):
                 continue
-            ts = [t for ci in unit_cells for t in range(out.cells[ci].first, out.cells[ci].last + 1)]
+            ts = [t for ci in unit_cells for t in out.cells[ci].tokens]
             if [_date_unit(out.toks[t].key) for t in ts[-3:]] != ["d", "m", "y"]:
                 continue
             ds = ts[:-3]
@@ -1518,9 +1519,9 @@ def _repeated_date_grids(ref: Reference, out: Out) -> dict[int, Reading | None]:
     return results
 
 
-def month_year_answers(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def month_year_answers(ref: Reference, out: Out) -> Readings:
     """Bind month and year independently under an exact shared month/year prompt."""
-    result: dict[int, Reading | None] = {}
+    result: Readings = {}
 
     def compact(text: str) -> str:
         # Footnote digits may be superscript or circled and touch the preceding word.
@@ -1553,7 +1554,7 @@ def month_year_answers(ref: Reference, out: Out) -> dict[int, Reading | None]:
             if key != owner or any(t.box and t.start < len(label) for t in out.toks[c.first : c.last + 1]):
                 continue
             if c.table >= 0:
-                row = out.grids[c.table][c.row]
+                row = out.row_of(c)
                 if c.col or len(row) != 2 or not out.independent(row) or answer.strip():
                     continue
                 cell, start = out.cells[row[1]], 0
@@ -1634,7 +1635,7 @@ def _date_entries(out: Out, start: int) -> tuple[str, dict[str, Reading], int] |
     return (caption, {}, start) if caption and len(parts) == 2 else None
 
 
-def _unit_date_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _unit_date_readings(ref: Reference, out: Out) -> Readings:
     """Bind the same date to one field or to its individually labelled components."""
     if not any(c.table < 0 and _DATE_ENTRY.search(c.text) for c in out.cells):
         return {}
@@ -1651,7 +1652,7 @@ def _unit_date_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
             fields.setdefault(key, {}).setdefault(unit, []).append(x)
     if not fields:
         return {}
-    result: dict[int, Reading | None] = {}
+    result: Readings = {}
     groups: dict[tuple[str, ...], list[dict[str, Reading]]] = {}
     section = ""
     previous: tuple[str, ...] = ()

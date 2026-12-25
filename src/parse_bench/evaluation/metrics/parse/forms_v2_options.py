@@ -17,6 +17,7 @@ from .forms_v2_inputs import (
     Cell,
     Out,
     Reading,
+    Readings,
     Reference,
     Tok,
     _isdigits,
@@ -81,7 +82,7 @@ def _numbered_option_marks(
     return matches[0] if len(matches) == 1 else {}
 
 
-def _option_details(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _option_details(ref: Reference, out: Out) -> Readings:
     """A parenthetical follow-up belongs to the option immediately above it."""
     branches: dict[tuple[str, ...], list[int]] = {}
     for x, it in ref.unpositioned:
@@ -93,7 +94,7 @@ def _option_details(ref: Reference, out: Out) -> dict[int, Reading | None]:
         return {}
     titles = {tuple(ref.items[x].label_words) for xs in branches.values() for x in xs}
     seen = False
-    result: dict[int, Reading | None] = {}
+    result: Readings = {}
     for i, c in out.lines:
         if c.last < c.first or not out.toks[c.first].box:
             continue
@@ -290,7 +291,7 @@ def _id_column_marks(out: Out, ids: dict[str, int]) -> dict[int, int]:
     return {ids[code]: marks[0] for code, marks in hits.items() if ids[code] >= 0 and len(marks) == 1 and marks[0] >= 0}
 
 
-def option_identifiers(ref: Reference, out: Out) -> tuple[dict[int, Reading | None], dict[int, int]]:
+def option_identifiers(ref: Reference, out: Out) -> tuple[Readings, dict[int, int]]:
     """Read leading marks and identifier slots under a printed set of choices."""
     groups: dict[str, list[int]] = {}
     if ref.source != "rules" or not ref.page_text:
@@ -298,7 +299,7 @@ def option_identifiers(ref: Reference, out: Out) -> tuple[dict[int, Reading | No
     for x, it in enumerate(ref.items):
         if it.kind == "box" and it.ctx and not it.location and it.table < 0:
             groups.setdefault(it.ctx, []).append(x)
-    readings: dict[int, Reading | None] = {}
+    readings: Readings = {}
     marks: dict[int, int] = {}
     for title, xs in groups.items():
         if len(xs) < 3 or len(word_keys(title)) < 2:
@@ -420,9 +421,9 @@ def _questions(out: Out) -> list[_Question]:
 
 def _part_readings(
     ref: Reference, out: Out, questions: list[_Question], prompts: dict[tuple[str, str], dict[int, str]]
-) -> tuple[dict[int, Reading | None], dict[int, int]]:
+) -> tuple[Readings, dict[int, int]]:
     """Use the printed part and question number to distinguish repeated prompts."""
-    values: dict[int, Reading | None] = {}
+    values: Readings = {}
     marks: dict[int, int] = {}
     for key, group in prompts.items():
         matches = [q for q in questions if (q.part, q.number) == key]
@@ -501,12 +502,12 @@ def _option_run(out: Out, marks: list[int], names: list[str]) -> int:
         return last + 1
     if first > cell.first and [out.toks[first - 1].key] + run == [v for k in names for v in (k, "")]:
         return last
-    if run == [""] * len(names) and cell.words[: len(names)] == names and first - cell.first == len(names):
+    if run == [""] * len(names) and cell.starts_with(names) and first - cell.first == len(names):
         return last
     return -1
 
 
-def numbered_answers(ref: Reference, out: Out) -> tuple[dict[int, Reading | None], dict[int, int]]:
+def numbered_answers(ref: Reference, out: Out) -> tuple[Readings, dict[int, int]]:
     """Match choices and follow-up entries under a common numbered question."""
     if ref.source != "rules":
         return {}, {}
@@ -1063,7 +1064,7 @@ def _trailing_square_marks(ref: Reference, out: Out, labels: dict[tuple[str, ...
         # A second marked copy could contradict either alternative.
         titles = [ref.items[x].label_words for x in pair]
         duplicate = any(
-            other is not c and other.marks and any(out.cells[j].words[: len(title)] == title for title in titles)
+            other is not c and other.marks and any(out.cells[j].starts_with(title) for title in titles)
             for j, other in enumerate(out.cells)
         )
         for x, mark in pair.items():
@@ -1201,7 +1202,7 @@ def _letter_marks(ref: Reference, out: Out) -> dict[int, int]:
     return marks
 
 
-def _inline_box_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _inline_box_readings(ref: Reference, out: Out) -> Readings:
     """Bind whole-pound rows and captions with a trailing dotted box number.
 
     Some amount columns are flattened into a heading followed by bare
@@ -1262,7 +1263,7 @@ def _inline_box_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 continue
             caption_keys = fields[code][1]
             pos = c.first + len(caption_keys)
-            if pos > c.last or out.toks[pos].start != match.start(1) or c.words[: len(caption_keys)] != caption_keys:
+            if pos > c.last or out.toks[pos].start != match.start(1) or not c.starts_with(caption_keys):
                 continue
             seen[code] += 1
             tail = c.text[match.end() :]
@@ -1312,9 +1313,9 @@ def _trailing_option_ids(out: Out, groups: dict[str, dict[int, list[str]]]) -> d
     return results
 
 
-def _option_text_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _option_text_readings(ref: Reference, out: Out) -> Readings:
     """Resolve a field attached to a marked option or its instruction directly below."""
-    result: dict[int, Reading | None] = {}
+    result: Readings = {}
     for x, it in ref.caption_fields:
         if not x:
             continue
@@ -1387,9 +1388,9 @@ def _option_text_readings(ref: Reference, out: Out) -> dict[int, Reading | None]
     return result
 
 
-def _input_below_choices(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _input_below_choices(ref: Reference, out: Out) -> Readings:
     """Read the single input below the complete list of printed choices."""
-    results: dict[int, Reading | None] = {}
+    results: Readings = {}
     for x, loc in ref.positioned_fields:
         it = ref.items[x]
         if not loc.anchor or it.table >= 0:
@@ -1418,7 +1419,7 @@ def _input_below_choices(ref: Reference, out: Out) -> dict[int, Reading | None]:
     return results
 
 
-def _shared_option_inputs(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _shared_option_inputs(ref: Reference, out: Out) -> Readings:
     """A selected or empty mark can share its printed caption with a text field."""
     fields: dict[str, list[int]] = {}
     for x, it in ref.caption_fields:
@@ -1427,7 +1428,7 @@ def _shared_option_inputs(ref: Reference, out: Out) -> dict[int, Reading | None]
         peer = ref.items[x - 1]
         if peer.kind == "box" and it.ctx == peer.ctx and it.label == peer.label and len(it.label_words) >= 2:
             fields.setdefault(it.label, []).append(x)
-    result: dict[int, Reading | None] = {}
+    result: Readings = {}
     for label, xs in fields.items():
         if len(xs) != 1:
             continue

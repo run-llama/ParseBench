@@ -1,11 +1,14 @@
 # How the Forms scorer identifies a field
 
-A parser can preserve an entire table and still put a correct answer in the
-wrong row. A scorer can make the same mistake when it searches for an answer
-next to a repeated caption. The Forms metric uses printed evidence to locate
-each field before comparing its answer. Replaying a saved output with different
-scorer or dataset revisions can change its score. Pin both revisions when
-comparing systems.
+An answer is correct only when it belongs to the right field. If two rows
+both say “Name”, finding a name somewhere on the page cannot tell us which
+row it belongs to. An empty answer box and a missing row also convey
+different information.
+
+The input is Markdown. It can omit the source coordinates, merge headings
+or change reading order. The scorer reconstructs the relationship between
+each prompt and its answer from the remaining evidence. Pin the dataset
+and scorer revisions when comparing systems.
 
 ## Locating two fields under one heading
 
@@ -97,6 +100,22 @@ Omitted and unchecked marks are neutral. A detached mark or incomplete
 caption may lack enough evidence to assign the claim. Keep the usual
 checkbox rule for every visible control.
 
+## Where the scorer infers ownership
+
+The reader turns Markdown and HTML into the same cells, tokens, controls
+and explicit blanks. It finds candidate captions, restricts them to their
+sections, then chooses a sequence of non-overlapping captions in reading
+order. Unused captions can still identify fields in reordered blocks.
+
+For a table with row labels and fewer columns than the source, the reader
+can skip empty spacers while keeping the remaining columns in order.
+A swap must still count as a swap. On other layouts, such as a table
+without row labels or a cell spanning several columns, the reader can use
+similarity to reference values to pick an alignment. An answer before a
+caption can also need a value match. These inferences can give false
+credit. Check them by moving a value or changing one of two equal answers
+and inspecting both fields.
+
 ## Counting correct answers
 
 Use `result = score_forms(ref, markdown)`. The field index in
@@ -127,6 +146,29 @@ For a new output format, start with the cells and tokens in
 value comparison in `forms_v2_values.py`. The scoring policy in
 `forms_v2_score.py` takes the resulting field decisions and has no Markdown
 parser or provider configuration.
+
+## How the page score differs
+
+The page takes the lowest of the proportional score, the severity score
+and twice the coverage. Each field contributes its largest loss once.
+The proportional score is `1 − total loss / (number of fields + 3)`.
+
+| Error | Example | Field loss | First severity penalty |
+| --- | --- | ---: | ---: |
+| Critical | A changed digit or an invented answer | 1 | 0.10 |
+| Major | A missing filled value or a lost signature | 0.5 | 0.05 |
+| Minor | A missing blank or a typo | 0.2 | 0.01 |
+
+Further critical and major errors in each class cost the same penalty
+times the smaller of one and ten divided by the number of fields. Minor
+penalties total at most 0.15. A changed single choice counts once. When
+a supported noncritical error affects every instance in a group of at
+least three, the severity calculation discounts one occurrence.
+
+Coverage uses the higher of two fractions, all checkable fields located
+and populated fields located. An unlocated empty cell under a recognized
+table heading leaves the first denominator. Coverage below one half can lower the
+final score.
 
 ## Verifying a change
 

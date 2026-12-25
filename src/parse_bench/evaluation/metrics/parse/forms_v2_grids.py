@@ -18,6 +18,7 @@ from .forms_v2_inputs import (
     FieldLocation,
     Out,
     Reading,
+    Readings,
     Reference,
     _date_unit,
     _isdigits,
@@ -230,7 +231,7 @@ def _band_cell(out: Out, stub: Cell, col: int, loc: FieldLocation) -> int:
     label = word_keys(loc.option)
     # The physical row and exact caption still own a separate answer
     # when the checkbox itself is omitted. Its state is scored independently.
-    if not label or out.cells[ci].words[: len(label)] != label:
+    if not label or not out.cells[ci].starts_with(label):
         return -1
     if any(t.box for t in out.toks[cell.first + 1 : cell.last + 1]):
         return -1
@@ -1386,7 +1387,7 @@ def _paired_id_slot(out: Out, path: str) -> int | None:
     return targets[0] if len(targets) == 1 else -1 if targets else None
 
 
-def _tiered_single_row(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _tiered_single_row(ref: Reference, out: Out) -> Readings:
     """Resolve two header levels above a single answer row, optionally under numbered headings."""
     grouped: dict[tuple[str, ...], list[tuple[int, list[str], list[str]]]] = {}
     for x, it in ref.caption_fields:
@@ -1395,7 +1396,7 @@ def _tiered_single_row(ref: Reference, out: Out) -> dict[int, Reading | None]:
             grouped.setdefault(tuple(word_keys(m[1])), []).append((x, word_keys(m[2]), word_keys(m[3])))
         elif m := re.fullmatch(r"([^—:]+): ([^—:]+)", path):
             grouped.setdefault((), []).append((x, word_keys(m[1]), word_keys(m[2])))
-    result: dict[int, Reading | None] = {}
+    result: Readings = {}
     for grid in out.grids:
         if len(grid) != 3 or not grid[0] or not out.rectangular(grid):
             continue
@@ -1416,13 +1417,13 @@ def _tiered_single_row(ref: Reference, out: Out) -> dict[int, Reading | None]:
     return result
 
 
-def _split_record_rows(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _split_record_rows(ref: Reference, out: Out) -> Readings:
     """Pair rows using the spanning stub, two distinct unit labels and a shared final field."""
     groups: dict[str, dict[int, list[tuple[int, tuple[str, ...]]]]] = {}
     for x, it in ref.caption_fields:
         if m := re.fullmatch(r"(\d{1,3}) ([1-9]\d?)\. (.+)", it.path):
             groups.setdefault(m[1], {}).setdefault(int(m[2]), []).append((x, tuple(word_keys(m[3]))))
-    result: dict[int, Reading | None] = {}
+    result: Readings = {}
     for grid in out.grids:
         if len(grid) < 6 or not out.rectangular(grid, 4):
             continue
@@ -1473,9 +1474,9 @@ def _split_record_rows(ref: Reference, out: Out) -> dict[int, Reading | None]:
     return result
 
 
-def _ordinal_table_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _ordinal_table_readings(ref: Reference, out: Out) -> Readings:
     """Resolve numbered columns and body rows in a table with a lettered totals band."""
-    results: dict[int, Reading | None] = {}
+    results: Readings = {}
     for grid in out.grids:
         if len(grid) < 4 or len(grid[0]) < 3 or not out.rectangular(grid):
             continue
@@ -1533,7 +1534,7 @@ def _ordinal_table_readings(ref: Reference, out: Out) -> dict[int, Reading | Non
     return results
 
 
-def _indexed_records(ref: Reference, out: Out) -> tuple[dict[int, Reading | None], dict[int, int]]:
+def _indexed_records(ref: Reference, out: Out) -> tuple[Readings, dict[int, int]]:
     """Resolve repeated records with a printed row-number header and complete column captions."""
     records: dict[tuple[str, ...], dict[str, list[int]]] = {}
     captions: dict[int, list[str]] = {}
@@ -1546,7 +1547,7 @@ def _indexed_records(ref: Reference, out: Out) -> tuple[dict[int, Reading | None
             captions[x] = word_keys(m[3])
     if not records:
         return {}, {}
-    values: dict[int, Reading | None] = {}
+    values: Readings = {}
     marks: dict[int, int] = {}
     patterns: set[tuple[tuple[str, ...], frozenset[tuple[str, ...]]]] = set()
 
@@ -1617,7 +1618,7 @@ def _indexed_records(ref: Reference, out: Out) -> tuple[dict[int, Reading | None
     return values, marks
 
 
-def _owner_matrices(ref: Reference, out: Out) -> tuple[dict[int, Reading | None], dict[int, int]]:
+def _owner_matrices(ref: Reference, out: Out) -> tuple[Readings, dict[int, int]]:
     """Match complete sets of owner columns to named rows, independent of rule order."""
 
     def row_key(text: str) -> str:
@@ -1643,7 +1644,7 @@ def _owner_matrices(ref: Reference, out: Out) -> tuple[dict[int, Reading | None]
             options = boxes.setdefault((row_key(prompt), column), {})
             key = "".join(word_keys(option))
             options[key] = x if key not in options else -1
-    readings: dict[int, Reading | None] = {}
+    readings: Readings = {}
     marks: dict[int, int] = {}
     if not fields:
         return readings, marks
@@ -1714,9 +1715,9 @@ def _owner_matrices(ref: Reference, out: Out) -> tuple[dict[int, Reading | None]
     return readings, marks
 
 
-def owner_line_answers(ref: Reference, out: Out) -> tuple[dict[int, Reading | None], dict[int, int]]:
+def owner_line_answers(ref: Reference, out: Out) -> tuple[Readings, dict[int, int]]:
     """Bind dates and box-first options to a unique heading and a complete local prompt."""
-    values: dict[int, Reading | None] = {}
+    values: Readings = {}
     marks: dict[int, int] = {}
     if ref.source != "rules" or not any(c.text.startswith("#") for c in out.cells):
         return values, marks
@@ -2153,7 +2154,7 @@ def numbered_cjk_marks(ref: Reference, out: Out) -> dict[int, int]:
     return marks
 
 
-def paired_record_answers(ref: Reference, out: Out) -> tuple[dict[int, Reading | None], dict[int, int]]:
+def paired_record_answers(ref: Reference, out: Out) -> tuple[Readings, dict[int, int]]:
     """Read two-tier records numbered by a rowspan stub under a matching two-tier heading."""
     fields: dict[int, list[tuple[int, str]]] = {}
     for x, it in ref.unpositioned:
@@ -2161,7 +2162,7 @@ def paired_record_answers(ref: Reference, out: Out) -> tuple[dict[int, Reading |
             continue
         if m := re.fullmatch(r"No\.(\d+) ([一-鿿ぁ-ヿ].*)", it.path):
             fields.setdefault(int(m[1]), []).append((x, m[2]))
-    values: dict[int, Reading | None] = {}
+    values: Readings = {}
     marks: dict[int, int] = {}
     if len(fields) < 2:
         return values, marks
@@ -2228,9 +2229,9 @@ def paired_record_answers(ref: Reference, out: Out) -> tuple[dict[int, Reading |
     return values, marks
 
 
-def _anchored_grid_fields(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _anchored_grid_fields(ref: Reference, out: Out) -> Readings:
     """A named cell can hold multiple amounts, each between a printed caption and unit."""
-    result: dict[int, Reading | None] = {}
+    result: Readings = {}
     for x, loc in ref.positioned_fields:
         if not (loc.row and loc.header and loc.prefix and loc.unit):
             continue
@@ -2256,7 +2257,7 @@ def _anchored_grid_fields(ref: Reference, out: Out) -> dict[int, Reading | None]
     return result
 
 
-def _repeated_owner_columns(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _repeated_owner_columns(ref: Reference, out: Out) -> Readings:
     """A name field can also introduce a record of related fields below it."""
     owners: dict[str, dict[str, list[int]]] = {}
     names: dict[str, list[int]] = {}
@@ -2275,7 +2276,7 @@ def _repeated_owner_columns(ref: Reference, out: Out) -> dict[int, Reading | Non
     # Use the same records for columns and for consecutive captioned lines.
     lines = [[i] if c.table < 0 else [] for i, c in enumerate(out.cells) if c.text.strip()]
     titles = shared | owners.keys()
-    readings: dict[int, Reading | None] = {}
+    readings: Readings = {}
     seen: set[str] = set()
     for grid in [*out.grids, lines]:
         columns: list[str] = []
@@ -2369,7 +2370,7 @@ def _repeated_owner_columns(ref: Reference, out: Out) -> dict[int, Reading | Non
     return readings
 
 
-def _list_line_pairs(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _list_line_pairs(ref: Reference, out: Out) -> Readings:
     """Bind alternating description/amount lines under both headings and before the unique subtotal."""
     blocks: dict[tuple[str, str, int], dict[tuple[int, int], int]] = {}
     for x, location in ref.positioned_fields:
@@ -2380,7 +2381,7 @@ def _list_line_pairs(ref: Reference, out: Out) -> dict[int, Reading | None]:
         fields = blocks.setdefault((location.prefix, location.until, location.body_rows), {})
         slot = location.body_row, location.column
         fields[slot] = x if slot not in fields else -1
-    result: dict[int, Reading | None] = {}
+    result: Readings = {}
     if not blocks:
         return result
     lines = [i for i, c in enumerate(out.cells) if c.text.strip()]
@@ -2417,7 +2418,7 @@ def _list_line_pairs(ref: Reference, out: Out) -> dict[int, Reading | None]:
     return result
 
 
-def owner_grid_answers(ref: Reference, out: Out) -> tuple[dict[int, Reading | None], dict[int, int]]:
+def owner_grid_answers(ref: Reference, out: Out) -> tuple[Readings, dict[int, int]]:
     """Read repeated records and numbered sections across a complete set of owners."""
     if not out.grids:
         left, right = owner_line_answers(ref, out)
