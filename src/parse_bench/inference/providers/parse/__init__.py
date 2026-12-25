@@ -44,6 +44,7 @@ _PROVIDER_MODULES = [
     "meta",
     "opendataloader",
     "pdf_inspector",
+    "providus_vlm_mini",
     "pymupdf4llm",
     "rakedoc_nano",
     "llamaparse",
