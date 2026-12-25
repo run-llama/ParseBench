@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 from collections.abc import Callable, Mapping
+from itertools import groupby
 
 from .forms_v2 import (
     _BLANK_MARK,
@@ -17,19 +18,15 @@ from .forms_v2 import (
     Out,
     Reading,
     Reference,
-    _cell_keys,
     _date_unit,
     _isdigits,
-    _line_reading,
-    _merged_cell,
     _next_cell,
-    _rule_path,
     _span_text,
     word_keys,
 )
 from .forms_v2_amounts import AMOUNTS_READERS
 from .forms_v2_dates import DATES_READERS
-from .forms_v2_fields import FIELDS_READERS, _explicit_slot, _following_fragment
+from .forms_v2_fields import FIELDS_READERS, _following_fragment
 from .forms_v2_grids import _ordinal_table_readings
 from .forms_v2_options import OPTIONS_READERS
 from .forms_v2_records import RECORDS_READERS, _owner_block_readings
@@ -44,9 +41,7 @@ def _printed_tail_readings(ref: Reference, out: Out) -> dict[int, Reading]:
     if not ref.page_text and not any(it.printed_value_prefix for it in ref.items):
         return {}
     titles: dict[str, list[tuple[int, list[str]]]] = {}
-    for x, it in enumerate(ref.items):
-        if it.kind != "text" or it.ctx or it.table >= 0 or it.location or it.indexed_cell:
-            continue
+    for x, it in ref.root_fields:
         keys = word_keys(it.label)
         if keys and any(len(k) >= 3 and k.isalpha() for k in keys):
             titles.setdefault(keys[0], []).append((x, keys))
@@ -61,20 +56,20 @@ def _printed_tail_readings(ref: Reference, out: Out) -> dict[int, Reading]:
             continue
         a, b = grid[0]
         answer = grid[1][0]
-        if min(a, b, answer) < 0 or any(_merged_cell(out, j) for j in (a, b, answer)):
+        if min(a, b, answer) < 0 or any(out.cells[j].merged for j in (a, b, answer)):
             continue
-        number = _cell_keys(out, a)
+        number = out.cells[a].words
         if len(number) != 1 or not number[0].isdigit():
             continue
         for x, label in titles.get(number[0], []):
             note = word_keys(ref.items[x].printed_value_prefix)
-            if len(note) >= 3 and _cell_keys(out, b) == label[1:] + note:
+            if len(note) >= 3 and out.cells[b].words == label[1:] + note:
                 seen[x] += 1
-                result[x] = _line_reading(out, out.cells[answer], 0)
-    for ci, c in enumerate(out.cells):
-        if c.table >= 0 or c.last <= c.first or out.toks[c.first].key not in titles:
+                result[x] = out.read(out.cells[answer])
+    for ci, c in out.lines:
+        if c.last <= c.first or out.toks[c.first].key not in titles:
             continue
-        words = _cell_keys(out, ci)
+        words = c.words
         matches = [(x, len(keys)) for x, keys in titles[out.toks[c.first].key] if words[: len(keys)] == keys]
         for x, _ in matches:
             seen[x] += 1
@@ -90,19 +85,20 @@ def _printed_tail_readings(ref: Reference, out: Out) -> dict[int, Reading]:
             if marker and c.text[marker.end() :].strip(" *"):
                 continue
             pos = ci + 1
-            if pos < len(out.cells) and not words[n:] and _cell_keys(out, pos) == note:
+            if pos < len(out.cells) and not words[n:] and out.cells[pos].words == note:
                 pos += 1
-                # Several ruled answer lines can follow a detached note.
-                # A line containing only an empty HTML tag becomes spaces.
-                while pos < len(out.cells) and out.cells[pos].table < 0 and out.cells[pos].text.isspace():
+                # A later ruled line can contain the answer even if the first is blank.
+                while pos < len(out.cells) and out.cells[pos].table < 0:
+                    if not (out.cells[pos].fill or out.cells[pos].text.isspace()):
+                        break
                     pos += 1
-            if pos < len(out.cells) and out.cells[pos].table < 0 and (following := _cell_keys(out, pos)):
+            if pos < len(out.cells) and out.cells[pos].table < 0 and (following := out.cells[pos].words):
                 known = any(following[: len(title)] == title for _, title in titles.get(following[0], []))
                 if not known and out.cells[pos].text.strip() not in ref.page_text:
-                    result[x] = _line_reading(out, out.cells[pos], 0)
+                    result[x] = out.read(out.cells[pos])
                     continue
             if marker and words[n:]:
-                result[x] = _line_reading(out, c, marker.start())
+                result[x] = out.read(c, marker.start())
                 continue
         if len(words) <= n:
             continue
@@ -119,7 +115,7 @@ def _printed_tail_readings(ref: Reference, out: Out) -> dict[int, Reading]:
         if len(head) <= n or head[:n] != words[:n]:
             continue
         if not paper:
-            paper = " " + " ".join(word_keys(ref.page_text)) + " "
+            paper = ref.printed_words
         if not blank:
             if lines is None:
                 lines = "\n".join(" " + " ".join(word_keys(line)) + " " for line in ref.page_text.splitlines())
@@ -140,7 +136,7 @@ def _printed_tail_readings(ref: Reference, out: Out) -> dict[int, Reading]:
         # an example. The printed sentence must end before the answer.
         if not blank and (len(head) >= len(words) or " " + " ".join(words[: len(head) + 1]) + " " in paper):
             continue
-        result[x] = _line_reading(out, c, offset)
+        result[x] = out.read(c, offset)
     return {x: rd for x, rd in result.items() if seen[x] == 1}
 
 
@@ -205,7 +201,7 @@ def _question_explanations(ref: Reference, out: Out) -> dict[int, Reading | None
         if other:
             labels = [word_keys(t.label) for t in ref.items if t.kind == "text" and t.label in paper]
             if any(
-                not any(len(t) >= 3 and t[0].isdigit() and _cell_keys(out, j)[: len(t)] == t for t in labels)
+                not any(len(t) >= 3 and t[0].isdigit() and out.cells[j].words[: len(t)] == t for t in labels)
                 for j in other
             ):
                 continue
@@ -233,10 +229,8 @@ def _question_explanations(ref: Reference, out: Out) -> dict[int, Reading | None
 def _scoped_numbered_lines(ref: Reference, out: Out) -> dict[int, Reading | None]:
     """Bind 'Agent 2 ...' to a numbered prompt under the correct person's heading."""
     fields: dict[str, list[tuple[int, list[str], list[str], list[str]]]] = {}
-    for x, it in enumerate(ref.items):
-        if it.kind != "text" or it.location or it.indexed_cell or it.table >= 0:
-            continue
-        if m := re.fullmatch(r"(\d{3}) ([^—]+ \d+) — ([^—]+ \d+) \(([^()]+)\)", _rule_path(it)):
+    for x, it in ref.caption_fields:
+        if m := re.fullmatch(r"(\d{3}) ([^—]+ \d+) — ([^—]+ \d+) \(([^()]+)\)", it.path):
             fields.setdefault(m[1], []).append((x, word_keys(m[2]), word_keys(m[3]), word_keys(m[4])))
     if not fields:
         return {}
@@ -245,12 +239,12 @@ def _scoped_numbered_lines(ref: Reference, out: Out) -> dict[int, Reading | None
     found: dict[int, Reading | None] = {}
     for ci, c in enumerate(out.cells):
         if c.table >= 0 or c.text.startswith("#"):
-            heading = _cell_keys(out, ci)[1:] if c.table < 0 else []
+            heading = c.words[1:] if c.table < 0 else []
             prompt = []
             continue
         if c.last < c.first or not heading:
             continue
-        words = _cell_keys(out, ci)
+        words = c.words
         if words and _isdigits(words[0]):
             prompt = words
             continue
@@ -267,12 +261,12 @@ def _scoped_numbered_lines(ref: Reference, out: Out) -> dict[int, Reading | None
             size = len(title)
             if len(words) > size and all(words[i : i + size] in peers for i in range(size, len(words), size)):
                 continue
-            value = _line_reading(out, c, out.toks[c.first + len(title) - 1].end)
+            value = out.read(c, out.toks[c.first + len(title) - 1].end)
             if not value.text and ci + 1 < len(out.cells):
                 # An address may start on the next line. A second numbered
                 # caption, a heading or an explicit blank ends this slot.
                 nxt = out.cells[ci + 1]
-                following = _cell_keys(out, ci + 1)
+                following = out.cells[ci + 1].words
                 if (
                     nxt.table < 0
                     and nxt.line == c.line + 1
@@ -282,10 +276,10 @@ def _scoped_numbered_lines(ref: Reference, out: Out) -> dict[int, Reading | None
                     and following[: len(title) - 1] != title[:-1]
                     and not re.search(r"_{2,}|\.{4,}", c.text)
                 ):
-                    value = _line_reading(out, nxt, 0)
+                    value = out.read(nxt)
             if x in found and not value.text and words == title:
                 if any(
-                    0 <= j < len(out.cells) and out.cells[j].table < 0 and _cell_keys(out, j) in peers
+                    0 <= j < len(out.cells) and out.cells[j].table < 0 and out.cells[j].words in peers
                     for j in (ci - 1, ci + 1)
                 ):
                     continue
@@ -294,18 +288,16 @@ def _scoped_numbered_lines(ref: Reference, out: Out) -> dict[int, Reading | None
 
 
 def _caption_number_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
-    """Bind 'Net income 3: 120' to '3 Net income' by the complete number and caption."""
+    """Use one caption and printed ID to bind amounts, regardless of emphasis or a colon."""
     fields: dict[tuple[str, ...], list[int]] = {}
     trailing: dict[tuple[str, ...], list[int]] = {}
     columns: set[tuple[str, ...]] = set()
-    for x, it in enumerate(ref.items):
-        if it.kind != "text" or it.table >= 0 or it.location or it.indexed_cell:
-            continue
+    for x, it in ref.caption_fields:
         if not it.ctx and re.search(r":\s*[A-Z]+[0-9]+(?: [a-z]+[²³]?)?$", it.label):
             trailing.setdefault(tuple(word_keys(it.label.rpartition(":")[2])), []).append(x)
-        if pair := _ROW_COLUMN.fullmatch(_rule_path(it)):
+        if pair := _ROW_COLUMN.fullmatch(it.path):
             columns.add((pair[1].casefold(), *word_keys(pair[4])))
-        if re.fullmatch(r"[0-9]{1,3} .+", it.label):
+        if re.fullmatch(r"[0-9]{1,3}\.? .+", it.label):
             keys = tuple(word_keys(it.label))
             if any(key.isalpha() for key in keys):
                 fields.setdefault(keys, []).append(x)
@@ -318,6 +310,32 @@ def _caption_number_readings(ref: Reference, out: Out) -> dict[int, Reading | No
     occurrences: Counter[tuple[str, ...]] = Counter()
     shared: dict[int, tuple[str, ...]] = {}
     headings: dict[int, list[str]] = {}
+    # A row of captions can precede their numbered controls. Pair
+    # whole rows in order. Even in a single column a later question
+    # quoting the caption cannot take this field's answer.
+    codes = Counter(key[0] for key in fields)
+    inputs = (
+        re.fullmatch(r"\s*(\d+)\.\s*:?\s*(\[_{2,}\]|[-+−]?\d[\d,.]*)\s*", c.text) if c.table < 0 else None
+        for c in out.cells
+    )
+    for found, run in groupby(enumerate(inputs), key=lambda pair: pair[1] is not None):
+        if not found:
+            continue
+        row = list(run)
+        if row[0][0] < len(row):
+            continue
+        pairs = {}
+        for i, entry in row:
+            header = out.cells[i - len(row)]
+            if not entry or header.table >= 0 or codes[entry[1]] != 1:
+                break
+            matches = fields.get((entry[1], *header.words), [])
+            if len(matches) != 1 or ref.items[matches[0]].ctx:
+                break
+            seen.update(matches)
+            pairs[matches[0]] = out.read(out.cells[i], *entry.span(2))
+        else:
+            results.update(pairs)
     previous: list[str] = []
     for ci, c in enumerate(out.cells):
         if c.table >= 0 or c.last < c.first:
@@ -329,31 +347,46 @@ def _caption_number_readings(ref: Reference, out: Out) -> dict[int, Reading | No
             level = len(heading[1])
             headings = {n: title for n, title in headings.items() if n < level}
             headings[level] = words
-        # Digit boxes can follow a local ID without a colon. Some
-        # forms print it twice, before the caption and beside the boxes.
-        if not colon and len(words) >= 4 and words[-1].isdigit() and len(words[-1]) >= 5 and words[-2].isdigit():
-            number = words[-2]
-            caption = words[1:-2] if words[0] == number else words[:-2]
-            ids = fields.get((number, *caption), [])
-            if len(ids) == 1 and not ref.items[ids[0]].ctx and re.search(r"\s[0-9]{1,3}\s+[0-9]+\s*$", c.text):
-                seen.update(ids)
-                results[ids[0]] = Reading([c.last], words[-1])
-                previous = []
-                continue
-        if not colon or len(words) < 2:
-            previous = words if not colon else []
+        if not colon:
+            # Closing emphasis, an explicit sequence of digit boxes or the
+            # literal caption on paper distinguishes an ID from an amount.
+            previous = words
+            plain = re.fullmatch(r"(.+) (\d{1,3})\s+([-+−]?\d+)\s*", c.text)
+            pair = plain or re.fullmatch(r"\s*\*\*(.+) (\d{1,3})\*\*\s+(\[_{2,}\]|[-+−]?\d[\d,.]*)\s*", c.text)
+            if pair:
+                title = word_keys(pair[1])
+                code = pair[2]
+                if title[:1] == [code]:
+                    title = title[1:]
+                ids = fields.get((code, *title), [])
+                printed = " " + " ".join((code, *title)) + " "
+                if (
+                    len(ids) == 1
+                    and not ref.items[ids[0]].ctx
+                    and (
+                        not plain
+                        or (len(pair[3].lstrip("+-−")) >= 5 and len(title) >= 2)
+                        or printed in ref.printed_words
+                    )
+                ):
+                    seen.update(ids)
+                    results[ids[0]] = out.read(c, *pair.span(3))
+                    previous = []
+            continue
+        if len(words) < 2:
+            previous = []
             continue
         # Digit boxes can precede their printed code and unit after
         # wrapping. Require the complete caption before the colon.
         if trailing and ci + 1 < len(out.cells) and out.cells[ci + 1].table < 0:
-            code = tuple(_cell_keys(out, ci + 1))
+            code = tuple(out.cells[ci + 1].words)
             ids = trailing.get(code, [])
             if len(ids) == 1 and counts[code[0]] == 1:
                 x = ids[0]
                 seen[x] += 1
                 title = word_keys(ref.items[x].label.rpartition(":")[0])
                 if len(title) >= 2 and words[-len(title) :] == title and re.fullmatch(r"\s*[-+−]?\d[\d .,]*", answer):
-                    results[x] = _line_reading(out, c, len(label) + 1)
+                    results[x] = out.read(c, len(label) + 1)
         # A conflicting copy may put the number back at the start.
         seen.update(fields.get(tuple(words), []))
         number, caption = words[-1], words[:-1]
@@ -383,7 +416,7 @@ def _caption_number_readings(ref: Reference, out: Out) -> dict[int, Reading | No
         )
         slot = re.fullmatch(r"\s*(?:[$€£]\s*)?(\[_{2,}\](?:\s+[.,]00)?|[-+−]?\d[\d .,]*)", answer.rstrip())
         if scoped and slot:
-            results[x] = _line_reading(out, c, len(label) + 1 + slot.start(1))
+            results[x] = out.read(c, len(label) + 1 + slot.start(1))
     for x, key in shared.items():
         if occurrences[key] != 1:
             results[x] = None
@@ -442,14 +475,14 @@ def _printed_code_lines(ref: Reference, out: Out) -> dict[int, Reading | None]:
                                 if counts[sibling.casefold()] == 1:
                                     following = value[boundary.end() :].lstrip(" :")
                                     offset = len(c.text) - len(following)
-                                    result[x + 1] = _explicit_slot(out, c, offset, following)
+                                    result[x + 1] = out.explicit_slot(c, offset, following)
                                 value = value[: boundary.start()]
-                        result[x] = _explicit_slot(out, c, len(head) + 1, value)
+                        result[x] = out.explicit_slot(c, len(head) + 1, value)
                     number = ""
                     continue
                 if label[0].isdigit() and word_keys(head)[0] != label[0] and number != label[0]:
                     continue
-                result[x] = _line_reading(out, c, len(head) + 1) if x not in result else None
+                result[x] = out.read(c, len(head) + 1) if x not in result else None
         if c.text.strip():
             number = c.text.strip(" *") if c.table < 0 else ""
     # A flattened two-column schedule may list its captions first,
@@ -485,17 +518,17 @@ def _printed_code_lines(ref: Reference, out: Out) -> dict[int, Reading | None]:
             ):
                 continue
             if sum(word_keys(line.text) == title for line in lines[:j]) == 1:
-                result[x] = _line_reading(out, lines[j], offset) if counts[code_key] == 1 else None
+                result[x] = out.read(lines[j], offset) if counts[code_key] == 1 else None
     return result
 
 
 def _line_code_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
     """Pair '5 Box 120 Wages' with a printed row 5 and a local '120: [___]' line."""
     fields: dict[str, list[tuple[int, str, str, list[str]]]] = {}
-    for x, it in enumerate(ref.items):
-        if it.kind != "text" or it.location or it.indexed_cell:
+    for x, it in ref.unpositioned:
+        if it.kind != "text":
             continue
-        if m := re.fullmatch(r"(\d{1,2}) (?:([A-Za-z]{2,4}) )?(\d{3,5}) (.+)", _rule_path(it)):
+        if m := re.fullmatch(r"(\d{1,2}) (?:([A-Za-z]{2,4}) )?(\d{3,5}) (.+)", it.path):
             fields.setdefault(m[2] or "", []).append((x, m[1], m[3], word_keys(m[4])))
     # Some forms print only the row and code. Require recurring labels
     # of the same form plus a separate numbered slot under its own row.
@@ -513,7 +546,7 @@ def _line_code_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
             row = ""
             continue
         if re.match(r"\d+\.\s", text):
-            titles.setdefault(tuple(_cell_keys(out, ci)), []).append(ci)
+            titles.setdefault(tuple(c.words), []).append(ci)
         if heading := re.match(r"\**(\d{1,2})\**\s+", text):
             row = heading[1]
             headings.setdefault(row, []).append(ci)
@@ -536,7 +569,7 @@ def _line_code_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
         reading = None
         if slot:
             start = c.text.rindex(text) + slot.start(1)
-            tokens = [j for j in range(c.first, c.last + 1) if start <= out.toks[j].start < start + len(slot[1])]
+            tokens = [j for j in c.tokens if start <= out.toks[j].start < start + len(slot[1])]
             reading = Reading(tokens, slot[1])
         slots.setdefault(prefix[1], []).append((row, reading))
 
@@ -554,7 +587,7 @@ def _line_code_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
             continue
         # Labels attributed to a numbered column can name that column
         # instead of the row caption. Require the exact printed title above.
-        heading_keys = _cell_keys(out, rows[0])
+        heading_keys = out.cells[rows[0]].words
         if _isdigits(keys[0]):
             owners = titles.get(tuple(keys), [])
             if len(owners) != 1 or owners[0] >= rows[0] or not any(key.isalpha() for key in heading_keys):
@@ -595,50 +628,8 @@ def _echoed_caption_readings(ref: Reference, out: Out) -> dict[int, Reading | No
             and 2 <= len(keys) < len(label)
             and keys == label[-len(keys) :]
         ):
-            results[x] = None if x in seen else _line_reading(out, c, len(caption) + 1)
+            results[x] = None if x in seen else out.read(c, len(caption) + 1)
         seen.add(x)
-    return results
-
-
-def _emphasized_number_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
-    """In '**Caption 72** [___]', closing emphasis separates the printed ID from the slot."""
-    fields: dict[tuple[str, ...], list[int]] = {}
-    for x, it in enumerate(ref.items):
-        if it.kind != "text" or it.ctx or it.table >= 0 or it.location or it.indexed_cell:
-            continue
-        if re.fullmatch(r"\d{1,3} .+", it.label):
-            code, *title = word_keys(it.label)
-            if any(k.isalpha() for k in title):
-                fields.setdefault((*title, code), []).append(x)
-    results: dict[int, Reading | None] = {}
-    if not fields:
-        return results
-    copies: set[tuple[str, ...]] = set()
-    paper = " " + " ".join(word_keys(ref.page_text)) + " "
-    for c in out.cells:
-        if c.table >= 0:
-            continue
-        if ":" in c.text:
-            words = word_keys(c.text.partition(":")[0])
-            if words:
-                copies.update((tuple(words), (*words[1:], words[0])))
-        # Plain integer rows need the printed ID immediately beside the
-        # complete caption on the source page to distinguish it from a value.
-        if numbered := re.fullmatch(r"(.+?) (\d{1,3}) (\d{1,7})", c.text):
-            keys = word_keys(numbered[1])
-            targets = fields.get((*keys, numbered[2]), [])
-            if len(targets) == 1 and " " + " ".join([numbered[2], *keys]) + " " in paper:
-                x = targets[0]
-                results[x] = None if x in results else _line_reading(out, c, numbered.start(3))
-        if match := re.fullmatch(r"\s*\*\*(.+ \d{1,3})\*\*\s+(\[_{2,}\]|[-+−]?\d[\d,.]*)\s*", c.text):
-            targets = fields.get(tuple(word_keys(match[1])), [])
-            if len(targets) == 1:
-                x = targets[0]
-                results[x] = None if x in results else _line_reading(out, c, match.start(2))
-    for key in copies:
-        for index in fields.get(key, []):
-            if index in results:
-                results[index] = None
     return results
 
 
@@ -646,9 +637,7 @@ def _adjacent_subcaptions(ref: Reference, out: Out) -> dict[int, Reading | None]
     """Two parenthesized parts of a caption can each introduce a separate answer line."""
     result: dict[int, Reading | None] = {}
     counts = Counter(it.label.casefold() for it in ref.items if it.kind == "text")
-    for x, it in enumerate(ref.items):
-        if it.kind != "text" or it.location or it.indexed_cell or it.table >= 0:
-            continue
+    for x, it in ref.caption_fields:
         label = it.label.casefold()
         parts = re.fullmatch(r"(\([^()]+\)) (\([^()]+\))", label)
         if not parts or counts[label] != 1:
@@ -660,7 +649,7 @@ def _adjacent_subcaptions(ref: Reference, out: Out) -> dict[int, Reading | None]
             right, _, last = b.text.partition(":")
             if (left.casefold(), right.casefold()) != parts.groups() or not first.strip() or not last.strip():
                 continue
-            ts = [j for c in (a, b) for j in range(c.first, c.last + 1) if out.toks[j].start > c.text.index(":")]
+            ts = [j for c in (a, b) for j in c.tokens if out.toks[j].start > c.text.index(":")]
             result[x] = Reading(ts, first.strip() + " " + last.strip()) if x not in result else None
     return result
 
@@ -668,10 +657,8 @@ def _adjacent_subcaptions(ref: Reference, out: Out) -> dict[int, Reading | None]
 def _indexed_caption_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
     """Resolve complete ordinal series under their own heading, independent of answers."""
     series: dict[tuple[str, str, str], list[tuple[int, int]]] = {}
-    for x, it in enumerate(ref.items):
-        if it.kind != "text" or it.location or it.indexed_cell or it.table >= 0:
-            continue
-        if m := re.fullmatch(r"([^—]+) — ([^—]+) \((\d{1,2})(?:/(\d{1,2}))?\)", _rule_path(it)):
+    for x, it in ref.caption_fields:
+        if m := re.fullmatch(r"([^—]+) — ([^—]+) \((\d{1,2})(?:/(\d{1,2}))?\)", it.path):
             series.setdefault((m[1], m[2], m[4] or ""), []).append((int(m[3]), x))
     results: dict[int, Reading | None] = {}
     for (owner, label, width), fields in series.items():
@@ -699,13 +686,13 @@ def _indexed_caption_readings(ref: Reference, out: Out) -> dict[int, Reading | N
         elif not width and len(caption) >= 2:
             # Repeated row labels occupy parallel columns, each read top to bottom.
             for grid in out.grids:
-                if not grid or not grid[0] or grid[0][0] < 0 or _cell_keys(out, grid[0][0])[: len(title)] != title:
+                if not grid or not grid[0] or grid[0][0] < 0 or out.cells[grid[0][0]].words[: len(title)] != title:
                     continue
                 cells = [
                     out.cells[ci]
                     for row in grid[1:]
                     for ci in row
-                    if ci >= 0 and _cell_keys(out, ci)[: len(caption)] == caption and not _merged_cell(out, ci)
+                    if ci >= 0 and out.cells[ci].words[: len(caption)] == caption and not out.cells[ci].merged
                 ]
                 if not cells:
                     continue
@@ -718,13 +705,13 @@ def _indexed_caption_readings(ref: Reference, out: Out) -> dict[int, Reading | N
                 # heading. The ordinal and adjacent cell bind the amount
                 # independently of the entered period text.
                 if len(cells) == n and cols == set(range(0, 2 * len(cols), 2)):
-                    header = _cell_keys(out, grid[0][0])
+                    header = out.cells[grid[0][0]].words
                     group: dict[int, Reading | None] = {}
                     for (_, x), c in zip(fields, cells, strict=True):
                         if x + 1 >= len(ref.items):
                             break
                         item = ref.items[x + 1]
-                        heading, _, period = _rule_path(item).partition(" — ")
+                        heading, _, period = item.path.partition(" — ")
                         words = word_keys(heading)
                         if (
                             item.kind != "text"
@@ -738,12 +725,12 @@ def _indexed_caption_readings(ref: Reference, out: Out) -> dict[int, Reading | N
                             break
                         row = grid[c.row]
                         j = row[c.col + 1] if c.col + 1 < len(row) else -1
-                        if j < 0 or _merged_cell(out, j) or len(row) != len(grid[0]):
+                        if j < 0 or out.cells[j].merged or len(row) != len(grid[0]):
                             break
-                        group[x + 1] = _line_reading(out, out.cells[j], 0)
+                        group[x + 1] = out.read(out.cells[j])
                     else:
                         paired = group
-                candidates.append([_line_reading(out, c, out.toks[c.first + len(caption) - 1].end) for c in cells])
+                candidates.append([out.read(c, out.toks[c.first + len(caption) - 1].end) for c in cells])
         if candidates:
             valid = len(candidates) == 1 and len(candidates[0]) == n
             results.update(paired if valid else dict.fromkeys(paired))
@@ -757,14 +744,12 @@ def _leader_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
     fields: dict[tuple[str, ...], list[int]] = {}
     lists: dict[tuple[str, ...], list[tuple[int, int]]] = {}
     unqualified: dict[tuple[str, ...], list[tuple[int, int]]] = {}
-    for x, it in enumerate(ref.items):
-        if it.kind != "text" or it.location or it.indexed_cell or it.table >= 0:
-            continue
+    for x, it in ref.caption_fields:
         if m := re.fullmatch(r"([A-Z]) ([^—]+)", it.label):
             fields.setdefault((m[1], *word_keys(m[2])), []).append(x)
-        elif m := re.fullmatch(r"[A-Z] — (.+) \(([A-Z])\) (\d{1,2})", _rule_path(it)):
+        elif m := re.fullmatch(r"[A-Z] — (.+) \(([A-Z])\) (\d{1,2})", it.path):
             lists.setdefault((m[2], *word_keys(m[1])), []).append((int(m[3]), x))
-        elif m := re.fullmatch(r"([^—]+) — ([^—]+) (\d{1,2})", _rule_path(it)):
+        elif m := re.fullmatch(r"([^—]+) — ([^—]+) (\d{1,2})", it.path):
             unqualified.setdefault(tuple(word_keys(m[2])), []).append((int(m[3]), x))
     results: dict[int, Reading | None] = {}
     if not fields:
@@ -775,17 +760,17 @@ def _leader_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
     for ci, c in enumerate(out.cells):
         if c.table >= 0 or c.text.startswith("#"):
             owner = ()
-        if owners and c.table < 0 and (title := tuple(_cell_keys(out, ci))) in owners:
+        if owners and c.table < 0 and (title := tuple(c.words)) in owners:
             owner = title
         if c.table < 0 and (year := re.search(r" ([A-Z]) (\d{4}): (\[_{2,}\]|\d[\d/ ]*)$", c.text)):
             label = word_keys(c.text[: year.start()])
             xs = fields.get((year[1], *label), [])
             if len(xs) == 1:
                 if not paper:
-                    paper = " " + " ".join(word_keys(ref.page_text)) + " "
+                    paper = ref.printed_words
                 if " " + " ".join([*label, year[1].lower(), *year[2]]) + " " in paper:
                     x = xs[0]
-                    results[x] = None if x in results else _line_reading(out, c, year.start(3))
+                    results[x] = None if x in results else out.read(c, year.start(3))
         heading, dots, tail = c.text.rpartition("..")
         if not dots or c.table >= 0 or not (slot := re.fullmatch(r"\s*([A-Z])\s+(\[_{2,}\]|\d+)\s*", tail)):
             continue
@@ -796,7 +781,7 @@ def _leader_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
         scope = ref.items[x].ctx
         if scope and owner != tuple(word_keys(scope)):
             continue
-        results[x] = None if x in results else _line_reading(out, c, len(heading) + 2 + slot.start(2))
+        results[x] = None if x in results else out.read(c, len(heading) + 2 + slot.start(2))
         if not (lists or unqualified) or ci + 1 >= len(out.cells) or out.cells[ci + 1].table >= 0:
             continue
         below = out.cells[ci + 1]
@@ -805,8 +790,8 @@ def _leader_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
         if not parts and ci >= 2:
             fallback = unqualified.get(tuple(word_keys(heading)), [])
             if fallback:
-                scope_keys = word_keys(_rule_path(ref.items[fallback[0][1]]).partition(" — ")[0])
-                if _cell_keys(out, ci - 2)[: len(scope_keys)] == scope_keys:
+                scope_keys = word_keys(ref.items[fallback[0][1]].path.partition(" — ")[0])
+                if out.cells[ci - 2].words[: len(scope_keys)] == scope_keys:
                     parts = fallback
         values = list(re.finditer(r"\S+", tail))
         if not parts or not dots or not all(re.fullmatch(r"\d{4}|\[_{2,}\]", v[0]) for v in values):
@@ -818,7 +803,7 @@ def _leader_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 results[y] = None
                 continue
             start = len(heading) + 2 + values[j - 1].start()
-            toks = [t for t in range(below.first, below.last + 1) if out.toks[t].start == start]
+            toks = [t for t in below.tokens if out.toks[t].start == start]
             results[y] = Reading(toks, values[j - 1][0])
     return results
 
@@ -830,8 +815,8 @@ def _adjacent_subfields(ref: Reference, out: Out) -> dict[int, Reading | None]:
     for pos, ((x, a), (y, b)) in enumerate(zip(fields, fields[1:], strict=False)):
         if any(it.kind != "text" or it.location or it.indexed_cell or it.table >= 0 for it in (a, b)):
             continue
-        owner, sep, first = _rule_path(a).partition(" — ")
-        other, _, second = _rule_path(b).partition(" — ")
+        owner, sep, first = a.path.partition(" — ")
+        other, _, second = b.path.partition(" — ")
         date = re.fullmatch(r"(.+) \((\w+)\)", b.label)
         amount = re.fullmatch(r"(.+) \((?:euros?|dollars?|pounds?)\)", a.label, re.I)
         continuation = re.fullmatch(r"(.*)\((?:suite|continued)\)", b.label.split(" — ")[-1], re.I)
@@ -849,12 +834,12 @@ def _adjacent_subfields(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 third.kind != "text"
                 or third.location
                 or third.indexed_cell
-                or not re.fullmatch(re.escape(owner) + r" — 2\D{0,3} " + re.escape(ordinal[1]), _rule_path(third))
+                or not re.fullmatch(re.escape(owner) + r" — 2\D{0,3} " + re.escape(ordinal[1]), third.path)
             ):
                 continue
             caption = word_keys(owner)
-            for c in out.cells:
-                if c.table >= 0 or [t.key for t in out.toks[c.first : c.first + len(caption)]] != caption:
+            for _, c in out.lines:
+                if [t.key for t in out.toks[c.first : c.first + len(caption)]] != caption:
                     continue
                 start = c.first + len(caption)
                 if start + 2 != c.last or any(not t.key.isalpha() for t in out.toks[start : c.last + 1]):
@@ -891,7 +876,7 @@ def _adjacent_subfields(ref: Reference, out: Out) -> dict[int, Reading | None]:
                     results[y] = Reading([c.last], m[3]) if y not in results else None
         elif continuation and (not continuation[1] or word_keys(continuation[1]) == word_keys(a.label)):
             title = word_keys(a.label)
-            owners = [i for i, c in enumerate(out.cells) if _cell_keys(out, i)[: len(title)] == title]
+            owners = [i for i, c in enumerate(out.cells) if out.cells[i].words[: len(title)] == title]
             for i, c in enumerate(out.cells):
                 # The continuation can be the only blank after a written
                 # first answer. A paragraph break must end this pair.
@@ -902,7 +887,7 @@ def _adjacent_subfields(ref: Reference, out: Out) -> dict[int, Reading | None]:
                     and (detail := re.fullmatch(r"\s*\*{1,2}([^*]+)\*{1,2}\s+([^:\[\]]+)\s+\[_{2,}\]\s*", c.text))
                     and word_keys(detail[1]) == title
                     and word_keys(detail[2])
-                    and not any(t.box for t in out.toks[c.first : c.last + 1])
+                    and not c.marks
                     and (i + 1 == len(out.cells) or not out.cells[i + 1].text.strip())
                 ):
                     results[y] = Reading([], "") if y not in results else None
@@ -911,16 +896,16 @@ def _adjacent_subfields(ref: Reference, out: Out) -> dict[int, Reading | None]:
                     continue
                 if word_keys(c.text[: blank.start()]) == word_keys(a.label) and c.text[blank.end() :].strip():
                     results[x] = Reading([], "") if x not in results else None
-                    results[y] = _line_reading(out, c, blank.end()) if y not in results else None
+                    results[y] = out.read(c, blank.end()) if y not in results else None
         elif a.ctx and a.label.startswith(b.ctx) and b.ctx and re.search(r"n°$", a.label, re.I):
             caption = word_keys(a.label)
             following = word_keys(b.label)
             active = False
-            for ci, c in enumerate(out.cells):
+            for _ci, c in enumerate(out.cells):
                 if c.table >= 0 or c.text.startswith("#"):
                     active = c.table < 0 and word_keys(re.sub(r"\s*\(\w\)\s*$", "", c.text)) == word_keys(a.ctx)
                 elif active and following:
-                    keys = _cell_keys(out, ci)
+                    keys = c.words
                     t = c.first + len(caption)
                     if (
                         keys[: len(caption)] == caption
@@ -936,19 +921,17 @@ def _adjacent_subfields(ref: Reference, out: Out) -> dict[int, Reading | None]:
                     continue
                 pair = re.split(r"\s+(?:and|et|&)\s+", m[2])
                 if list(map(word_keys, pair)) == [word_keys(first), word_keys(second)]:
-                    toks = [t for t in range(c.first, c.last + 1) if m.start(3) <= out.toks[t].start < m.end(3)]
+                    toks = out.read(c, *m.span(3)).toks
                     results[x] = Reading(toks, m[3].replace(" ", "")) if x not in results else None
-                    results[y] = _line_reading(out, c, m.start(4)) if y not in results else None
+                    results[y] = out.read(c, m.start(4)) if y not in results else None
     return results
 
 
 def _translated_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
     """Resolve Japanese captions with an English translation under a numbered heading."""
     fields: dict[str, list[tuple[int, str, str, str]]] = {}
-    for x, it in enumerate(ref.items):
-        if it.kind != "text" or it.table >= 0 or it.location or it.indexed_cell:
-            continue
-        path = _rule_path(it)
+    for x, it in ref.caption_fields:
+        path = it.path
         if m := re.fullmatch(
             r"(\d+|※[一-鿿ぁ-ヿ]+) (?:\S+… )?((?:\(\d+\))?[一-鿿ぁ-ヿ]+)"
             r"(?: ([年月日])(?: \((から|まで)\))?)?",
@@ -984,7 +967,7 @@ def _translated_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 tail = text[label.end() :]
                 translation = re.match(r"[A-Z][A-Za-z.]*(?: [A-Za-z.]+)*(?=\s{2,}\S| [一-鿿ぁ-ヿ\[])", tail)
                 if translation and translation[0] in printed:
-                    results[x] = _line_reading(out, c, len(c.text) - len(tail) + translation.end())
+                    results[x] = out.read(c, len(c.text) - len(tail) + translation.end())
                 continue
             # A range repeats the three unit labels after a printed separator.
             keys = ["年 Year", "月 Month", "日 Day"]
@@ -996,16 +979,14 @@ def _translated_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
             ):
                 continue
             line = lines["年月日".index(unit) + (4 if end == "まで" else 0)]
-            results[x] = _line_reading(out, line, line.text.index(":") + 1)
+            results[x] = out.read(line, line.text.index(":") + 1)
     return results
 
 
 def _gutter_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
     """Read 'Caption | 42 | answer' and lines preserving the same printed order."""
     labels: dict[tuple[str, ...], list[tuple[int, str]]] = {}
-    for x, it in enumerate(ref.items):
-        if it.kind != "text" or it.ctx or it.table >= 0 or it.location or it.indexed_cell:
-            continue
+    for x, it in ref.root_fields:
         if m := re.fullmatch(r"([0-9]{2,3}) ([^\d—]+)", it.label):
             title = tuple(word_keys(m[2]))
             if len(title) >= 2:
@@ -1015,7 +996,7 @@ def _gutter_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
 
     # Require several independent caption/ID pairs on paper. A single
     # trailing number might instead be the first part of a grouped amount.
-    paper = " " + " ".join(word_keys(ref.page_text)) + " "
+    paper = ref.printed_words
     printed = {
         code for title, items in labels.items() for _, code in items if " " + " ".join((*title, code)) + " " in paper
     }
@@ -1027,7 +1008,7 @@ def _gutter_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
     for ci, c in enumerate(out.cells):
         if c.col or c.last < c.first:
             continue
-        words = _cell_keys(out, ci)
+        words = c.words
         heading = c.text.startswith("#")
         start = int(bool(words) and _isdigits(words[0]))
         i = next((j for j in range(start, len(words)) if _isdigits(words[j])), len(words))
@@ -1042,11 +1023,11 @@ def _gutter_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
         reading = None
         if c.table >= 0:
             row = out.grids[c.table][c.row]
-            if len(row) not in (2, 3) or min(row) < 0 or i != len(words) or any(_merged_cell(out, j) for j in row):
+            if len(row) not in (2, 3) or min(row) < 0 or i != len(words) or not out.independent(row):
                 continue
             code = out.cells[row[1]].text.strip()
             if len(row) == 3:
-                reading = _line_reading(out, out.cells[row[2]], 0)
+                reading = out.read(out.cells[row[2]], 0)
         elif i < len(words) and len(words) == c.last - c.first + 1:
             token = out.toks[c.first + i]
             if not c.text[token.start - 1].isspace():
@@ -1054,7 +1035,7 @@ def _gutter_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
             code = c.text[token.start : token.end]
             tail = c.text[token.end :]
             if re.fullmatch(r"\s+(?:\[_{2,}\]|[-+−]?\d+(?: \d{3})*(?:[.,]\d{2})?)\s*", tail):
-                reading = _line_reading(out, c, token.end)
+                reading = out.read(c, token.end)
             elif heading and not tail.strip() and code in printed:
                 # A numbered notes heading can own its whole paragraph.
                 end = ci + 1
@@ -1082,14 +1063,14 @@ def _gutter_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
 def _numbered_details(ref: Reference, out: Out) -> dict[int, Reading | None]:
     """Match printed question numbers and nested row ordinals before reading any answers."""
     if not any(
-        re.match(r"\d+ (?:How many |\d+\. |.*(?: — Country code| \(Area code\)|address.* \(line 2\))$)", _rule_path(it))
+        re.match(r"\d+ (?:How many |\d+\. |.*(?: — Country code| \(Area code\)|address.* \(line 2\))$)", it.path)
         for it in ref.items
     ):
         return {}
     labels: dict[tuple[str, ...], list[int]] = {}
     for x, it in enumerate(ref.items):
         if it.kind == "text" and it.table < 0 and not it.location and not it.indexed_cell:
-            labels.setdefault(tuple(word_keys(_rule_path(it))), []).append(x)
+            labels.setdefault(tuple(word_keys(it.path)), []).append(x)
     results: dict[int, Reading | None] = {}
 
     def record(label: str, rd: Reading) -> None:
@@ -1109,7 +1090,7 @@ def _numbered_details(ref: Reference, out: Out) -> dict[int, Reading | None]:
             # A count may be followed by a printed arrow and the next instruction.
             if count := re.fullmatch(r"\*\*(\d+)\*\* (How many .+?\?) (\d+) ▶ [A-Za-z ]+", c.text):
                 start, end = count.span(3)
-                toks = [j for j in range(c.first, c.last + 1) if start <= out.toks[j].start < end]
+                toks = out.read(c, start, end).toks
                 record(f"{number} {count[2]}", Reading(toks, count[3]))
         elif c.table < 0 and text.startswith("#"):
             owner = text.lstrip("# ").partition(" (")[0]
@@ -1121,22 +1102,20 @@ def _numbered_details(ref: Reference, out: Out) -> dict[int, Reading | None]:
             grid = out.grids[c.table]
             row = grid[c.row]
             if c.row > 0 and c.col > 0 and len(row) == len(grid[0]) == 4 and -1 not in row + grid[0]:
-                if [_cell_keys(out, j) for j in grid[0]] == [
+                if [out.cells[j].words for j in grid[0]] == [
                     [],
                     ["country", "code"],
                     ["area", "code"],
                     ["number"],
-                ] and not any(_merged_cell(out, j) for j in row):
-                    record(
-                        f"{number} {out.cells[row[0]].text} {out.cells[grid[0][c.col]].text}", _line_reading(out, c, 0)
-                    )
+                ] and out.independent(row):
+                    record(f"{number} {out.cells[row[0]].text} {out.cells[grid[0][c.col]].text}", out.read(c))
         elif m := re.fullmatch(r"(\d+)\.", text):
             ordinal = m[1]
         elif ordinal and ":" in text:
             label, _, tail = text.partition(":")
             if tail.strip():
                 field = label.removeprefix("Day Month Year ").removesuffix(" (Day Month Year)")
-                record(f"{number} {ordinal} {field}", _line_reading(out, c, c.text.index(":") + 1))
+                record(f"{number} {ordinal} {field}", out.read(c, c.text.index(":") + 1))
         elif text.startswith("Postcode:") and "address" in question.lower() and i >= 3:
             # A complete three-line address block ends immediately before
             # the postal code. Never shift a partial line into a vacant slot.
@@ -1145,8 +1124,8 @@ def _numbered_details(ref: Reference, out: Out) -> dict[int, Reading | None]:
             lines = out.cells[i - 3 : i]
             if all(a.table < 0 and a.text.strip() and not re.search(r"[:*#]", a.text) for a in lines):
                 for no, a in enumerate(lines, 1):
-                    record(f"{number} {question} line {no}", _line_reading(out, a, 0))
-                record(f"{question} Postcode", _line_reading(out, c, c.text.index(":") + 1))
+                    record(f"{number} {question} line {no}", out.read(a))
+                record(f"{question} Postcode", out.read(c, c.text.index(":") + 1))
         elif m := re.fullmatch(r"(.+) \(Area code\s*\):? (\d{1,5}|\[_{2,}\]) (\d[ \d]*|\[_{2,}\])", c.text):
             # The first block can have no owner heading, but the declaration
             # following the numbers must then explicitly identify its subject.
@@ -1158,9 +1137,7 @@ def _numbered_details(ref: Reference, out: Out) -> dict[int, Reading | None]:
                     subject = found[1]
                     break
             for it in ref.items:
-                phone_field = re.fullmatch(
-                    r"(\d+) ([^()]+?)(?: \(([^()]+)\))? — (.+) \((Area code|number)\)", _rule_path(it)
-                )
+                phone_field = re.fullmatch(r"(\d+) ([^()]+?)(?: \(([^()]+)\))? — (.+) \((Area code|number)\)", it.path)
                 if not phone_field or phone_field[1] != number or m[1] != phone_field[4]:
                     continue
                 if phone_field[3]:
@@ -1171,9 +1148,9 @@ def _numbered_details(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 part = 2 if phone_field[5] == "Area code" else 3
                 start_offset, end_offset = m.span(part)
                 record(
-                    _rule_path(it),
+                    it.path,
                     Reading(
-                        [j for j in range(c.first, c.last + 1) if start_offset <= out.toks[j].start < end_offset],
+                        out.read(c, start_offset, end_offset).toks,
                         m[part],
                     ),
                 )
@@ -1192,10 +1169,10 @@ def _numbered_margin_codes(ref: Reference, out: Out) -> dict[int, Reading | None
         if len(label) < 2 or sum(q.label.endswith(f" {m[3]}") for q in ref.items) != 1:
             continue
         hits = []
-        for ci, c in enumerate(out.cells):
+        for _ci, c in enumerate(out.cells):
             if c.table < 0:
                 # A bracketed margin code can replace the line number.
-                keys = _cell_keys(out, ci)
+                keys = c.words
                 if (
                     keys[:-1] == [m[3], *label]
                     and keys[-1].isdigit()
@@ -1204,15 +1181,15 @@ def _numbered_margin_codes(ref: Reference, out: Out) -> dict[int, Reading | None
                     and re.fullmatch(r"[\s:*]*[0-9]+[\s*]*", c.text[out.toks[c.last - 1].end :])
                 ):
                     hits.append(c.last)
-            elif c.col == 0 and _cell_keys(out, ci) == [m[1]]:
+            elif c.col == 0 and c.words == [m[1]]:
                 row = out.grids[c.table][c.row]
-                if any(j < 0 or _merged_cell(out, j) for j in row):
+                if not out.independent(row):
                     continue
                 occupied = [j for j in row if out.cells[j].text.strip()]
                 if (
                     len(occupied) != 4
-                    or _cell_keys(out, occupied[1]) != label
-                    or _cell_keys(out, occupied[3]) != [m[3]]
+                    or out.cells[occupied[1]].words != label
+                    or out.cells[occupied[3]].words != [m[3]]
                 ):
                     continue
                 answer = out.cells[occupied[2]]
@@ -1226,9 +1203,7 @@ def _numbered_margin_codes(ref: Reference, out: Out) -> dict[int, Reading | None
 def _numbered_suffix_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
     """Read an explicit ID component or a total after its complete printed formula."""
     grouped: dict[str, list[tuple[int, list[str], int]]] = {}
-    for x, it in enumerate(ref.items):
-        if it.kind != "text" or it.table >= 0 or it.location or it.indexed_cell:
-            continue
+    for x, it in ref.caption_fields:
         if not re.fullmatch(r"\d+ [^—]+ \([^()]*\)", it.label):
             continue
         if part := re.search(r" \(part ([1-9])\)$", it.label):
@@ -1241,10 +1216,10 @@ def _numbered_suffix_readings(ref: Reference, out: Out) -> dict[int, Reading | N
             continue
         grouped.setdefault(title[0], []).append((x, title, index))
     result: dict[int, Reading | None] = {}
-    for ci, c in enumerate(out.cells):
-        if c.table >= 0 or c.last <= c.first or out.toks[c.first].key not in grouped:
+    for _ci, c in out.lines:
+        if c.last <= c.first or out.toks[c.first].key not in grouped:
             continue
-        keys = _cell_keys(out, ci)
+        keys = c.words
         if len(keys) != c.last - c.first + 1:
             continue
         for x, title, index in grouped[keys[0]]:
@@ -1268,9 +1243,9 @@ def _numbered_suffix_readings(ref: Reference, out: Out) -> dict[int, Reading | N
 def _annotated_trailing_notes(ref: Reference, out: Out) -> dict[int, Reading | None]:
     """Read an isolated input before a source-annotated printed instruction."""
     result: dict[int, Reading | None] = {}
-    for x, it in enumerate(ref.items):
-        loc = it.location
-        if it.kind != "text" or not loc or not loc.until or loc.anchor or loc.header or it.indexed_cell:
+    for x, loc in ref.positioned_fields:
+        it = ref.items[x]
+        if not loc.until or loc.anchor or loc.header or it.indexed_cell:
             continue
         label = re.escape(it.label).replace(r"\ ", r"\s*")
         unit = re.escape(loc.unit)
@@ -1282,17 +1257,16 @@ def _annotated_trailing_notes(ref: Reference, out: Out) -> dict[int, Reading | N
         )
         for c in out.cells:
             if c.table < 0 and (m := pattern.search(c.text)):
-                ts = [t for t in range(c.first, c.last + 1) if m.start(1) <= out.toks[t].start < m.end(1)]
-                result[x] = Reading(ts, m[1]) if x not in result else None
+                result[x] = out.read(c, *m.span(1)) if x not in result else None
     return result
 
 
 def _numbered_caption_conflicts(ref: Reference, out: Out) -> dict[int, Reading | None]:
     """Printed codes identify unique prompts even when a heading and caption are on separate lines."""
     results: dict[int, Reading | None] = {}
-    for x, it in enumerate(ref.items):
-        loc = it.location
-        if it.kind != "text" or not loc or not loc.number or loc.header or loc.row or loc.anchor or loc.width:
+    for x, loc in ref.positioned_fields:
+        it = ref.items[x]
+        if not loc.number or loc.header or loc.row or loc.anchor or loc.width:
             continue
         label = word_keys(it.label)
         if len(label) < 3 or word_keys(loc.number) != [label[-1 if loc.after else 0]]:
@@ -1311,10 +1285,9 @@ def _numbered_caption_conflicts(ref: Reference, out: Out) -> dict[int, Reading |
                 pos = keys.index(label[-1]) + 1
                 if keys[:pos] != title[-pos:]:
                     continue
-                if c.text.rstrip().endswith(loc.number):
-                    # An HTML empty tag is stripped before tokenization.
-                    explicit = keys == label and c.blank_parts == 1 and not _following_fragment(out, out.tcell[c.last])
-                    results[x] = Reading([], "") if explicit else None
+                tail = c.text[out.toks[c.first + pos - 1].end :].strip()
+                if not tail or (_BLANK_MARK.fullmatch(tail) and _following_fragment(out, out.tcell[c.last])):
+                    results[x] = None
             elif re.fullmatch(r"\d+[a-z]", keys[0]) and re.fullmatch(r"[a-z]", label[1]):
                 # Side-by-side code boxes may be joined as 11a. Require
                 # the entire prompt before any optional parenthesized note.
@@ -1327,7 +1300,7 @@ def _numbered_caption_conflicts(ref: Reference, out: Out) -> dict[int, Reading |
                 if keys[0] != label[0] + label[1] or c.text[: amount.start()].rstrip().endswith(("-", "−", "+")):
                     results[x] = None
                 else:
-                    results[x] = _line_reading(out, c, amount.start(1))
+                    results[x] = out.read(c, amount.start(1))
             elif keys[: len(title)] != title and keys[: len(label)] != label:
                 continue
             if seen:
@@ -1341,9 +1314,7 @@ def _reversed_caption_notes(ref: Reference, out: Out) -> dict[int, Reading | Non
     results: dict[int, Reading | None] = {}
     if not out.grids:
         return results
-    for x, it in enumerate(ref.items):
-        if it.kind != "text" or it.ctx or it.location or it.indexed_cell or it.table >= 0:
-            continue
+    for x, it in ref.root_fields:
         parts = re.fullmatch(r"([^()（）]+)[(（]([^()（）]+)[)）]", it.label)
         if not parts or sum(t.label == it.label for t in ref.items) != 1:
             continue
@@ -1359,14 +1330,14 @@ def _reversed_caption_notes(ref: Reference, out: Out) -> dict[int, Reading | Non
                 caption, value = out.cells[row[0]], out.cells[row[1]]
                 if caption.rowspanned or value.rowspanned or value.colspanned:
                     continue
-                label = _cell_keys(out, row[0])
+                label = out.cells[row[0]].words
                 if label == note + title and caption.text.lstrip().startswith(("(", "（")):
                     reversed_note = True
                 elif label != title + note:
                     continue
                 hits.append(value)
         if reversed_note:
-            results[x] = _line_reading(out, hits[0], 0) if len(hits) == 1 else None
+            results[x] = out.read(hits[0], 0) if len(hits) == 1 else None
     return results
 
 
@@ -1376,9 +1347,7 @@ def _transfer_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
         return {}
     titles: dict[tuple[str, ...], list[int]] = {}
     lines: dict[str, list[tuple[int, list[str]]]] = {}
-    for x, it in enumerate(ref.items):
-        if it.kind != "text" or it.ctx or it.location or it.indexed_cell or it.table >= 0:
-            continue
+    for x, it in ref.root_fields:
         keys = word_keys(it.label)
         if not keys:
             continue
@@ -1393,8 +1362,8 @@ def _transfer_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
     left = re.compile(r"(.+?)\s*[:=]\s*" + amount + r"\s*[►▶]\s*")
     right = re.compile(r"\s*(?:[+–−]\s+)?" + amount + r"(?:\s+\**(\d{1,3})\**)?\s*")
     result: dict[int, Reading | None] = {}
-    for i, c in enumerate(out.cells):
-        if c.table >= 0 or not (m := left.match(c.text)):
+    for i, c in out.lines:
+        if not (m := left.match(c.text)):
             continue
         caption = tuple(word_keys(m[1]))
         owners = titles.get(caption, [])
@@ -1429,7 +1398,7 @@ def _transfer_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
             readings.append((right_ids[0], dest, n, 1))
         for index, cell, match, group in readings:
             a, b = match.span(group)
-            toks = [j for j in range(cell.first, cell.last + 1) if a <= out.toks[j].start < b]
+            toks = out.read(cell, a, b).toks
             result[index] = Reading(toks, match[group]) if index not in result else None
     return result
 
@@ -1437,9 +1406,8 @@ def _transfer_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
 def _inline_writeins(ref: Reference, out: Out) -> dict[int, Reading | None]:
     """Bind the write-in and amount on 'Expense: detail 6B: amount' independently."""
     pairs: dict[tuple[str, str, str], dict[int, int]] = {}
-    for x, it in enumerate(ref.items):
-        p = it.location
-        if it.kind != "text" or not p or not p.anchor or not p.number or p.width != 2 or p.column not in (1, 2):
+    for x, p in ref.positioned_fields:
+        if not p.anchor or not p.number or p.width != 2 or p.column not in (1, 2):
             continue
         pair = pairs.setdefault((p.anchor, p.number, p.row), {})
         pair[p.column] = x if p.column not in pair else -1
@@ -1474,9 +1442,9 @@ def _inline_writeins(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 result[x] = result[y] = None
                 continue
             end = c.text.index(detail, start) + len(detail)
-            toks = [j for j in range(c.first, c.last + 1) if start <= out.toks[j].start < end]
+            toks = out.read(c, start, end).toks
             result[x] = Reading(toks, detail) if x not in result else None
-            result[y] = _line_reading(out, right, offset) if y not in result else None
+            result[y] = out.read(right, offset) if y not in result else None
     return result
 
 
@@ -1505,7 +1473,7 @@ def _shared_details(ref: Reference, out: Out, anchor: int, stop: list[str], choi
     # Both ordered sequences must survive, with no added words anywhere.
     labels = set(word_keys(choices))
     words = [t.key for t in out.toks[first.first : out.cells[ends[0]].first] if not t.box]
-    paper = " " + " ".join(word_keys(ref.page_text)) + " "
+    paper = ref.printed_words
     start = " " + " ".join(words[:2]) + " "
     end = " " + " ".join(stop) + " "
     if paper.count(start) != 1 or paper.count(end) != 1 or paper.index(start) >= paper.index(end):
@@ -1604,8 +1572,8 @@ def _numbered_grid_entry(out: Out, start: list[str], stop: list[str], span: int)
         for row in grid
         if len(row) == 2
         and -1 not in row
-        and _cell_keys(out, row[0]) == start[:1]
-        and _cell_keys(out, row[1]) == start[1:]
+        and out.cells[row[0]].words == start[:1]
+        and out.cells[row[1]].words == start[1:]
     ]
     if len(heads) != 1:
         return None
@@ -1619,11 +1587,11 @@ def _numbered_grid_entry(out: Out, start: list[str], stop: list[str], span: int)
             break
         ci = row[0] if right.colspanned else row[1]
         answer = out.cells[ci]
-        if _cell_keys(out, ci)[: len(stop)] == stop:
+        if out.cells[ci].words[: len(stop)] == stop:
             return Reading(tokens, _span_text(out, tokens)) if tokens else None
-        if not answer.text.strip() or any(t.box for t in out.toks[answer.first : answer.last + 1]):
+        if not answer.text.strip() or answer.marks:
             break
-        tokens.extend(range(answer.first, answer.last + 1))
+        tokens.extend(answer.tokens)
     return None
 
 
@@ -1634,9 +1602,9 @@ def _bounded_blocks(ref: Reference, out: Out) -> dict[int, Reading | None]:
     printed span bounds the number of cells regardless of the answer text.
     """
     result: dict[int, Reading | None] = {}
-    for x, it in enumerate(ref.items):
-        p = it.location
-        if it.kind != "text" or not p or p.body_span < 2 or not p.anchor or not p.until or p.header:
+    for x, p in ref.positioned_fields:
+        it = ref.items[x]
+        if p.body_span < 2 or not p.anchor or not p.until or p.header:
             continue
         start, stop = word_keys(p.anchor), word_keys(p.until)
         if len(start) < 2 or not stop:
@@ -1685,7 +1653,7 @@ def _bounded_blocks(ref: Reference, out: Out) -> dict[int, Reading | None]:
             and word_keys(ref.items[x + 1].label) == stop
             and out.cells[anchor].table < 0
             and any(
-                c.table < 0 and _cell_keys(out, ci)[: len(stop)] == stop
+                c.table < 0 and out.cells[ci].words[: len(stop)] == stop
                 for ci, c in enumerate(out.cells[anchor + 1 :], anchor + 1)
             )
         ):
@@ -1742,8 +1710,8 @@ def _bounded_blocks(ref: Reference, out: Out) -> dict[int, Reading | None]:
                         and first < prev.first
                         and not any(g.text.strip() for g in out.cells[previous + 1 : ci])
                         and prev.last - prev.first >= len(title)
-                        and _cell_keys(out, previous)[: len(title)] == title
-                        and sum(_cell_keys(out, k)[: len(title)] == title for k in range(len(out.cells))) == 1
+                        and out.cells[previous].words[: len(title)] == title
+                        and sum(out.cells[k].words[: len(title)] == title for k in range(len(out.cells))) == 1
                     ):
                         tokens = list(range(first, prev.first))
                 # When the next panel starts in the same column, its
@@ -1756,7 +1724,7 @@ def _bounded_blocks(ref: Reference, out: Out) -> dict[int, Reading | None]:
                     and c.row == start_cell.row + 1
                     and j == c.first
                     and first <= start_cell.last
-                    and _cell_keys(out, ci) == stop
+                    and out.cells[ci].words == stop
                 ):
                     tokens = list(range(first, start_cell.last + 1))
                 if tokens:
@@ -1773,7 +1741,7 @@ def _bounded_blocks(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 # A known next question leaves the current caption located,
                 # even if its answer and the immediate boundary both vanished.
                 if heading_run and any(
-                    word_keys(peer.label) == _cell_keys(out, ci) for peer in ref.items[x + 1 :] if peer.label
+                    word_keys(peer.label) == out.cells[ci].words for peer in ref.items[x + 1 :] if peer.label
                 ):
                     break
                 result[x] = None
@@ -1792,10 +1760,8 @@ def _detached_entry(ref: Reference, out: Out, prefix: list[str], end_keys: list[
     """
     starts = []
     ends = []
-    for ci, cell in enumerate(out.cells):
-        if cell.table >= 0:
-            continue
-        keys = _cell_keys(out, ci)
+    for _ci, cell in out.lines:
+        keys = cell.words
         if keys[: len(end_keys)] == end_keys:
             ends.append(cell.first)
         pos = cell.first
@@ -1819,7 +1785,7 @@ def _detached_entry(ref: Reference, out: Out, prefix: list[str], end_keys: list[
         # A flattened form can insert another section between the prompts.
         # A complete printed label or note starts a different reading.
         leading = [out.toks[j].key for j in entered[:4]]
-        if len(leading) == 4 and " " + " ".join(leading) + " " in " " + " ".join(word_keys(ref.page_text)) + " ":
+        if len(leading) == 4 and " " + " ".join(leading) + " " in ref.printed_words:
             return None
         # Retain markup such as [Redacted] on a standalone response line.
         if out.cells[first].first == entered[0] and first == out.tcell[entered[-1]]:
@@ -1831,19 +1797,8 @@ def _detached_entry(ref: Reference, out: Out, prefix: list[str], end_keys: list[
 def _bounded_inputs(ref: Reference, out: Out) -> dict[int, Reading | None]:
     """Read an entry enclosed by two annotated pieces of the printed sentence."""
     result: dict[int, Reading | None] = {}
-    for x, it in enumerate(ref.items):
-        p = it.location
-        if (
-            it.kind != "text"
-            or not p
-            or not p.anchor
-            or not p.until
-            or p.number
-            or p.width
-            or p.header
-            or p.body_rows
-            or p.body_span > 1
-        ):
+    for x, p in ref.positioned_fields:
+        if not p.anchor or not p.until or p.number or p.width or p.header or p.body_rows or p.body_span > 1:
             continue
         prefix = word_keys(p.anchor)
         if p.after and prefix and not p.option and (end_keys := word_keys(p.until)):
@@ -1853,7 +1808,7 @@ def _bounded_inputs(ref: Reference, out: Out) -> dict[int, Reading | None]:
         if len(prefix) < 2:
             continue
         for ci, c in enumerate(out.cells):
-            if c.table >= 0 or _cell_keys(out, ci)[: len(prefix)] != prefix:
+            if out.cells[ci].words[: len(prefix)] != prefix:
                 continue
             if p.anchor.endswith(",") and p.until.startswith(","):
                 # The input may be rendered after the statement when its
@@ -1912,13 +1867,12 @@ def _subprompt_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
     Require all its parts, in order, and a unique owner in the output.
     """
     result: dict[int, Reading | None] = {}
-    for x, it in enumerate(ref.items):
-        p = it.location
-        if it.kind != "text" or not p or not p.anchor or not p.header or p.width or p.row or p.number:
+    for x, p in ref.positioned_fields:
+        if not p.anchor or not p.header or p.width or p.row or p.number:
             continue
         owner = word_keys(p.anchor)
         heads = p.header.splitlines()
-        positions = [ci for ci, c in enumerate(out.cells) if c.table < 0 and _cell_keys(out, ci)[: len(owner)] == owner]
+        positions = [ci for ci, c in enumerate(out.cells) if c.table < 0 and out.cells[ci].words[: len(owner)] == owner]
         if p.prefix:
             # A repeated entry belongs to the nearest enclosing section, even
             # when those sections also contain ordinary address subcaptions.
@@ -1930,7 +1884,7 @@ def _subprompt_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
             active = False
             scoped = []
             for ci, c in enumerate(out.cells):
-                keys = _cell_keys(out, ci)
+                keys = out.cells[ci].words
                 section = keys[1:] if keys and _isdigits(keys[0]) else keys
                 if section in owners or c.text.lstrip().startswith("#"):
                     active = section == word_keys(p.prefix)
@@ -1938,7 +1892,7 @@ def _subprompt_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
                     scoped.append(ci)
             positions = scoped
         for ci in positions:
-            if len(heads) > 1 and _cell_keys(out, ci) != owner:
+            if len(heads) > 1 and out.cells[ci].words != owner:
                 continue
             if p.until and len(heads) == 1:
                 stop = word_keys(p.until)
@@ -1948,7 +1902,7 @@ def _subprompt_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
                     (
                         j
                         for j in range(ci + 1, len(out.cells))
-                        if out.cells[j].table < 0 and _cell_keys(out, j)[: len(stop)] == stop
+                        if out.cells[j].table < 0 and out.cells[j].words[: len(stop)] == stop
                     ),
                     -1,
                 )
@@ -1969,7 +1923,7 @@ def _subprompt_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 m = re.fullmatch(r"\s*\**" + re.escape(head) + r"\**\s*:?\**\s+(\S.*?)\s*", c.text)
                 if not m:
                     break
-                rd = _line_reading(out, c, m.start(1))
+                rd = out.read(c, m.start(1))
                 # A digit box can be transcribed as a TeX floor with
                 # parallel strokes between successive digits.
                 if "YYYYMMDD" in head and r"\parallel" in m[1]:
@@ -2036,7 +1990,7 @@ def _bounded_email_address(ref: Reference, out: Out) -> dict[int, Reading | None
     ]
     if len(owners) != 1 or sum(label.casefold() in a.text.casefold() for a in out.cells) != 1:
         return {}
-    return {owners[0]: _line_reading(out, c, 0)}
+    return {owners[0]: out.read(c)}
 
 
 # A reader may find no fields, resolve a field, or identify its position
@@ -2070,7 +2024,6 @@ _READERS: tuple[_Read, ...] = (
     _echoed_caption_readings,
     _printed_tail_readings,
     _question_explanations,
-    _emphasized_number_readings,
     _numbered_details,
     _bounded_email_address,
     _annotated_trailing_notes,

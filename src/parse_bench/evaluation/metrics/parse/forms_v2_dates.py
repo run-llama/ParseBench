@@ -9,34 +9,33 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections import Counter
+from collections.abc import Iterator
 
 from .forms_v2 import (
     _BLANK_MARK,
     CHECKED_CHARS,
+    DATE_ORDERS,
+    DATE_UNITS,
+    Cell,
+    FieldLine,
     Out,
     Reading,
     Reference,
-    _cell_keys,
     _cell_tokens,
     _date_unit,
     _isdigits,
     _label_order,
-    _line_reading,
-    _merged_cell,
     _next_cell,
-    _rule_path,
     _span_text,
     word_keys,
 )
-from .forms_v2_fields import _explicit_slot, _following_fragment, _partial_date
+from .forms_v2_fields import _following_fragment, _partial_date
 
 
 def _ordinal_date_blocks(ref: Reference, out: Out) -> dict[int, Reading | None]:
     """Read '2.1 (2) Start (DD MM YYYY)' in repeated blocks without printed ordinals."""
     groups: dict[str, dict[int, dict[str, int]]] = {}
-    for x, it in enumerate(ref.items):
-        if it.kind != "text" or it.ctx or it.table >= 0 or it.location or it.indexed_cell:
-            continue
+    for x, it in ref.root_fields:
         if m := re.fullmatch(r"(\d+(?:\.\d+)+) \(([1-9]\d?)\) (.+)", it.label):
             block = groups.setdefault(m[1], {}).setdefault(int(m[2]), {})
             block[m[3]] = x if m[3] not in block else -1
@@ -82,10 +81,10 @@ def _ordinal_date_blocks(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 continue
             c = cells[i]
             if match.re.groups == 1:
-                hits[target] = _line_reading(out, c, match.start(1))
+                hits[target] = out.read(c, match.start(1))
             else:
                 starts = {match.start(k) for k in (1, 2, 3)}
-                tokens = [j for j in range(c.first, c.last + 1) if out.toks[j].start in starts]
+                tokens = [j for j in c.tokens if out.toks[j].start in starts]
                 hits[target] = Reading(tokens, "".join(match.groups()))
     return hits
 
@@ -117,13 +116,13 @@ def _footnoted_signatures(ref: Reference, out: Out) -> dict[int, Reading | None]
             if not all(re.fullmatch(r"\[[^\]]+\]|\d+", field) for field in fields):
                 continue
             for y, line, field in zip(order, [c, d], fields, strict=True):
-                result[y] = _line_reading(out, line, line.text.index(field)) if y not in result else None
+                result[y] = out.read(line, line.text.index(field)) if y not in result else None
     return result
 
 
 def _date_labels_below(out: Out, prompt: list[str], units: list[str]) -> list[int]:
     """Read three values over matching unit captions, preserving the printed order."""
-    titles = [(i, c) for i, c in enumerate(out.cells) if _cell_keys(out, i)[: len(prompt)] == prompt]
+    titles = [(i, c) for i, c in enumerate(out.cells) if out.cells[i].words[: len(prompt)] == prompt]
     if len(titles) != 1:
         return []
     [(i, c)] = titles
@@ -144,7 +143,7 @@ def _date_labels_below(out: Out, prompt: list[str], units: list[str]) -> list[in
     if c.col or c.row + 1 >= len(grid) or c.last - c.first + 1 != len(prompt):
         return []
     row, below = grid[c.row : c.row + 2]
-    if len(row) < 4 or len(row) != len(below) or any(t < 0 or _merged_cell(out, t) for t in row + below):
+    if len(row) < 4 or len(row) != len(below) or not out.independent(row + below):
         return []
     if any(out.cells[t].text.strip() for t in [below[0], *below[4:], *row[4:]]):
         return []
@@ -186,13 +185,13 @@ def _captioned_date_parts(ref: Reference, out: Out) -> dict[int, Reading | None]
         # The complete prompt and every unit label have to precede the
         # three components. Preserve their order even for invalid dates.
         title = word_keys(" ".join([name, *units]))
-        for i, c in enumerate(out.cells):
-            if c.table >= 0 or c.last - c.first + 1 != len(title) + 3 or _cell_keys(out, i)[:-3] != title:
+        for i, c in out.lines:
+            if c.last - c.first + 1 != len(title) + 3 or c.words[:-3] != title:
                 continue
             if not re.search(r":\s*(?:\d{2}\s+\d{2}\s+\d{4}|\d{4}\s+\d{2}\s+\d{2})\s*$", c.text):
                 continue
             heads = [
-                j for j in range(max(0, i - 24), i) if out.cells[j].table < 0 and _cell_keys(out, j) == word_keys(owner)
+                j for j in range(max(0, i - 24), i) if out.cells[j].table < 0 and out.cells[j].words == word_keys(owner)
             ]
             if len(heads) != 1 or any(line.text.startswith("#") for line in out.cells[heads[0] + 1 : i]):
                 continue
@@ -201,76 +200,48 @@ def _captioned_date_parts(ref: Reference, out: Out) -> dict[int, Reading | None]
     return results
 
 
-def _labelled_date_range(ref: Reference, out: Out) -> dict[int, Reading | None]:
-    """A two-ended range can repeat explicit date units after each endpoint label."""
-    if not any(t.key == "day" for t in out.toks):
-        return {}
-    result: dict[int, Reading | None] = {}
-    part = r"(\w+)\s+day\s+(\d{1,2})\s+month\s+(\d{1,2})\s+year\s+(\d{4})"
-    for x, it in enumerate(ref.items[:-1]):
-        nxt = ref.items[x + 1]
-        if not it.ctx or it.ctx != nxt.ctx or it.label == nxt.label:
-            continue
-        if any(f.kind != "text" or f.table >= 0 or f.location or not f.label.isalpha() for f in (it, nxt)):
-            continue
-        title = word_keys(it.ctx)
-        if len(title) < 2:
-            continue
-        heads = [i for i, c in enumerate(out.cells) if c.table < 0 and _cell_keys(out, i) == title]
-        if len(heads) != 1 or (i := _next_cell(out, heads[0])) < 0:
-            continue
-        c = out.cells[i]
-        m = re.fullmatch(rf"\s*(?:date\s+)?{part}\s+{part}\s*", c.text, re.I)
-        if not m or [m[1].casefold(), m[5].casefold()] != [it.label.casefold(), nxt.label.casefold()]:
-            continue
-        j = _next_cell(out, i)
-        if j >= 0 and _cell_keys(out, j)[:2] == _cell_keys(out, i)[:2]:
-            result[x] = result[x + 1] = None
-            continue
-        for field, start in ((x, 2), (x + 1, 6)):
-            tokens = [
-                k
-                for k in _cell_tokens(out, i)
-                if m.start(start) <= out.toks[k].start < m.end(start + 2) and out.toks[k].key.isdecimal()
-            ]
-            result[field] = Reading(tokens, "/".join(m.group(start, start + 1, start + 2)), date_order="dmy")
-    return result
-
-
 def _inline_date_range(ref: Reference, out: Out) -> dict[int, Reading | None]:
-    """Two one-word labels can delimit a date range on a single line."""
-    names: dict[str, list[int]] = {}
-    for x, it in enumerate(ref.items):
-        if (
-            it.kind == "text"
-            and not it.ctx
-            and it.table < 0
-            and not it.location
-            and not it.indexed_cell
-            and it.label.isalpha()
-        ):
-            names.setdefault(it.label.casefold(), []).append(x)
+    """Bind two named endpoints on the same line, with optional units or field IDs."""
+    names: dict[tuple[tuple[str, ...], str], list[int]] = {}
+    for x, it in ref.caption_fields:
+        if it.label.isalpha():
+            names.setdefault((tuple(word_keys(it.ctx)), it.label.casefold()), []).append(x)
     if len(names) < 2:
         return {}
-    result: dict[int, Reading | None] = {}
-    part = r"(\w+)\s+(\d{4}/\d{2}/\d{2})"
-    coded = r"(\w+)\s+(\d+\.\d+)\s+(\d{2}\s*/\s*\d{2}\s*/\s*\d{4})"
+    part = r"(\w+)\s+(?:(\d+\.\d+)\s+)?(\d{4}/\d{2}/\d{2}|\d{2}\s*/\s*\d{2}\s*/\s*\d{4})"
+    units = r"(\w+)\s+(\w+)\s+(\d{1,2})\s+(\w+)\s+(\d{1,2})\s+(\w+)\s+(\d{4})"
     seen: Counter[tuple[str, str]] | None = None
-    for c in out.cells:
+    result: dict[int, Reading | None] = {}
+    previous: tuple[str, ...] = ()
+    for i, c in enumerate(out.cells):
+        context = previous
+        if c.text.strip() or c.table >= 0:
+            previous = tuple(c.words) if c.table < 0 else ()
         if c.table >= 0:
             continue
-        m = re.fullmatch(rf"(?:\d+\s+)?{part}\s+{part}", c.text)
-        if not m:
-            m = re.fullmatch(rf"{coded}\s+{coded}", c.text)
-            if not m:
+        direct = re.fullmatch(rf"(?:\d+\s+)?{part}\s+{part}", c.text)
+        if direct:
+            if bool(direct[2]) != bool(direct[5]):
                 continue
-        half = len(m.groups()) // 2
-        left, right = names.get(m[1].casefold(), []), names.get(m[half + 1].casefold(), [])
-        if len(left) == len(right) == 1 and right[0] == left[0] + 1:
-            for x, j in ((left[0], half), (right[0], 2 * half)):
-                if half == 3:
-                    # Each endpoint carries its own printed field number.
-                    if m[j - 1] != ref.items[x].printed_value_prefix:
+            context = ()
+            match = direct
+        else:
+            if len(context) < 2 or len(out.line_positions.get(context, ())) != 1:
+                continue
+            labelled = re.fullmatch(rf"\s*(?:date\s+)?{units}\s+{units}\s*", c.text, re.I)
+            if not labelled or any(
+                _date_unit(labelled[j]) != u for j, u in zip((2, 4, 6, 9, 11, 13), "dmydmy", strict=True)
+            ):
+                continue
+            match = labelled
+        half = len(match.groups()) // 2
+        left, right = [names.get((context, match[j].casefold()), []) for j in (1, half + 1)]
+        if len(left) != 1 or right != [left[0] + 1]:
+            continue
+        for x, j in ((left[0], 0), (right[0], half)):
+            if direct:
+                if code := match[j + 2]:
+                    if code != ref.items[x].printed_value_prefix:
                         continue
                     if seen is None:
                         seen = Counter(
@@ -278,143 +249,167 @@ def _inline_date_range(ref: Reference, out: Out) -> dict[int, Reading | None]:
                             for line in out.cells
                             for q in re.finditer(r"\b(\w+)\s+(\d+\.\d+)\b", line.text)
                         )
-                    if seen[ref.items[x].label.casefold(), m[j - 1]] != 1:
+                    if seen[ref.items[x].label.casefold(), code] != 1:
                         result[x] = None
                         continue
-                ts = [t for t in range(c.first, c.last + 1) if m.start(j) <= out.toks[t].start < m.end(j)]
-                result[x] = Reading(ts, m[j]) if x not in result else None
+                reading = out.read(c, *match.span(j + 3))
+            else:
+                nxt = _next_cell(out, i)
+                if nxt >= 0 and out.cells[nxt].words[:2] == c.words[:2]:
+                    result[x] = None
+                    continue
+                parts = [out.read(c, *match.span(j + k)) for k in (3, 5, 7)]
+                reading = Reading([t for p in parts for t in p.toks], "/".join(p.text for p in parts), date_order="dmy")
+            result[x] = reading if x not in result else None
     return result
 
 
 def _dotted_date_ranges(ref: Reference, out: Out) -> dict[int, Reading | None]:
-    """Read paired German from/to dates under a dotted question number."""
+    """An exact question number and two adjacent, masked dates delimit a range."""
     groups: dict[str, dict[int, str]] = {}
-    for x, it in enumerate(ref.items):
-        if it.kind != "text" or it.location or it.indexed_cell or it.table >= 0:
-            continue
+    for x, it in ref.caption_fields:
         if m := re.fullmatch(r"(\d+(?:\.\d+)+) (.+)", it.label):
-            groups.setdefault(m[1], {})[x] = m[2].removeprefix("ja, ")
-    if not any(name == "bis" or name.endswith(" bis") for g in groups.values() for name in g.values()):
+            groups.setdefault(m[1], {})[x] = m[2].split(", ")[-1]
+    if not groups:
         return {}
-    cells = [c for c in out.cells if c.text.strip()]
-    slots: dict[str, dict[str, tuple[int, Reading | None]]] = {}
-    headings: Counter[str] = Counter()
-    section = ""
-    for i, c in enumerate(cells):
+    blocks: dict[str, list[Cell]] = {}
+    counts: Counter[str] = Counter()
+    number = ""
+    for c in out.cells:
         if c.table >= 0 or c.text.startswith("#"):
-            section = ""
+            number = ""
+        elif head := re.match(r"\**(\d+(?:\.\d+)+)\**\s+\w", c.text):
+            number = head[1]
+            counts[number] += 1
+        elif number in groups and c.text.strip():
+            blocks.setdefault(number, []).append(c)
+    result: dict[int, Reading | None] = {}
+    mask = re.compile(r"((?:\w+ )?\w+) \(?(\w+) (\w+) (\w+)\)?: (.+)")
+    for code, block in blocks.items():
+        dates = [
+            (i, m)
+            for i, c in enumerate(block)
+            if (m := mask.fullmatch(c.text)) and [_date_unit(u) for u in m.group(2, 3, 4)] == list("dmy")
+        ]
+        if counts[code] != 1 or len(dates) != 2 or dates[1][0] != dates[0][0] + 1:
             continue
-        if head := re.match(r"\**(\d+(?:\.\d+)+)\**\s+\w", c.text):
-            section = head[1]
-            headings[section] += 1
+        (i, start), (j, end) = dates
+        # A qualifier on the first caption can apply to both endpoints.
+        prefix = start[1].rpartition(" ")[0]
+        labels = {x: label.removeprefix(prefix + " ") for x, label in groups[code].items()}
+        names = [start[1].split()[-1], end[1]]
+        if names[1] not in labels.values() or names[0] == names[1] or len(set(labels.values())) != len(labels):
             continue
-        if section not in groups:
-            continue
-        line = re.fullmatch(r"((?:\w+ )?vom|bis) (?:\(Tag Monat Jahr\)|Tag Monat Jahr): (.+)", c.text)
-        if not line:
-            line = re.fullmatch(r"(\w+): (.+)", c.text)
-            if not line or line[1] in {"vom", "bis"}:
+        slots = {name: out.read(block[k], m.start(5)) for name, (k, m) in zip(names, dates, strict=True)}
+        if j + 1 < len(block) and (extra := re.fullmatch(r"(\w+): (.+)", block[j + 1].text)):
+            if extra[1] in slots:
                 continue
-        block = slots.setdefault(section, {})
-        block[line[1]] = (i, _line_reading(out, c, line.start(2))) if line[1] not in block else (-1, None)
+            slots[extra[1]] = out.read(block[j + 1], extra.start(2))
+        result.update({x: slots[key] for x, key in labels.items() if key in slots})
+    return result
 
-    hits: dict[int, Reading | None] = {}
-    for key, labels in slots.items():
-        starts = [title for title in labels if title.split()[-1] == "vom"]
-        if len(starts) != 1 or "bis" not in labels or headings[key] != 1:
+
+def _period_columns(
+    ref: Reference, out: Out, section: str, caption: str
+) -> Iterator[tuple[FieldLine, FieldLine | None]]:
+    """A labelled series consists of table columns or list entries under one caption.
+
+    Only aligned cells can supply the second half of a split entry.
+    A deeper list item belongs to the preceding answer, so a continuation
+    there invalidates a supposedly complete entry.
+    """
+    group, stub = word_keys(section), word_keys(caption)
+    lines = out.field_lines
+    for i, head in enumerate(lines):
+        if not i or word_keys((head.cell.text if head.cell.table >= 0 else head.text).partition("(")[0]) != stub:
             continue
-        start = starts[0]
-        first = labels[start][0]
-        if first < 0 or first + 1 != labels["bis"][0]:
+        parent = lines[i - 1]
+        if parent.cell.table >= 0 or word_keys(parent.text)[: len(group)] != group:
             continue
-        # The second line may omit a shared qualifier. An additional
-        # field must immediately follow the pair and carry its own caption.
-        captions = {
-            x: "bis" if title == start.removesuffix("vom") + "bis" else title for x, title in groups[key].items()
-        }
-        if len(set(captions.values())) != len(captions) or "bis" not in captions.values():
+        if head.cell.table < 0:
+            if not head.child_of(parent):
+                continue
+            printed = " ".join(word_keys(parent.text))
+            if ref.page_text and printed != " ".join(group) and f" {printed} " not in ref.printed_words:
+                continue
+            for j in range(i + 1, len(lines)):
+                entry = lines[j]
+                if not entry.child_of(head):
+                    break
+                if not re.match(r"\s*\w+\s+(?:\d|\[|year|yr)", entry.text, re.I):
+                    break
+                if head.indent >= 0 and entry.indent - head.indent != head.indent - parent.indent:
+                    continue
+                if j + 1 < len(lines) and lines[j + 1].indent > entry.indent:
+                    continue
+                yield entry, None
             continue
-        for x, caption in captions.items():
-            if caption in labels and first <= labels[caption][0] <= first + 2:
-                hits[x] = labels[caption][1]
-    return hits
+        if head.cell.row or head.cell.col:
+            continue
+        grid = out.grids[head.cell.table]
+        for r, row in enumerate(grid):
+            if not row or row[0] < 0 or (r and out.cells[row[0]].text.strip()):
+                break
+            below = grid[r + 1] if r + 1 < len(grid) else []
+            for col, ci in enumerate(row[1:], 1):
+                if ci < 0:
+                    continue
+                cell = out.cells[ci]
+                second = None
+                if (
+                    len(below) == len(row)
+                    and -1 not in below
+                    and not out.cells[below[0]].text.strip()
+                    and not out.cells[ci].merged
+                    and not out.cells[below[col]].merged
+                ):
+                    value = out.cells[below[col]]
+                    second = FieldLine(value, 0, value.text, -1)
+                yield FieldLine(cell, 0, cell.text, -1), second
 
 
 def _period_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
-    """Pair a printed period with its year and currency amount in the same cell or column."""
-    if not out.grids:
-        return {}
-    years: dict[tuple[str, str, str], list[int]] = {}
+    """Associate year and amount by the printed period, independent of presentation and order."""
+    years: dict[tuple[str, str], dict[str, list[int]]] = {}
     amounts: dict[tuple[str, str], list[tuple[int, list[str], str]]] = {}
-    for x, it in enumerate(ref.items):
-        if it.kind != "text" or it.location or it.indexed_cell or it.table >= 0:
-            continue
-        section, sep, label = _rule_path(it).partition(" — ")
+    for x, it in ref.caption_fields:
+        section, sep, label = it.path.partition(" — ")
         if not sep:
             continue
         if m := re.fullmatch(r"(.+): (\w+) \(year\)", label, re.I):
-            years.setdefault((section, m[1], m[2].casefold()), []).append(x)
+            years.setdefault((section, m[1]), {}).setdefault(m[2].casefold(), []).append(x)
         elif m := re.fullmatch(r"(\w+) (.+) ([$£€])", label):
             amounts.setdefault((section, m[1].casefold()), []).append((x, word_keys(m[2]), m[3]))
     results: dict[int, Reading | None] = {}
-    for (section, caption, period), xs in years.items():
-        pairs = amounts.get((section, period), [])
-        if len(xs) != 1 or len(pairs) != 1:
-            continue
-        y = xs[0]
-        x, title, unit = pairs[0]
+    if not years:
+        return results
+    year = re.compile(r"\s*(\w+)\s+(?:(?:year|yr)[:.]?\s+)?(\d{4}|\[_{2,}\])\s*:?\s*", re.I)
+    amount = re.compile(r"\s*(?:amount[:.]?\s*)?([$£€])\s*:?\s*([-+−]?\d[\d,.]*|\[_{2,}\])\s*", re.I)
+    for (section, caption), periods in years.items():
         keys = word_keys(caption)
-        if not title or keys[-len(title) :] != title:
-            continue
-        for grid in out.grids:
-            if not grid or not grid[0] or grid[0][0] < 0:
+        for entry, below in _period_columns(ref, out, section, caption):
+            if not (words := word_keys(entry.text)):
                 continue
-            stub = grid[0][0]
-            if word_keys(out.cells[stub].text.partition("(")[0]) != keys:
+            xs = periods.get(words[0], [])
+            pairs = amounts.get((section, words[0]), [])
+            if len(xs) != 1 or len(pairs) != 1:
                 continue
-            heading = next((c for c in reversed(out.cells[:stub]) if c.first <= c.last), None)
+            y = xs[0]
+            x, title, unit = pairs[0]
+            if not title or keys[-len(title) :] != title:
+                continue
+            duplicate = y in results or x in results
+            results[x] = results[y] = None
+            if duplicate or not (date := year.match(entry.text)):
+                continue
+            target = below if date.end() == len(entry.text) else entry
             if (
-                heading is None
-                or heading.table >= 0
-                or word_keys(heading.text)[: len(word_keys(section))] != word_keys(section)
+                target
+                and (money := amount.fullmatch(target.text, 0 if target is below else date.end()))
+                and money[1] == unit
             ):
-                continue
-            for index, row in enumerate(grid):
-                if not row or row[0] < 0 or (index and out.cells[row[0]].text.strip()):
-                    break
-                for col, ci in enumerate(row[1:], 1):
-                    if ci < 0 or _cell_keys(out, ci)[:1] != [period]:
-                        continue
-                    cell = out.cells[ci]
-                    duplicate = y in results or x in results
-                    results[y] = results[x] = None
-                    year = re.match(r"\s*\w+\s+(?:(?:year|yr)[:.]?\s+)?(\d{4}|\[_{2,}\])", cell.text, re.I)
-                    if duplicate or not year:
-                        continue
-                    target = cell
-                    start = year.end()
-                    # A second physical row can carry the currency values.
-                    # Require an aligned, unmerged pair in one column.
-                    if not cell.text[start:].strip():
-                        below = grid[index + 1] if index + 1 < len(grid) else []
-                        if (
-                            len(below) != len(row)
-                            or -1 in below
-                            or out.cells[below[0]].text.strip()
-                            or _merged_cell(out, ci)
-                            or _merged_cell(out, below[col])
-                        ):
-                            continue
-                        target = out.cells[below[col]]
-                        start = 0
-                    amount = re.fullmatch(
-                        r"\s*(?:amount[:.]?\s*)?([$£€])\s*([-+−]?\d[\d,.]*|\[_{2,}\])\s*", target.text[start:], re.I
-                    )
-                    if not amount or amount[1] != unit:
-                        continue
-                    year_tokens = [j for j in range(cell.first, cell.last + 1) if out.toks[j].start == year.start(1)]
-                    results[y] = Reading(year_tokens, year[1])
-                    results[x] = _line_reading(out, target, start + amount.start(2))
+                results[y] = entry.read(out, date, 2)
+                results[x] = target.read(out, money, 2)
     return results
 
 
@@ -443,7 +438,7 @@ def _signature_panels(ref: Reference, out: Out) -> dict[int, Reading | None]:
         title, stop = word_keys(p.anchor), word_keys(p.until)
         if not title or not stop:
             continue
-        heads = [i for i, c in enumerate(out.cells) if c.table < 0 and _cell_keys(out, i)[: len(title)] == title]
+        heads = [i for i, c in enumerate(out.cells) if c.table < 0 and out.cells[i].words[: len(title)] == title]
         if not heads:
             continue
         result[x] = None
@@ -451,12 +446,12 @@ def _signature_panels(ref: Reference, out: Out) -> dict[int, Reading | None]:
         if len(heads) != 1:
             continue
         i = heads[0]
-        end = next((j for j in range(i + 1, len(out.cells)) if _cell_keys(out, j) == stop), -1)
+        end = next((j for j in range(i + 1, len(out.cells)) if out.cells[j].words == stop), -1)
         if end < 0 or any(c.table >= 0 for c in out.cells[i:end]):
             continue
         c = out.cells[i]
         offset = out.toks[_cell_tokens(out, i)[len(title) - 1]].end
-        if _BLANK_MARK.search(c.text[:offset]) or any(t.box for t in out.toks[c.first : c.last + 1]):
+        if _BLANK_MARK.search(c.text[:offset]) or c.marks:
             continue
         # The signature may be inline or on the last line after the details.
         parts = [(c, offset)] if c.text[offset:].strip(" ):*.") else []
@@ -466,13 +461,13 @@ def _signature_panels(ref: Reference, out: Out) -> dict[int, Reading | None]:
             mark = last.text[at:].strip(" ):*.")
             if re.fullmatch(r"\[signature:\s*[^\W\d_][^\[\]]*\]|\[signed\]", mark, re.I) or _BLANK_MARK.fullmatch(mark):
                 parts.pop()
-                result[x] = _line_reading(out, last, at)
+                result[x] = out.read(last, at)
         if not parts:
             for _, j in rows:
                 result[j] = Reading([], "")
         elif len(parts) == len(rows) and not any(at or "[signature:" in c.text.casefold() for c, at in parts):
             for (_, j), (cell, _) in zip(rows, parts, strict=True):
-                result[j] = _explicit_slot(out, cell, 0, cell.text)
+                result[j] = out.explicit_slot(cell, 0, cell.text)
     return result
 
 
@@ -492,7 +487,7 @@ def _signed_lines(ref: Reference, out: Out) -> dict[int, Reading]:
             or heading[: len(word_keys(a.ctx))] != word_keys(a.ctx)
         ):
             continue
-        hits = [ci for ci, c in enumerate(out.cells) if c.table < 0 and _cell_keys(out, ci) == heading]
+        hits = [ci for ci, c in enumerate(out.cells) if c.table < 0 and out.cells[ci].words == heading]
         if len(hits) != 1:
             continue
         ci = hits[0]
@@ -503,7 +498,7 @@ def _signed_lines(ref: Reference, out: Out) -> dict[int, Reading]:
                 break
             if word_keys(out.cells[ci].text.partition(":")[0]) != title:
                 # A shared heading also scopes values written directly after each caption.
-                if heading != word_keys(field.ctx) or _cell_keys(out, ci)[: len(title)] != title:
+                if heading != word_keys(field.ctx) or out.cells[ci].words[: len(title)] != title:
                     break
         else:
             ci = _next_cell(out, ci)
@@ -524,7 +519,7 @@ def _signed_lines(ref: Reference, out: Out) -> dict[int, Reading]:
                         key.removesuffix("s") in titles or key.isdigit() for key in prefix
                     ):
                         offset = m.start(2) if m[2] else m.start(3)
-                        result[x] = _line_reading(out, out.cells[claim], offset)
+                        result[x] = out.read(out.cells[claim], offset)
                         continue
             # An undivided panel may contain a blank line and a signature.
             # Stop at the next caption or a separately scored signer.
@@ -543,54 +538,14 @@ def _signed_lines(ref: Reference, out: Out) -> dict[int, Reading]:
     return result
 
 
-def _numbered_date_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
-    """A numbered question may print DD, MM, YYYY before each entry or placeholder."""
-    fields: dict[str, list[tuple[int, list[str], str]]] = {}
-    for x, it in enumerate(ref.items):
-        if it.kind != "text" or it.location or it.indexed_cell or it.ctx or it.table >= 0:
-            continue
-        if m := re.fullmatch(r"(\d+)\. (.+?)(?: \((DD|MM|YYYY)\))?", it.label):
-            fields.setdefault(m[1], []).append((x, word_keys(m[2]), m[3] or ""))
-    section = ""
-    result: dict[int, Reading | None] = {}
-    for c in out.cells:
-        if c.table >= 0 or c.text.startswith("#"):
-            section = ""
-            continue
-        heading = re.match(r"(\d+)\.\s+", c.text)
-        if heading:
-            section = heading[1]
-        if section not in fields or " DD " not in c.text:
-            continue
-        label, _, tail = c.text.partition(" DD ")
-        caption = word_keys(label)[int(bool(heading)) :]
-        parts = re.fullmatch(r"(\d{1,2}|\[_{2,}\])\s*/\s*MM (\d{1,2}|\[_{2,}\])\s*/\s*YYYY (\d{4}|\[_{2,}\])", tail)
-        for x, keys, unit in fields[section]:
-            if keys != caption:
-                words = iter(caption)
-                if not unit or len(keys) < 8 or not all(k in words for k in keys):
-                    continue
-            if x in result or not parts:
-                result[x] = None
-                continue
-            indices = [{"DD": 1, "MM": 2, "YYYY": 3}[unit]] if unit else [1, 2, 3]
-            starts = {len(label) + 4 + parts.start(i) for i in indices}
-            toks = [j for j in range(c.first, c.last + 1) if out.toks[j].start in starts]
-            if not unit and parts[2].isdigit() and not 1 <= int(parts[2]) <= 12:
-                result[x] = None
-                continue
-            result[x] = Reading(toks, "/".join(parts[i] for i in indices), date_order="" if unit else "dmy")
-    return result
-
-
 def _signature_date_readings(ref: Reference, out: Out) -> dict[int, Reading]:
     """Bind the Spanish place/date formula 'En …, día … de … de …' within a numbered section."""
     positions: dict[tuple[str, ...], int] = {("en", "lugar"): 0, ("de", "mes"): 2, ("de", "ano"): 3}
     groups: dict[tuple[str, ...], dict[int, list[int]]] = {}
-    for x, it in enumerate(ref.items):
-        if it.kind != "text" or it.location or it.indexed_cell:
+    for x, it in ref.unpositioned:
+        if it.kind != "text":
             continue
-        heading, _, label = _rule_path(it).rpartition(" — ")
+        heading, _, label = it.path.rpartition(" — ")
         if heading and "(" in label and (key := tuple(word_keys(label))) in positions:
             owner = tuple(word_keys(heading))
             if len(owner) >= 3 and _isdigits(owner[0]):
@@ -601,9 +556,7 @@ def _signature_date_readings(ref: Reference, out: Out) -> dict[int, Reading]:
     cities = [x for x, it in enumerate(ref.items) if it.kind == "text" and not it.ctx and it.label == "En"]
     if len(cities) == 1 and sum(word_keys(line) == ["en", "a", "de", "de"] for line in ref.page_text.splitlines()) == 1:
         matches = []
-        for c in out.cells:
-            if c.table >= 0:
-                continue
+        for _, c in out.lines:
             form = re.fullmatch(
                 r"En\s+([\w'.’-]+(?: [\w'.’-]+)*)\s*,?\s+a\s+\d{1,2} de (?:\d{1,2}|[^\W\d_]+) de \d{4}\s*", c.text
             )
@@ -618,7 +571,7 @@ def _signature_date_readings(ref: Reference, out: Out) -> dict[int, Reading]:
         heads = [
             i
             for i, c in enumerate(out.cells)
-            if c.table < 0 and c.text.startswith("#") and tuple(_cell_keys(out, i)[: len(owner)]) == owner
+            if c.table < 0 and c.text.startswith("#") and tuple(out.cells[i].words[: len(owner)]) == owner
         ]
         if len(heads) != 1:
             continue
@@ -644,7 +597,7 @@ def _signature_date_readings(ref: Reference, out: Out) -> dict[int, Reading]:
         ):
             for offset, xs in slots.items():
                 c = date[offset]
-                readings[xs[0]] = _line_reading(out, c, out.toks[c.first].end)
+                readings[xs[0]] = out.read(c, out.toks[c.first].end)
     return readings
 
 
@@ -652,10 +605,8 @@ def _inline_date_readings(ref: Reference, out: Out) -> dict[int, Reading | None]
     """Resolve dates printed beneath a shorter heading and paired unit labels sharing a prefix."""
     labels: dict[tuple[str, ...], list[int]] = {}
     parts: dict[tuple[str, str], dict[str, list[int]]] = {}
-    for x, it in enumerate(ref.items):
-        if it.kind != "text" or it.location or it.indexed_cell or it.table >= 0:
-            continue
-        path = _rule_path(it)
+    for x, it in ref.caption_fields:
+        path = it.path
         if m := re.fullmatch(r"(.+) — (\w+) \((\w+)\)", path):
             owner, unit = word_keys(m[2]), word_keys(m[3])
             if owner and unit:
@@ -672,7 +623,7 @@ def _inline_date_readings(ref: Reference, out: Out) -> dict[int, Reading | None]
             continue
         if c.last < c.first:
             continue
-        words = tuple(_cell_keys(out, ci))
+        words = tuple(c.words)
         if len(xs := labels.get(words, [])) == 1:
             [x] = xs
             block = [row for row in out.cells[ci + 1 : ci + 5] if row.text.strip()]
@@ -683,23 +634,12 @@ def _inline_date_readings(ref: Reference, out: Out) -> dict[int, Reading | None]
             ):
                 tokens = [j for j in range(block[0].first, block[0].last + 1) if out.toks[j].start < m.end(1)]
                 results[x] = Reading(tokens, m[1]) if x not in results else None
-            # A printed day can precede the entered month and year.
-            prefix = ref.items[x].printed_value_prefix
-            if re.fullmatch(r"\d{2}", prefix) and len(block) >= 3:
-                rows = block[:3]
-                if all(row.table < 0 and re.fullmatch(r"\w+: \d+", row.text) for row in rows):
-                    units = [_date_unit(row.text.partition(":")[0]) for row in rows]
-                    values = [out.toks[row.last].key for row in rows]
-                    if units == ["d", "m", "y"] and values[0] == prefix and list(map(len, values)) == [2, 2, 4]:
-                        results[x] = (
-                            Reading([row.last for row in rows[1:]], "".join(values[1:])) if x not in results else None
-                        )
         if heading and words[: len(heading)] == heading:
             if m := re.search(r" (\d{8}|\[_{2,}\])$", c.text):
                 key = words if m[1].startswith("[") else words[:-1]
                 if len(key) > len(heading) and len(xs := labels.get(key, [])) == 1:
                     x = xs[0]
-                    results[x] = _line_reading(out, c, m.start(1)) if x not in results else None
+                    results[x] = out.read(c, m.start(1)) if x not in results else None
         heading = words if c.text.startswith("**") and c.text.endswith("**") and len(words) >= 2 else ()
         if len(words) == 5 and words[1] != words[3] and re.fullmatch(r"\w+ \w+ \d{1,2} \w+ \d{4}", c.text):
             groups = [g for (_, prefix), g in parts.items() if prefix == words[0] and g.keys() == {words[1], words[3]}]
@@ -786,7 +726,7 @@ def _numbered_date_block(ref: Reference, out: Out, x: int) -> dict[int, Reading 
         # a distinct cell below that header can supply its answer.
         if len(hits) == 1 and month[0] == "Month" and first.row + 1 < len(grid):
             below = grid[first.row + 1]
-            if len(below) > offset + 1 and (ci := below[offset + 1]) >= 0 and not _merged_cell(out, ci):
+            if len(below) > offset + 1 and (ci := below[offset + 1]) >= 0 and not out.cells[ci].merged:
                 value = out.cells[ci].text.strip()
                 if not value or value.isdigit():
                     return {x + 1: Reading(_cell_tokens(out, ci), value), x + 2: None}
@@ -876,7 +816,7 @@ def partial_date_answers(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 end >= 0
                 and out.cells[here].table < 0
                 and out.cells[here].text.strip() == it.label
-                and _cell_keys(out, end) == next_caption
+                and out.cells[end].words == next_caption
                 and (
                     mask := re.fullmatch(
                         r"\s*(DD|\d{2})\s*/?\s*(MM|\d{2})\s*/?\s*(YYYY|\d{4})\s*", out.cells[guide].text
@@ -899,46 +839,6 @@ def partial_date_answers(ref: Reference, out: Out) -> dict[int, Reading | None]:
     return results
 
 
-def _inline_date_slots(ref: Reference, out: Out) -> dict[int, Reading | None]:
-    """Read each unit of a numbered date only when the line gives three individual slots."""
-    dates: dict[tuple[str, ...], dict[str, list[int]]] = {}
-    for x, it in enumerate(ref.items):
-        if it.kind != "text" or it.ctx or it.table >= 0 or it.location or it.indexed_cell:
-            continue
-        m = re.fullmatch(r"(\d{1,3}\. [^:]+): ([A-Z]{2,4})", it.label)
-        if m and _date_unit(m[2]):
-            dates.setdefault(tuple(word_keys(m[1])), {}).setdefault(m[2], []).append(x)
-    results: dict[int, Reading | None] = {}
-    if not dates:
-        return results
-    piece = r"([A-Z]{2,4})\s+(\[_{2,}\]|\d+)"
-    for c in out.cells:
-        if c.table >= 0 or ":" not in c.text:
-            continue
-        label, _, tail = c.text.partition(":")
-        fields = dates.get(tuple(word_keys(label)), {})
-        if (
-            len(fields) != 3
-            or len({_date_unit(key) for key in fields}) != 3
-            or any(len(xs) != 1 for xs in fields.values())
-        ):
-            continue
-        # A combined date mask followed by one answer has no separate positions.
-        if not re.match(rf"\**\s*{piece}", tail):
-            continue
-        group = re.fullmatch(rf"\**\s*{piece}\s+{piece}\s+{piece}\s*", tail)
-        if not group or {group[1], group[3], group[5]} != fields.keys():
-            results.update({xs[0]: None for xs in fields.values()})
-            continue
-        for j in (1, 3, 5):
-            x = fields[group[j]][0]
-            a, b = group.span(j + 1)
-            offset = len(label) + 1
-            toks = [t for t in range(c.first, c.last + 1) if a <= out.toks[t].start - offset < b]
-            results[x] = None if x in results else Reading(toks, group[j + 1])
-    return results
-
-
 def _dated_signatures(ref: Reference, out: Out) -> dict[int, Reading | None]:
     """Date after a signature belongs to that signer, including numbered members of a group."""
     fields: dict[tuple[str, str], list[tuple[int, str]]] = {}
@@ -948,7 +848,7 @@ def _dated_signatures(ref: Reference, out: Out) -> dict[int, Reading | None]:
             and it.table < 0
             and not it.location
             and not it.indexed_cell
-            and (m := re.fullmatch(r"([A-Z]|\d+) Date \(([^()]+)\)(?: \((DD|MM|YYYY)\))?", _rule_path(it)))
+            and (m := re.fullmatch(r"([A-Z]|\d+) Date \(([^()]+)\)(?: \((DD|MM|YYYY)\))?", it.path))
         ):
             role = m[2].lower().replace("’", "'")
             # Numbered date rules can abbreviate the preceding signature role.
@@ -991,15 +891,11 @@ def _dated_signatures(ref: Reference, out: Out) -> dict[int, Reading | None]:
             ):
                 for x, unit in fields.get((section, owner), []):
                     if not unit:
-                        results[x] = None if x in results else _line_reading(out, c, date.start(1))
+                        results[x] = None if x in results else out.read(c, date.start(1))
             if owner and (m := re.fullmatch(rf"\s*Date DD {piece} / MM {piece} / YYYY {piece}\s*", c.text)):
                 for x, unit in fields.get((section, owner), []):
                     ids = [("", "DD", "MM", "YYYY").index(unit)] if unit else [1, 2, 3]
-                    tokens = [
-                        j
-                        for j in range(c.first, c.last + 1)
-                        if any(m.start(i) <= out.toks[j].start < m.end(i) for i in ids)
-                    ]
+                    tokens = [j for j in c.tokens if any(m.start(i) <= out.toks[j].start < m.end(i) for i in ids)]
                     results[x] = None if x in results else Reading(tokens, "/".join(m[i] for i in ids))
             if not text.startswith("Date "):
                 group = ""
@@ -1037,25 +933,25 @@ def _blank_date_guides(ref: Reference, out: Out) -> dict[int, Reading | None]:
             grid = out.grids[slot.table]
             if len(grid) != 2 or len(grid[0]) not in (8, 9) or len(grid[0]) != len(grid[1]):
                 continue
-            if any(k < 0 or _merged_cell(out, k) for row in grid for k in row):
+            if any(k < 0 or out.cells[k].merged for row in grid for k in row):
                 continue
             if any(out.cells[k].text.strip() for k in grid[0] + grid[1][8:]):
                 continue
             g = grid[1][-1]
             if any(out.cells[k].first != out.cells[k].last for k in grid[1][:8]):
                 continue
-            if [_cell_keys(out, k) for k in grid[1][:8]] != [[key] for key in guide]:
+            if [out.cells[k].words for k in grid[1][:8]] != [[key] for key in guide]:
                 continue
         else:
             g = _next_cell(out, j)
-            if g < 0 or out.cells[g].last - out.cells[g].first != 7 or _cell_keys(out, g) != guide:
+            if g < 0 or out.cells[g].last - out.cells[g].first != 7 or out.cells[g].words != guide:
                 continue
             boxes = out.toks[slot.first : slot.last + 1]
             if not (len(boxes) == 8 and all(t.box == 2 for t in boxes)) and not re.fullmatch(
                 r"\[(?:(?:blank|empty) date(?: field)?|_{2,})\]", slot.text.strip(), re.I
             ):
                 if slot.text.strip().startswith("["):
-                    readings[x] = _line_reading(out, slot, 0)
+                    readings[x] = out.read(slot)
                 continue
         following = _next_cell(out, g)
         if following < 0 or not re.fullmatch(r"[\s0-9./-]+", out.cells[following].text):
@@ -1066,10 +962,8 @@ def _blank_date_guides(ref: Reference, out: Out) -> dict[int, Reading | None]:
 def _owner_dates(ref: Reference, out: Out) -> dict[int, Reading | None]:
     """Read complete labelled dates below a shared caption and day/month/year mask."""
     groups: dict[tuple[str, ...], dict[tuple[str, ...], dict[str, list[int]]]] = {}
-    for x, it in enumerate(ref.items):
-        if it.kind != "text" or it.table >= 0 or it.location or it.indexed_cell:
-            continue
-        if m := re.fullmatch(r"([^—]+) — ([^—]+) \((DD|MM|YYYY)\)", _rule_path(it)):
+    for x, it in ref.caption_fields:
+        if m := re.fullmatch(r"([^—]+) — ([^—]+) \((DD|MM|YYYY)\)", it.path):
             group = groups.setdefault(tuple(word_keys(m[1])), {})
             group.setdefault(tuple(word_keys(m[2])), {}).setdefault(m[3], []).append(x)
     result: dict[int, Reading | None] = {}
@@ -1077,8 +971,8 @@ def _owner_dates(ref: Reference, out: Out) -> dict[int, Reading | None]:
         if not heading or len(owners) < 2:
             continue
         mask = (*heading, "dd", "mm", "yyyy")
-        for i, c in enumerate(out.cells):
-            if c.table >= 0 or tuple(_cell_keys(out, i)[-len(mask) :]) != mask:
+        for i, c in out.lines:
+            if tuple(c.words[-len(mask) :]) != mask:
                 continue
             for j in range(i + 1, len(out.cells)):
                 row = out.cells[j]
@@ -1096,8 +990,8 @@ def _owner_dates(ref: Reference, out: Out) -> dict[int, Reading | None]:
 def _paired_date_endpoints(ref: Reference, out: Out) -> dict[int, Reading | None]:
     """Printed Y M D suffixes can be shared by two endpoints on one line."""
     groups: dict[str, list[tuple[str, str, int]]] = {}
-    for x, it in enumerate(ref.items):
-        if it.kind != "text" or it.ctx or it.location or it.indexed_cell:
+    for x, it in ref.unpositioned:
+        if it.kind != "text" or it.ctx:
             continue
         if m := re.fullmatch(r"(\S+) (\S+) (\S+)", it.label):
             if _date_unit(m[3]):
@@ -1119,7 +1013,7 @@ def _paired_date_endpoints(ref: Reference, out: Out) -> dict[int, Reading | None
             if c.table >= 0 or not (slot := re.fullmatch(pattern, c.text)):
                 continue
             for i, (_, _, x) in enumerate(parts, 1):
-                ts = [j for j in range(c.first, c.last + 1) if out.toks[j].start == slot.start(i)]
+                ts = [j for j in c.tokens if out.toks[j].start == slot.start(i)]
                 result[x] = Reading(ts, slot[i]) if x not in result else None
     return result
 
@@ -1127,9 +1021,9 @@ def _paired_date_endpoints(ref: Reference, out: Out) -> dict[int, Reading | None
 def _anchored_years(ref: Reference, out: Out) -> dict[int, Reading | None]:
     """A numbered bilingual date can put the year before or after its unit."""
     result: dict[int, Reading | None] = {}
-    for x, it in enumerate(ref.items):
-        loc = it.location
-        if it.kind != "text" or not loc or not loc.number or not loc.anchor or _date_unit(it.label) != "y":
+    for x, loc in ref.positioned_fields:
+        it = ref.items[x]
+        if not loc.number or not loc.anchor or _date_unit(it.label) != "y":
             continue
         anchor, title, units = map(word_keys, (loc.anchor, it.ctx, it.label))
         if len(anchor) < 3 or anchor[0] != loc.number or title[: len(anchor)] != anchor:
@@ -1333,8 +1227,7 @@ def _signed_declarations(ref: Reference, out: Out) -> dict[int, Reading | None]:
             if " ".join(context) in " ".join(word_keys(ref.page_text)) and any(
                 other is not c and f'"{m[2]}"' in other.text for other in out.cells
             ):
-                tok = [j for j in range(c.first, c.last + 1) if m.start(2) <= out.toks[j].start < m.end(2)]
-                result[x] = Reading(tok, m[2])
+                result[x] = out.read(c, *m.span(2))
     return result
 
 
@@ -1357,10 +1250,8 @@ def _signature_conflicts(ref: Reference, out: Out) -> dict[int, Reading | None]:
 def _single_dated_row(ref: Reference, out: Out) -> dict[int, Reading | None]:
     """A numbered one-record section may split the middle column into date units."""
     fields: dict[str, dict[int, str]] = {}
-    for x, it in enumerate(ref.items):
-        if it.kind != "text" or it.location or it.indexed_cell or it.table >= 0:
-            continue
-        if m := re.fullmatch(r"(\d+\.\d+) (.+)", _rule_path(it)):
+    for x, it in ref.caption_fields:
+        if m := re.fullmatch(r"(\d+\.\d+) (.+)", it.path):
             fields.setdefault(m[1], {})[x] = m[2]
     result: dict[int, Reading | None] = {}
     for section, group in fields.items():
@@ -1387,7 +1278,7 @@ def _single_dated_row(ref: Reference, out: Out) -> dict[int, Reading | None]:
             if out.cells[i].table < 0
             and re.match(rf"[ #*-]*{re.escape(section)}\s", out.cells[i].text)
             and title
-            and _cell_keys(out, i)[-len(title) :] == title
+            and out.cells[i].words[-len(title) :] == title
         ]
         if len(heads) > 1:
             result.update(dict.fromkeys(group))
@@ -1398,7 +1289,7 @@ def _single_dated_row(ref: Reference, out: Out) -> dict[int, Reading | None]:
         if len(following) != 12 or not re.match(r"[ #*-]*\d+\.\d+\s", out.cells[following[-1]].text):
             continue
         headers = [name[2], stamp[2], last[len(owner) :], "Date", "Month", "Year"]
-        actual = [_cell_keys(out, ci) for ci in following[:6]]
+        actual = [out.cells[ci].words for ci in following[:6]]
         if actual != [word_keys(h) for h in headers]:
             if actual[0] == word_keys(headers[0]) and actual[2] == word_keys(headers[2]):
                 result.update(dict.fromkeys(list(group)[1:4]))
@@ -1415,7 +1306,7 @@ def _single_dated_row(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 or any(not out.cells[i].colspanned for i in top[2:4])
                 or any(not out.cells[i].rowspanned for i in (units[0], units[4]))
                 or body != cells
-                or any(_merged_cell(out, i) for i in following[3:11])
+                or not out.independent(following[3:11])
             ):
                 continue
         elif any(out.cells[i].table >= 0 for i in following):
@@ -1423,17 +1314,15 @@ def _single_dated_row(ref: Reference, out: Out) -> dict[int, Reading | None]:
         if not all(out.cells[i].text.strip().isdecimal() for i in cells[1:4]):
             continue
         for x, i in zip(group, cells, strict=True):
-            result[x] = _line_reading(out, out.cells[i], 0)
+            result[x] = out.read(out.cells[i])
     return result
 
 
 def _date_bands(ref: Reference, out: Out) -> dict[int, Reading | None]:
     """Associate three date units with their own printed heading and column span."""
     dates: dict[tuple[str, ...], list[tuple[int, str]]] = {}
-    for x, it in enumerate(ref.items):
-        if it.kind != "text" or it.location or it.indexed_cell or it.table >= 0:
-            continue
-        heading, _, unit = _rule_path(it).rpartition(" — ")
+    for x, it in ref.caption_fields:
+        heading, _, unit = it.path.rpartition(" — ")
         if re.match(r"\d+\.\d+ ", heading) and unit in {"Date", "Month", "Year", "Year (YYYY)"}:
             dates.setdefault(tuple(word_keys(heading)), []).append((x, unit.split()[0].lower()))
     dates = {key: parts for key, parts in dates.items() if [p[1] for p in parts] == ["date", "month", "year"]}
@@ -1448,26 +1337,26 @@ def _date_bands(ref: Reference, out: Out) -> dict[int, Reading | None]:
         first = out.cells[grid[0][0]].first
         if not first or out.cells[out.tcell[first - 1]].table >= 0:
             continue
-        prefix = tuple(_cell_keys(out, out.tcell[first - 1]))
+        prefix = tuple(out.cells[out.tcell[first - 1]].words)
         for col in range(0, len(grid[0]), 3):
             title = grid[0][col : col + 3]
             slots = grid[1][col : col + 3]
             if (
                 [out.cells[ci].colspanned for ci in title] != [False, True, True]
                 or any(out.cells[ci].rowspanned for ci in title)
-                or any(_merged_cell(out, ci) for ci in slots)
+                or not out.independent(slots)
             ):
                 continue
-            owner = tuple(_cell_keys(out, title[0]))
+            owner = tuple(out.cells[title[0]].words)
             parts = dates.get(prefix + owner)
             if not parts or len(owner) < 3 or text.count(" " + " ".join(owner) + " ") != 1:
                 continue
             for (x, unit), ci in zip(parts, slots, strict=True):
                 c = out.cells[ci]
-                match = re.fullmatch(rf"{unit}\s*:?\s*(\d{{0,4}})", c.text.strip(), re.I)
+                match = re.fullmatch(rf"{unit}\s*:?\s*(\d{{0,4}}|\[_{{2,}}\])", c.text.strip(), re.I)
                 result[x] = None
                 if match:
-                    value = match[1]
+                    value = match[1] if match[1].isdigit() else ""
                     result[x] = Reading(
                         [c.last] if value else [], value, token_fragment=bool(value and c.first == c.last)
                     )
@@ -1486,10 +1375,10 @@ def _date_bands(ref: Reference, out: Out) -> dict[int, Reading | None]:
         line = out.cells[out.tcell[first]]
         prefix = tuple(keys[first : line.last + 1])
         j = out.tcell[start]
-        related = dates.get(prefix + tuple(_cell_keys(out, j)))
+        related = dates.get(prefix + tuple(out.cells[j].words))
         if related and related != parts and line.first == first and out.cells[j].table < 0:
             following = _next_cell(out, j)
-            if following < 0 or len(_cell_keys(out, following)) < 3:
+            if following < 0 or len(out.cells[following].words) < 3:
                 continue
             pos = out.cells[following].last + 1
             if (
@@ -1522,8 +1411,8 @@ def _date_bands(ref: Reference, out: Out) -> dict[int, Reading | None]:
 def _repeated_date_grids(ref: Reference, out: Out) -> dict[int, Reading | None]:
     """Bind three date boxes to the distinct labelled record immediately above them."""
     groups: dict[tuple[str, str], dict[int, list[int]]] = {}
-    for x, it in enumerate(ref.items):
-        if it.kind != "text" or it.location or it.indexed_cell or it.table >= 0 or " — " not in it.label:
+    for x, it in ref.caption_fields:
+        if " — " not in it.label:
             continue
         title, unit = it.label.rsplit(" — ", 1)
         if _date_unit(unit) and (name := re.fullmatch(r"(.+) ([1-9]\d*)", it.ctx)):
@@ -1568,7 +1457,7 @@ def _repeated_date_grids(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 break
             for n, x in enumerate(record[1], 1):
                 start = c.text.index(":") + 1 + match.start(n)
-                ts = [t for t in range(c.first, c.last + 1) if out.toks[t].start == start]
+                ts = [t for t in c.tokens if out.toks[t].start == start]
                 inline[x] = Reading(ts, match[n])
         if len(inline) == 3 * len(records):
             results.update(inline)
@@ -1578,7 +1467,7 @@ def _repeated_date_grids(ref: Reference, out: Out) -> dict[int, Reading | None]:
             for grid in out.grids
             for i, row in enumerate(grid)
             for col, ci in enumerate(row)
-            if ci >= 0 and _cell_keys(out, ci) == word_keys(title)
+            if ci >= 0 and out.cells[ci].words == word_keys(title)
         ]
         if len(hits) != len(owners):
             continue
@@ -1593,25 +1482,25 @@ def _repeated_date_grids(ref: Reference, out: Out) -> dict[int, Reading | None]:
                     and all(len(row) == 1 and -1 not in row for row in prev_grid)
                     and not any(c.text.strip() for c in out.cells[prev_grid[-1][0] + 1 : grid[0][0]])
                     and -1 not in grid[1]
-                    and [len("".join(_cell_keys(out, ci))) for ci in grid[1]] == [2, 2, 4]
+                    and [len("".join(out.cells[ci].words)) for ci in grid[1]] == [2, 2, 4]
                 ):
                     grid = prev_grid + grid
                     i = 2
             if i < 2 or i + 1 >= len(grid) or any(-1 in row or len(row) <= col for row in grid[i - 2 : i + 3]):
                 continue
-            record = records.get(tuple(_cell_keys(out, grid[i - 2][col])))
+            record = records.get(tuple(out.cells[grid[i - 2][col]].words))
             if not record:
                 continue
             j, xs = record
             end = next(
-                (k for k in range(col + 1, len(grid[i])) if _cell_keys(out, grid[i][k])),
+                (k for k in range(col + 1, len(grid[i])) if out.cells[grid[i][k]].words),
                 max(len(r) for r in grid[i : i + 3]),
             )
-            if any(_cell_keys(out, ci) for row in grid[i - 2 : i] for ci in row[col + 1 : end]):
+            if any(out.cells[ci].words for row in grid[i - 2 : i] for ci in row[col + 1 : end]):
                 continue
             # The unit legend is either in the answer row or beneath it.
             unit_cells = grid[i + 1][col:end]
-            if not any(_date_unit(k) for ci in unit_cells for k in _cell_keys(out, ci)) and i + 2 < len(grid):
+            if not any(_date_unit(k) for ci in unit_cells for k in out.cells[ci].words) and i + 2 < len(grid):
                 unit_cells += grid[i + 2][col:end]
             if any(
                 re.search(r"[+−-]", out.cells[ci].text) or _BLANK_MARK.search(out.cells[ci].text) for ci in unit_cells
@@ -1625,54 +1514,11 @@ def _repeated_date_grids(ref: Reference, out: Out) -> dict[int, Reading | None]:
             if widths not in ([2, 2, 4], [1] * 8) or not all(out.toks[t].key.isdigit() for t in ds):
                 continue
             edges = [0, 1, 2, 3] if len(ds) == 3 else [0, 2, 4, 8]
-            results[j] = _line_reading(out, out.cells[grid[i - 1][col]], 0) if j not in results else None
+            results[j] = out.read(out.cells[grid[i - 1][col]], 0) if j not in results else None
             for pos, x in enumerate(xs):
                 part = ds[edges[pos] : edges[pos + 1]]
                 results[x] = Reading(part, "".join(out.toks[t].key for t in part)) if x not in results else None
     return results
-
-
-def _labelled_date_lines(ref: Reference, out: Out) -> dict[int, Reading | None]:
-    """The first of three labelled date components may share its owner's line."""
-    result: dict[int, Reading | None] = {}
-    if not any(c.table < 0 and c.text.count(":") >= 2 for c in out.cells):
-        return result
-    owners: dict[tuple[str, ...], list[int]] = {}
-    for x, it in enumerate(ref.items):
-        if it.kind == "text" and not it.ctx and it.table < 0 and not it.location and not it.indexed_cell:
-            owners.setdefault(tuple(word_keys(it.label)), []).append(x)
-    text = " " + " ".join(t.key for t in out.toks) + " "
-    for i, c in enumerate(out.cells[:-2]):
-        owner, sep, first = c.text.partition(":")
-        if not sep or ":" not in first or any(row.table >= 0 for row in out.cells[i : i + 3]):
-            continue
-        caption = tuple(word_keys(owner))
-        xs = owners.get(caption, [])
-        if not caption or len(xs) != 1 or text.count(" " + " ".join(caption) + " ") != 1:
-            continue
-        lines = [first, out.cells[i + 1].text, out.cells[i + 2].text]
-        parts = [line.partition(":") for line in lines]
-        if [_date_unit(a) for a, _, _ in parts] != ["d", "m", "y"] or not all(b for _, b, _ in parts):
-            continue
-        x = xs[0]
-        result[x] = None
-        tail = _next_cell(out, i + 2)
-        if _following_fragment(out, i + 2):
-            continue
-        if tail >= 0:
-            label, colon, _ = out.cells[tail].text.partition(":")
-            if _date_unit(label) or (colon and word_keys(label) == [caption[-1]]):
-                continue
-        values = [v.strip() for _, _, v in parts]
-        digits = [t for t in range(c.first + len(caption), out.cells[i + 2].last + 1) if out.toks[t].key.isdigit()]
-        if all(_BLANK_MARK.fullmatch(v) for v in values):
-            result[x] = Reading([], "")
-        elif all(re.fullmatch(r"\d\s*\d" if j < 2 else r"\d(?:\s*\d){3}", v) for j, v in enumerate(values)):
-            result[x] = Reading(digits, " ".join(values), date_order="dmy")
-        elif digits and sum(len(out.toks[t].key) for t in digits) < 8:
-            # Partial entries still constitute a value in an empty date.
-            result[x] = Reading(list(range(c.first + len(caption), out.cells[i + 2].last + 1)), " ".join(values))
-    return result
 
 
 def month_year_answers(ref: Reference, out: Out) -> dict[int, Reading | None]:
@@ -1711,7 +1557,7 @@ def month_year_answers(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 continue
             if c.table >= 0:
                 row = out.grids[c.table][c.row]
-                if c.col or len(row) != 2 or any(j < 0 or _merged_cell(out, j) for j in row) or answer.strip():
+                if c.col or len(row) != 2 or not out.independent(row) or answer.strip():
                     continue
                 cell, start = out.cells[row[1]], 0
             elif sep:
@@ -1740,80 +1586,149 @@ def month_year_answers(ref: Reference, out: Out) -> dict[int, Reading | None]:
             if re.match(r"(?:X\s*X|☒\s*☒)\s*", tail, re.I) or _date_unit(tail.partition(":")[0]) in {"m", "y"}:
                 continue
         for k in (1, 2):
-            ts = [
-                j for j in range(cell.first, cell.last + 1) if date.start(k) <= out.toks[j].start - start < date.end(k)
-            ]
+            ts = [j for j in cell.tokens if date.start(k) <= out.toks[j].start - start < date.end(k)]
             result[x + k - 1] = Reading(ts, re.sub(r"\D", "", date[k]), token_fragment=True)
     return result
 
 
+# Units identify the answers regardless of their position or the order in
+# which the rules were recorded. A bare mask (DD MM YYYY) has no entries.
+_UNIT_NAMES = "|".join([k for k in DATE_UNITS if len(k) > 1] + ["date"])
+_DATE_ENTRY = re.compile(rf"\b({_UNIT_NAMES})\s*:?\s+(\[_{{2,}}\]|\d(?:[ \t]?\d)*)", re.I)
+_DATE_PART_LABEL = re.compile(r"(.+?)(?: — (?:(?:Date|Month|Year) \()?|: | \()([A-Z]{2,4})\)?")
+
+
+def _date_entries(out: Out, start: int) -> tuple[str, dict[str, Reading], int] | None:
+    """A complete sequence of labelled date entries can span up to three lines."""
+    caption = ""
+    parts: dict[str, Reading] = {}
+    i = start
+    for _ in range(3):
+        c = out.cells[i]
+        if c.table >= 0:
+            return None
+        pos = 0
+        for match in _DATE_ENTRY.finditer(c.text):
+            unit = "d" if match[1].casefold() == "date" else _date_unit(match[1])
+            if not unit:
+                return None
+            before = c.text[pos : match.start()]
+            if not parts:
+                caption = before.strip(" *:\t")
+                if _BLANK_MARK.search(caption):
+                    return None
+            elif before.strip(" /\t"):
+                return None
+            if unit in parts:
+                return None
+            pos = match.end()
+            end = None if len(parts) == 2 and c.text[pos:].strip(" /\t") else pos
+            parts[unit] = out.read(c, match.start(2), end)
+        # Keep a suffix in the last unit. A blank cannot hide a typed correction.
+        if len(parts) == 3:
+            return caption, parts, i
+        if not pos or c.text[pos:].strip(" /\t"):
+            break
+        i = _next_cell(out, i)
+        if i < 0:
+            break
+    # Two positions on the caption line leave the third unreported.
+    # Detached components can belong to a separate date mask.
+    return (caption, {}, start) if caption and len(parts) == 2 else None
+
+
 def _unit_date_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
-    """Read three labelled parts under one caption, on one line or three consecutive lines."""
-    groups: dict[tuple[str, ...], dict[str, list[int]]] = {}
-    whole: dict[tuple[str, ...], list[int]] = {}
-    for x, it in enumerate(ref.items):
-        if it.kind != "text" or it.table >= 0 or it.location or it.indexed_cell:
-            continue
-        if m := re.fullmatch(r"([^—]+) — (?:(?:Date|Month|Year) \()?(DD|MM|YYYY|AAAA)\)?", _rule_path(it)):
-            groups.setdefault(tuple(word_keys(m[1])), {}).setdefault(_date_unit(m[2]), []).append(x)
-        elif not it.ctx and "date" in it.label.casefold():
-            whole.setdefault(tuple(word_keys(it.label)), []).append(x)
-    if not groups and not whole:
+    """Bind the same date to one field or to its individually labelled components."""
+    if not any(c.table < 0 and _DATE_ENTRY.search(c.text) for c in out.cells):
         return {}
-    piece = r"(DD|MM|YYYY|AAAA|Date|Month|Year):?\s+(\[_{2,}\]|\d{1,4})"
-    inline = re.compile(rf"(.+?)\s+{piece}\s+/?\s*{piece}\s+/?\s*{piece}")
+    fields: dict[tuple[str, ...], dict[str, list[int]]] = {}
+    for x, it in ref.caption_fields:
+        name, unit = it.label, ""
+        if match := _DATE_PART_LABEL.fullmatch(it.path):
+            name, unit = match[1], _date_unit(match[2])
+            if not unit:
+                continue
+        elif it.ctx:
+            continue
+        if key := tuple(word_keys(name)):
+            fields.setdefault(key, {}).setdefault(unit, []).append(x)
+    if not fields:
+        return {}
     result: dict[int, Reading | None] = {}
-    hits: dict[tuple[str, ...], list[dict[str, Reading]]] = {}
+    groups: dict[tuple[str, ...], list[dict[str, Reading]]] = {}
+    section = ""
     previous: tuple[str, ...] = ()
-    cells = [c for c in out.cells if c.text.strip()]
-    for i, c in enumerate(cells):
-        if c.table >= 0 or (not groups and "DD" not in c.text):
-            previous = ()
+    end = -1
+    for i, c in enumerate(out.cells):
+        if i <= end or not c.text.strip():
             continue
-        parts: dict[str, Reading] = {}
-        if m := inline.fullmatch(c.text):
-            if "[__" in m[1]:
-                previous = ()
+        if c.table >= 0 or c.text.startswith("#"):
+            section = ""
+        elif heading := re.match(r"(\d+)\.\s+", c.text):
+            section = heading[1]
+        prior, previous = previous, ()
+        if not (entry := _date_entries(out, i)):
+            continue
+        caption, parts, end = entry
+        if not caption:
+            parent = next((p for p in reversed(out.cells[:i]) if p.text.strip() or p.table >= 0), None)
+            if not parent or parent.table >= 0 or _BLANK_MARK.search(parent.text):
                 continue
-            key = tuple(word_keys(m[1]))
-            # A second owner may omit the shared suffix just printed
-            # on the preceding line ("Registered", "Partner registered").
-            if key not in groups and previous and key + previous in groups:
-                key += previous
-            if (
-                "/" not in c.text
-                and key not in groups
-                and len(xs := whole.get(key, [])) == 1
-                and (m[2], m[4], m[6]) == ("DD", "MM", "YYYY")
-            ):
-                x = xs[0]
-                starts = {m.start(j) for j in (3, 5, 7)}
-                ts = [t for t in range(c.first, c.last + 1) if out.toks[t].start in starts]
-                result[x] = Reading(ts, "/".join((m[3], m[5], m[7])), date_order="dmy") if x not in result else None
-            for j in (2, 4, 6):
-                ts = [t for t in range(c.first, c.last + 1) if out.toks[t].start == m.start(j + 1)]
-                parts[_date_unit(m[j])] = Reading(ts, m[j + 1])
+            caption = parent.text
+        key = tuple(word_keys(caption))
+        # Prefer the scoped component labels to a bare prompt. Some
+        # forms abbreviate a long prompt on the month and year boxes.
+        if (section, *key) in fields:
+            key = section, *key
+        elif prior and key not in fields:
+            key += prior
+        if section and len(key) >= 8 and (key not in fields or "" in fields[key]):
+            scoped = []
+            for group_name, units in fields.items():
+                if len(group_name) < 9 or group_name[0] != section or "" in units:
+                    continue
+                words = iter(key)
+                if all(k in words for k in group_name[1:]):
+                    scoped.append(group_name)
+            if len(scoped) == 1:
+                key = scoped[0]
+        if key not in fields:
+            continue
+        owners = fields[key]
+        if len(owners.get("", [])) == 1:
+            [x] = owners[""]
+            prefix = ref.items[x].printed_value_prefix
+            if prefix:
+                if "".join(parts) == "dmy" and prefix == parts["d"].text:
+                    result[x] = (
+                        Reading(parts["m"].toks + parts["y"].toks, parts["m"].text + parts["y"].text)
+                        if x not in result
+                        else None
+                    )
+                continue
+            values = [rd.text for rd in parts.values()]
+            tokens = [j for rd in parts.values() for j in rd.toks]
+            order = "".join(parts)
+            after = _next_cell(out, end)
+            conflict = after >= 0 and _date_unit(out.cells[after].text.partition(":")[0])
+            if x in result or conflict or _following_fragment(out, end) or order not in DATE_ORDERS:
+                result[x] = None
+            elif not tokens:
+                result[x] = Reading([], "")
+            else:
+                result[x] = Reading(tokens, "/".join("".join(v.split()) for v in values), date_order=order)
         else:
-            if not groups:
-                continue
-            key = tuple(word_keys(c.text))
-            if key in groups:
-                for part in cells[i + 1 : i + 4]:
-                    if part.table >= 0 or not (m := re.fullmatch(piece, part.text)):
-                        break
-                    ts = [part.last] if m[2].isdigit() else []
-                    parts["d" if m[1] == "Date" else _date_unit(m[1])] = Reading(ts, m[2])
-        previous = ()
-        if key in groups and set(parts) == {"d", "m", "y"}:
             previous = key
-            hits.setdefault(key, []).append(parts)
-    for key, dates in hits.items():
-        fields = groups[key]
-        if set(fields) != {"d", "m", "y"} or any(len(xs) != len(dates) for xs in fields.values()):
-            continue
-        for unit, xs in fields.items():
-            for x, values in zip(xs, dates, strict=True):
-                result[x] = values[unit]
+            groups.setdefault(key, []).append(parts)
+    for key, entries in groups.items():
+        for unit, xs in fields[key].items():
+            if len(entries) < len(xs):
+                continue
+            if len(entries) > len(xs):
+                result.update(dict.fromkeys(xs))
+                continue
+            for x, components in zip(xs, entries, strict=True):
+                result[x] = components.get(unit)
     return result
 
 
@@ -1824,16 +1739,13 @@ DATES_READERS = (
     _footnoted_signatures,
     _captioned_date_parts,
     _inline_date_range,
-    _labelled_date_range,
     _dotted_date_ranges,
     _period_readings,
     _signature_panels,
     _signed_lines,
     _inline_date_readings,
     _signature_date_readings,
-    _inline_date_slots,
     _dated_signatures,
-    _labelled_date_lines,
     _unit_date_readings,
     _single_dated_row,
     _date_bands,
@@ -1843,5 +1755,4 @@ DATES_READERS = (
     _signed_declarations,
     _signature_conflicts,
     _anchored_years,
-    _numbered_date_readings,
 )
