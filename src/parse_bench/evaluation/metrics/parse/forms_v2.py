@@ -2262,11 +2262,13 @@ def _drop_footnote_mark(out: Out, cell: int, run: list[int]) -> list[int]:
         return run
     text = out.cells[cell].text
     sup = all(ch in _SUPERSCRIPT_DIGITS for ch in text[t.start : t.end])
-    glued = not _WS_RUN.search(text[out.toks[run[0] - 1].end : t.start])
-    if (sup or glued) and _footnote_defined(out, cell, t.key):
+    # A plain leading digit in a longer entry is part of the answer.
+    # A superscript can stand before the entry as a separate mark.
+    if (len(run) > 1 and not sup) or not _footnote_defined(out, cell, t.key):
+        return run
+    if sup or not _WS_RUN.search(text[out.toks[run[0] - 1].end : t.start]):
         return run[1:]
-    # spaced and ending the line: a footnote when a later line opens with the number and the caption's words
-    if run != [out.cells[cell].last] or not _footnote_defined(out, cell, t.key):
+    if run[0] != out.cells[cell].last:
         return run
     keys = [out.toks[x].key for x in range(out.cells[cell].first, run[0]) if not out.toks[x].box][-3:]
     for nc in out.cells[cell + 1 :]:
@@ -3304,12 +3306,20 @@ _CLOSES_BRACKET = _rx(r"^[ \t*_.…]*\)")
 
 
 def read_inside(out: Out, occ: Occ, label: str, stop: list[bool]) -> list[Reading]:
-    """A value written inside its caption, taken only when it matches: the words a caption occurrence spans
-    without matching them (``am authorized by Tobias Novak (name of the Registered Distributor)``), and the
-    words of a bracket right after the caption (``High Court (47,282.22 Division)``)."""
+    """Read an inserted value within a caption or a trailing bracket."""
     cands: list[Reading] = []
-    keys = [out.toks[t].key if not out.toks[t].box else "\u0001" for t in occ.tokens]
+    c = out.token_cell(occ.end)
+    bracket = []
+    if m := _LEAD_HINT.match(c.text, out.toks[occ.end].end):
+        toks = [t for t in range(occ.end + 1, c.last + 1) if out.toks[t].end <= m.end() and not out.toks[t].box]
+        if toks:
+            bracket.append(Reading(toks, out.span(toks), before=True))
+    keys = out.token_keys[occ.start : occ.end + 1]
     full, alts = _phrase(label)
+    # A shorter alias must not turn a printed field number inside
+    # a complete caption into an answer.
+    if keys == full or any(out.toks[t].box for t in occ.tokens):
+        return bracket
     first, last = out.tcell[occ.start], out.tcell[occ.end]
     rest = _run(out, occ.end + 1, stop, last)
     below: list[int] = []  # the line after a caption whose last part ends its line
@@ -3318,7 +3328,9 @@ def read_inside(out: Out, occ: Occ, label: str, stop: list[bool]) -> list[Readin
     for phrase in [full, *alts]:
         _, hits = _window_hits(phrase, [_weight(k) for k in phrase], keys)
         gap = [occ.start + j for j in range(len(keys)) if j not in hits]
-        if gap and gap[-1] - gap[0] == len(gap) - 1 and not any(out.toks[t].box for t in gap):
+        if not gap:
+            continue
+        if gap[-1] - gap[0] == len(gap) - 1:
             # A complete one-line field can contain two copies with
             # conflicting digits. Neither response can settle the conflict.
             if first == last and rest and (occ.start, rest[-1]) == (out.cells[first].first, out.cells[first].last):
@@ -3329,17 +3341,10 @@ def read_inside(out: Out, occ: Occ, label: str, stop: list[bool]) -> list[Readin
             if below and all(out.tcell[t] not in (first, last) for t in gap):
                 # a value split over the lines of its caption: "Area code" / "(842)" / "Phone (other)" / "555-8508"
                 cands.append(Reading(gap + below, out.span(gap + below), before=True))
-        elif gap and not any(out.toks[t].box for t in gap):
+        else:
             # parts between the caption's words, then the rest: "Date: Année 1997 / Mois 08 / Jour 22"
             cands.append(Reading(gap + rest, out.span(gap + rest), before=True))
-    cell = out.tcell[occ.end]
-    c = out.cells[cell]
-    m = _LEAD_HINT.match(c.text, out.toks[occ.end].end)
-    if m:
-        toks = [t for t in range(occ.end + 1, c.last + 1) if out.toks[t].end <= m.end() and not out.toks[t].box]
-        if toks:
-            cands.append(Reading(toks, out.span(toks), before=True))
-    return cands
+    return cands + bracket
 
 
 def read_before(out: Out, occ: Occ, stop: list[bool], claimed: set[int]) -> list[Reading]:
@@ -4514,8 +4519,9 @@ def block_reading(rb: RowBlocks, out: Out, ot: int, row: int, col: int, mapped: 
                 below = out.cell_at(ot, orow + 1, ocol)
                 if below >= 0 and not _caption_spans(rb.forms, out, below):
                     toks = out.cells[below].word_tokens
-                    # captions merged in one cell share the value cell below: it may belong to the other one
-                    return Reading(toks, out.span(toks), weak=len(spans) > 1)
+                    # Several headings can share one cell. When both row and
+                    # column identify this slot, its contents belong to it.
+                    return Reading(toks, out.span(toks), weak=below != mapped and len(spans) > 1)
             return out.read_tokens(toks)
     if col in rb.heads and start + rb.heads[col][0] < end:
         cell = out.cell_at(ot, start + rb.heads[col][0], rb.heads[col][1])
@@ -9516,6 +9522,7 @@ class _TextEvaluation:
         self.states: list[dict[str, Any]] = []
         self.ok_toks: dict[int, set[int]] = {}  # tokens of each correct reading
         self.ok_before: set[int] = set()  # items credited with a value printed before their caption
+        self.answers: dict[frozenset[int], int | None] = {}
         self.blank_reads: list[
             tuple[int, int, set[int], bool]
         ] = []  # (item, event index, tokens, past a [___]) read into a blank
@@ -9939,6 +9946,7 @@ class _TextEvaluation:
             elif it.kind == "text" and it.value is not None:
                 readings = self._section_readings(x, it)
             self._assess(x, it, o, readings)
+        self._resolve_answers()
         credited_twins = self._resolve_overlap()
         # a date written as one field on one side and as day / month / year parts on the other: either is right
         date_ok, part_lines = _split_dates(
@@ -10024,6 +10032,16 @@ class _TextEvaluation:
                 self.fail(x, "contradicting copy", "major" if it.state or it.value else "critical", conflict)
         assert best is not None
         _, v, rd = best
+        if it.kind == "text" and it.value:
+            # Keep the actual claim, or the possible entries of a failed
+            # field. A weak guess from a neighboring table cell cannot
+            # establish ownership.
+            for candidate in [rd] if v.cls == "ok" else readings:
+                if candidate.toks and not candidate.before:
+                    if candidate.weak and out.token_cell(candidate.toks[0]).table >= 0:
+                        continue
+                    span = frozenset(candidate.toks)
+                    self.answers[span] = x if self.answers.get(span, x) == x else None
         self.states.append({"item": x, "reading": rd.text, "verdict": v.cls, "kind": v.kind})
         if v.cls == "ok":
             self.ok_toks[x] = set(rd.toks)
@@ -10033,6 +10051,39 @@ class _TextEvaluation:
             if it.kind == "text" and it.value is None and v.cls == "critical" and rd.toks:
                 self.blank_reads.append((x, len(self.events), set(rd.toks), rd.after_blank))
             self.fail(x, v.kind, v.cls, rd.text)
+
+    def _resolve_answers(self) -> None:
+        """Resolve a contested answer once both fields have been read, in either order."""
+        out, occ = self.layout.out, self.layout.occ
+        for state in self.states:
+            x = state["item"]
+            if x not in self.ok_before or not (o := occ[x]):
+                continue
+            y = self.answers.get(frozenset(self.ok_toks[x]))
+            if y is None or y == x or ((prior := occ[y]) and out.keys(prior.tokens) == out.keys(o.tokens)):
+                continue
+            # Protect value-before-label layouts. Override only if this
+            # field has a separate, complete entry after its own caption.
+            cell = out.token_cell(o.start)
+            numbered = o.start == cell.first and re.match(r"[0-9]+[.)]\s", cell.text[out.toks[o.start].start :])
+            explicit = _AFTER_CAPTION.match(out.token_cell(o.end).text[out.toks[o.end].end :])
+            for r in self.item_readings[x]:
+                if r.before or not r.toks or not out.ends_line(r.toks[-1]):
+                    continue
+                attached = not r.weak and r.toks[0] == o.end + 1
+                below = numbered and r.toks[0] == out.token_cell(r.toks[0]).first
+                if not (attached or below):
+                    continue
+                keys = out.keys(r.toks)
+                if not (attached and explicit) and "".join(keys) not in self.checks.values:
+                    continue
+                v, rd = self.checks.compare(x, o, r, keys, r.text)
+                if v.kind in {"value of another field", "wrong value"}:
+                    self.fail(x, v.kind, v.cls, rd.text)
+                    self.ok_before.remove(x)
+                    del self.ok_toks[x]
+                    state.update(reading=rd.text, verdict=v.cls, kind=v.kind)
+                break
 
     def _resolve_overlap(self) -> set[int]:
         """Count a response once when a blank field has also read another field's answer."""
@@ -10482,11 +10533,14 @@ def _split_dates(
             if g is not None and (i >= n_own or len(g) >= 2 or one_caption) and _date_match(parts, g, printed):
                 ok.update(group)
                 break
+    # Day, month and year lines that have their own fields cannot also
+    # supply a response to the unrelated caption immediately above.
+    owned = {out.tcell[o.start] for x, o in enumerate(occ) if o and units[x]}
     for x, it in enumerate(items):
         if x in bound_dates or it.table >= 0 or units[x] or (it.kind != "text" and not it.parts):
             continue
         found = lines_after(occ[x])
-        if not found:
+        if not found or any(ci in owned for ci, _, _ in found):
             continue
         got = [v for _, _, v in found]
         if it.kind == "anchor":

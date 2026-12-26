@@ -420,6 +420,12 @@ class Out:
     def keys(self, indices: Sequence[int]) -> list[str]:
         return [self.token_keys[i] for i in indices]
 
+    def ends_line(self, index: int) -> bool:
+        cell = self.token_cell(index)
+        return index == cell.last or any(
+            self.toks[index].end <= offset <= self.toks[index + 1].start for offset in cell.breaks
+        )
+
     def next_line(self, index: int) -> int:
         """Next non-table line with tokens or a fill marker. Stop at a table."""
         for i in range(index + 1, len(self.cells)):

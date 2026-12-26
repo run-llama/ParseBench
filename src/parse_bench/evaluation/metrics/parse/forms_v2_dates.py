@@ -1235,14 +1235,15 @@ def _signed_declarations(ref: Reference, out: Out) -> Readings:
 def _signature_conflicts(ref: Reference, out: Out) -> Readings:
     """Reject contradictory explicit answers to a single signature prompt."""
     results: Readings = {}
+    counts = Counter(tuple(t.label_words) for t in ref.items if t.kind == "sig")
     for x, it in enumerate(ref.items):
-        if it.kind != "sig" or not it.ctx or sum(t.label == it.label for t in ref.items) != 1:
+        if it.kind != "sig" or not it.ctx or counts[tuple(it.label_words)] != 1:
             continue
-        answers = set()
-        for c in out.cells:
-            if c.table < 0 and (m := re.fullmatch(r"([^:：]+)[:：]\**\s*(.+)", c.text.strip())):
-                if word_keys(m[1]) == it.label_words:
-                    answers.add(bool(word_keys(m[2])))
+        answers = {
+            bool(word_keys(m[2]))
+            for _, c in out.lines
+            if (m := re.fullmatch(r"([^:：]+)[:：]\**\s*(.+)", c.text.strip())) and word_keys(m[1]) == it.label_words
+        }
         if len(answers) > 1:
             results[x] = None
     return results

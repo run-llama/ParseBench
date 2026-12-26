@@ -59,3 +59,12 @@ def test_footnote_mark_before_a_value_keeps_the_value():
 def test_number_without_footnote_evidence_is_still_invented(line: str, note: str):
     md = f"{line}\n\nHearing location: Brisbane\n\n{note}"
     assert kinds(md) == ["invented value"]
+
+
+def test_an_attached_first_digit_cannot_be_taken_as_a_reference_to_an_unrelated_note() -> None:
+    from parse_bench.evaluation.metrics.parse.forms_v2 import Item, Reference
+
+    ref = Reference([Item("text", "Registration number", "74596")], [], "rules")
+    line = "Registration number:7 4 5 9 6\n\n" + FOOTNOTE
+    assert score_forms(ref, line).score == 1
+    assert score_forms(ref, line.replace(":7", ":8")).score < 1

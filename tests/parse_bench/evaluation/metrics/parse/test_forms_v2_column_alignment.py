@@ -196,3 +196,15 @@ def test_swapped_columns_cannot_self_correct_by_matching_the_expected_values() -
     errors = [e.expected for e in score_forms(ref, swapped).events if e.cls == "critical"]
     assert sorted(errors) == ["120", "340", "790", "960"]
     assert score_forms(ref, correct).score == 1
+
+
+def test_repeated_header_prefix_cannot_hide_a_value_in_an_aligned_blank_cell() -> None:
+    table = {
+        "type": "table",
+        "columns": ["Address", "Address 1", "Address 2"],
+        "rows": [[title, _value(None), _value(None)] for title in ("Address", "Year")],
+    }
+    ref = reference_from_tree([{"page_number": 1, "items": [table]}])
+    md = "| Address | Address 1 | Address 2 |\n|---|---|---|\n| Address | Cedar | |\n| Year | | |"
+    result = score_forms(ref, md)
+    assert [(e.label, e.kind) for e in result.events if e.charged] == [("Address / Address 1", "invented value")]

@@ -317,3 +317,63 @@ def test_repeated_values_do_not_hide_an_edit_to_a_later_inline_field(answer: str
             assert [(e.item, e.kind) for e in result.events] == [(i, "wrong value")]
         fields[1] = captions[1] + " [___]"
         assert score_forms(ref, " ".join(fields)).field_matches == {0: True, 1: False, 2: True}
+
+
+def test_a_parenthesized_field_number_cannot_supply_its_own_answer() -> None:
+    ref = Reference([Item("text", "(1) Quantity", "1")], [], "rules")
+    line = "(1) Quantity: "
+    assert score_forms(ref, line + "1").score == 1
+    for wrong in ("8", ""):
+        assert [e.kind for e in score_forms(ref, line + wrong).events if e.charged] == [
+            "wrong value" if wrong else "value lost"
+        ]
+
+
+def test_a_blank_date_cannot_clear_a_value_entered_on_the_line_above() -> None:
+    ref = Reference([Item("text", k) for k in ("Middle name", "Month", "Day", "Year")], [], "rules")
+    date = "\nMonth:\nDay:\nYear:"
+    assert score_forms(ref, "Middle name:" + date).score == 1
+    wrong = score_forms(ref, "Middle name: Camille" + date)
+    assert [(e.item, e.kind) for e in wrong.events if e.charged] == [(0, "invented value")]
+
+
+def test_two_signature_sections_keep_their_own_states_across_case_changes() -> None:
+    ref = Reference(
+        [Item("sig", "Signature", state=False, ctx="Parent"), Item("sig", "SIGNATURE", state=False, ctx="Student")],
+        [],
+        "rules",
+    )
+    result = score_forms(ref, "Parent\nSignature: [signed]\nStudent\nSIGNATURE: [___]")
+    assert [(e.item, e.kind) for e in result.events if e.charged] == [(0, "signature invented")]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Shipment   Origin: {}   Destination: {}\nDispatch date: Monday",
+        "<table><tr><td>Origin</td><td>{}</td><td>Destination</td><td>{}</td></tr></table>\nDispatch date: Monday",
+        "<table><tr><td>Shipment   Origin: {}<br>Destination: {}<br>Dispatch date: Monday</td></tr></table>",
+    ],
+)
+def test_a_swapped_answer_cannot_be_borrowed_from_the_previous_slot(line: str) -> None:
+    for fields in (("Origin", "Destination"), ("Destination", "Origin")):
+        values = {"Origin": "Sofia", "Destination": "Oslo", "Dispatch date": "Monday"}
+        ref = Reference([Item("text", key, values[key]) for key in (*fields, "Dispatch date")], [], "rules")
+        assert score_forms(ref, line.format("Sofia", "Oslo")).field_accuracy == 1
+        for wrong in ("Sofia", "Brussels"):
+            result = score_forms(ref, line.format("Oslo", wrong))
+            assert result.field_matches == {0: False, 1: False, 2: True}
+            assert {e.item for e in result.events if e.charged} == {0, 1}
+
+
+def test_a_numbered_prompt_cannot_reuse_the_response_below_the_previous_instruction() -> None:
+    ref = Reference(
+        [Item("text", "1. File code", "AB123"), Item("text", "2. Desk code", "UV894")],
+        [],
+        "rules",
+        page_text="1. File code (required) 2. Desk code",
+    )
+    row = "1. File code (required)\n{}\n2. Desk code\n{}"
+    assert score_forms(ref, row.format("AB123", "UV894")).field_accuracy == 1
+    assert score_forms(ref, row.format("UV894", "AB123")).field_accuracy == 0
+    assert score_forms(ref, "AB123\n1. File code\nUV894\n2. Desk code").field_accuracy == 1
