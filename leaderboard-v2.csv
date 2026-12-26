@@ -52,6 +52,7 @@ Mistral OCR 4.1,Document Parsers,69.52,85.15,81.93,81.79,1.22,84.43,82.62,0.400,
 surya-ocr-2,Open Weight,69.36,85.02,86.34,72.50,20.67,70.25,81.39,,yes
 HunyuanOCR,Open Weight,68.49,62.97,80.44,60.70,58.76,73.37,74.70,,yes
 Reducto (non-agentic),Document Parsers,68.08,79.35,79.74,73.53,1.97,86.59,87.27,2.248,yes
+BiNN-OCR,Open Weight,67.51,62.94,83.44,60.14,52.63,72.30,73.59,,yes
 Azure Document Intelligence (layout),Document Parsers,67.14,80.05,77.81,77.63,1.49,82.52,83.31,1.000,yes
 AWS Textract,Document Parsers,66.35,73.82,76.75,81.10,3.23,83.18,80.03,1.500,yes
 TeleOCR,Open Weight,66.18,65.68,76.79,78.84,14.52,86.25,75.00,,yes
