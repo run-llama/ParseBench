@@ -12,8 +12,8 @@
 
 results_repo: llamaindex/ParseBench-2-results
 data_repo: llamaindex/ParseBench-2
-data_revision: 03aebcbb37dd5676ea007cb653f5f18e3da47a5a
-scored_with: d1bf266e300951649b7a97e0597562df04668b43
+data_revision: cf973ecc2d1b15176e5f86f3a04ccb782d791194
+scored_with: 565cf06b5c89250e128308a3c10a682da076f2ae
 rows:
 - provider: LlamaParse (Agentic Plus)
   status: verified
