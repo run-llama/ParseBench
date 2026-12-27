@@ -5,7 +5,6 @@ import { formatLastModified } from '../lib/time'
 import type { BrowseItem } from '../types/api'
 
 interface DirectoryBrowserModalProps {
-  open: boolean
   title: string
   initialPath: string
   onClose: () => void
@@ -13,7 +12,6 @@ interface DirectoryBrowserModalProps {
 }
 
 export function DirectoryBrowserModal({
-  open,
   title,
   initialPath,
   onClose,
@@ -22,36 +20,39 @@ export function DirectoryBrowserModal({
   const [currentPath, setCurrentPath] = useState('')
   const [parentPath, setParentPath] = useState<string | null>(null)
   const [items, setItems] = useState<BrowseItem[]>([])
-  const [pathInput, setPathInput] = useState('')
-  const [loading, setLoading] = useState(false)
+  const [pathInput, setPathInput] = useState(initialPath)
+  const [request, setRequest] = useState<{ path: string } | null>({ path: initialPath })
   const [error, setError] = useState<string | null>(null)
+  const loading = request !== null
 
-  const loadDirectory = async (path?: string) => {
-    setLoading(true)
+  const loadDirectory = (path: string) => {
+    setPathInput(path)
     setError(null)
-    try {
-      const response = await browseDirectory(path)
-      setCurrentPath(response.current)
-      setParentPath(response.parent)
-      setItems(response.items)
-      setPathInput(response.current)
-    } catch (loadError) {
-      setError(loadError instanceof Error ? loadError.message : String(loadError))
-    } finally {
-      setLoading(false)
-    }
+    setRequest({ path })
   }
 
   useEffect(() => {
-    if (!open) {
-      return
-    }
-    void loadDirectory(initialPath || undefined)
-  }, [open, initialPath])
+    if (!request) return
+    const controller = new AbortController()
+    const { path } = request
 
-  if (!open) {
-    return null
-  }
+    const load = async () => {
+      try {
+        const response = await browseDirectory(path, controller.signal)
+        if (!response) return
+        setCurrentPath(response.current)
+        setParentPath(response.parent)
+        setItems(response.items)
+        setPathInput((input) => (input === path ? response.current : input))
+      } catch (loadError) {
+        setError(loadError instanceof Error ? loadError.message : String(loadError))
+      }
+      setRequest(null)
+    }
+
+    void load()
+    return () => controller.abort()
+  }, [request])
 
   const onConfirm = () => {
     const selected = pathInput.trim()
@@ -74,7 +75,7 @@ export function DirectoryBrowserModal({
         </header>
 
         <div className="modal-controls">
-          <button onClick={() => (parentPath ? void loadDirectory(parentPath) : null)} disabled={!parentPath}>
+          <button onClick={() => (parentPath ? loadDirectory(parentPath) : null)} disabled={!parentPath}>
             Up
           </button>
           <input
@@ -83,11 +84,11 @@ export function DirectoryBrowserModal({
             onChange={(event) => setPathInput(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === 'Enter') {
-                void loadDirectory(pathInput)
+                loadDirectory(pathInput)
               }
             }}
           />
-          <button onClick={() => void loadDirectory(pathInput)}>Go</button>
+          <button onClick={() => loadDirectory(pathInput)}>Go</button>
         </div>
 
         {error ? <div className="error-box">{error}</div> : null}
@@ -102,7 +103,7 @@ export function DirectoryBrowserModal({
                   <button
                     className={pathInput === item.path ? 'browse-item selected' : 'browse-item'}
                     onClick={() => setPathInput(item.path)}
-                    onDoubleClick={() => void loadDirectory(item.path)}
+                    onDoubleClick={() => loadDirectory(item.path)}
                   >
                     <span className="browse-item-name">{item.name}</span>
                     <span className="document-meta">
