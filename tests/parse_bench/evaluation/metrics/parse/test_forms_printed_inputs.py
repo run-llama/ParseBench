@@ -1,6 +1,6 @@
 """Printed row structure distinguishes explicit blanks from missing components."""
 
-from parse_bench.evaluation.metrics.parse.forms_v2 import FieldLocation, Item, Reference, score_forms
+from parse_bench.evaluation.metrics.parse.forms_v2 import FieldLocation, Item, Reference, RefTable, score_forms
 
 
 def test_stacked_records_keep_all_delimited_slots_and_reject_a_lone_dash() -> None:
@@ -103,6 +103,65 @@ def test_repeated_transfer_code_does_not_replace_total_in_last_cell() -> None:
     assert score_forms(ref, form).score == 1
     assert score_forms(ref, form.replace("8,200", "8,100")).score < 1
     assert score_forms(ref, form + form.replace("8,200", "8,100")).score < 1
+
+
+def test_transfer_codes_in_separate_cells_keep_their_own_totals() -> None:
+    ref = Reference(
+        [Item("text", "Total block K", "8,200"), Item("text", "Other credits (18)", "640")],
+        [],
+        "tree",
+        page_text="Total block K  K\nOther credits  18",
+    )
+
+    def table(first: list[str], second: list[str]) -> str:
+        def row(label: str, cells: list[str]) -> str:
+            return f'<tr><td colspan="3">{label}</td>' + "".join(f"<td>{v}</td>" for v in cells) + "</tr>"
+
+        return "<table>" + row("Total block K", first) + row("Other credits", ["18", *second]) + "</table>"
+
+    for first in (["K [___]", "8,200"], ["K", "8,200"], ["K 8,200"], ["![arrow] K", "8,200"]):
+        assert score_forms(ref, table(first, ["640"])).score == 1
+    assert score_forms(ref, table(["K", "640"], ["8,200"])).field_matches == {0: False, 1: False}
+    assert score_forms(ref, table(["8,200", "100"], ["640"])).field_matches == {0: False, 1: True}
+    for bad in ([""], ["645"], ["140", "640"], ["[___]", "640"]):
+        assert score_forms(ref, table(["K 8,200"], bad)).field_matches == {0: True, 1: False}
+
+
+def test_transfer_code_needs_one_row_and_cannot_supply_a_missing_amount() -> None:
+    ref = Reference([Item("text", "Other credits (18)", "18")], [], "tree", page_text="Other credits  18")
+    label = "<td>Other credits</td><td>18</td>"
+    row = f"<tr>{label}<td>18</td></tr>"
+    assert score_forms(ref, "<table>" + row + "</table>").score == 1
+    for bad in (
+        f"<tr>{label}</tr>",
+        row + f"<tr>{label}<td>777</td></tr>",
+        row + "<tr><td>Other credits</td><td>777</td></tr>",
+    ):
+        assert score_forms(ref, "<table>" + bad + "</table>").score < 1
+
+
+def test_wide_transfer_code_footer_cannot_shift_or_supply_a_body_cell() -> None:
+    ref = Reference(
+        [
+            Item("anchor", "Number (1)", table=0, col=0, role="caption"),
+            Item("anchor", "Charge", table=0, col=1, role="caption"),
+            Item("text", "Number (1)", "1", table=0, row=0, col=0, phrase=False),
+            Item("text", "Charge", "245", table=0, row=0, col=1, phrase=False),
+            Item("text", "Total block K", "245"),
+        ],
+        [RefTable(2, 1, [0, 1], [-1])],
+        "tree",
+        page_text="Number (1) Charge\nTotal block K  K",
+    )
+    table = (
+        "<table><tr><th></th><th>Charge</th></tr><tr><td>1</td><td>245</td></tr>"
+        "<tr><td>Total block K</td><td>K</td><td>245</td></tr></table>"
+    )
+    assert score_forms(ref, table).score == 1
+    assert score_forms(ref, table.replace(">1<", ">2<")).field_matches == {2: False, 3: True, 4: True}
+    assert score_forms(ref, table.replace("245", "", 1)).field_matches == {2: True, 3: False, 4: True}
+    shifted = table.replace("<th></th><th>Charge</th>", "<th>Charge</th><th></th>")
+    assert score_forms(ref, shifted).field_matches == {2: False, 3: False, 4: True}
 
 
 def test_trailing_code_needs_an_explicit_slot_and_rejects_a_second_amount() -> None:

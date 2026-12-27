@@ -4013,12 +4013,76 @@ def _map_row_columns(
         colmap.setdefault(c, pos)
 
 
-def _table_totals(ref: Reference, out: Out, occ: list[Occ | None]) -> tuple[dict[int, int], set[int]]:
-    """Return verified footer amount cells and fields with repeated captions."""
+@dataclass(frozen=True)
+class _TableTotal:
+    caption: Cell
+    amount: Reading | None  # conflicting rows still mark the end of the body
+
+
+def _coded_total_rows(ref: Reference, out: Out) -> dict[int, _TableTotal]:
+    """A printed transfer code belongs to its row even when it occupies a separate cell."""
+    results: dict[int, _TableTotal] = {}
+    if not ref.page_text or not out.grids:
+        return results
+    lines = [" ".join(line.split()) + " " for line in ref.page_text.splitlines()]
+    for x, it in ref.root_fields:
+        # The annotation may put a detached code in parentheses or
+        # leave off a repeated letter. Require it separately on the paper.
+        if not (m := re.search(r" (?:\(([A-Z0-9]+)\)|([A-Z]))$", it.label)):
+            continue
+        label = it.label[: m.start()] if m[1] else it.label
+        printed = f"{label} {m[1] or m[2]}"
+        if sum(line.startswith(printed + " ") for line in lines) != 1:
+            continue
+        keys = word_keys(printed)
+        caption, code = keys[:-1], keys[-1]
+        if len(caption) < 2:
+            continue
+        heads = [c for c in out.cells if c.table >= 0 and c.starts_with(caption)]
+        if not heads:
+            continue
+        head = heads[0]
+        if len(heads) > 1:
+            results[x] = _TableTotal(head, None)
+            continue
+        row = out.row_of(head)
+        if -1 in row or any(out.cells[j].rowspanned or out.cells[j].marks for j in row):
+            continue
+        if any(out.cells[j].text.strip() for j in row[: head.col]):
+            continue
+        tail = [out.cells[j] for j in row[head.col + 1 :] if not out.cells[j].colspanned and out.cells[j].text.strip()]
+        if len(head.words) == len(caption) and tail:
+            badge, *tail = tail
+            # A letter printed just before an amount can share its cell.
+            # A leading number could instead be part of the amount.
+            if (
+                code.isalpha()
+                and not badge.merged
+                and not tail
+                and (prefix := re.match(rf"\s*{re.escape(code)}\s+", badge.text, re.I))
+            ):
+                results[x] = _TableTotal(head, out.read(badge, prefix.end()))
+                continue
+            # A printed arrow can survive as an image description. Keep
+            # any digits in that description visible as conflicting text.
+            mark = re.sub(r"^!\[[^\d\]]+\]\s*", "", badge.text.strip())
+            if word_keys(mark) != [code]:
+                # Two entries without the printed code are competing answers.
+                if tail:
+                    results[x] = _TableTotal(head, None)
+                continue
+        elif head.words[len(caption) :] != [code]:
+            continue
+        amount = out.read(tail[0], 0) if len(tail) == 1 and not tail[0].merged else None
+        results[x] = _TableTotal(head, amount)
+    return results
+
+
+def _table_totals(ref: Reference, out: Out, occ: list[Occ | None]) -> dict[int, _TableTotal]:
+    """Bind amounts to printed footers whether the code precedes or follows the answer."""
+    totals = _coded_total_rows(ref, out)
     if not ref.tables or not ref.page_text:
-        return {}, set()
-    totals: dict[int, int] = {}
-    repeated: set[int] = set()
+        return totals
     for x, it in enumerate(ref.items):
         if not x or ref.items[x - 1].table < 0 or it.table >= 0 or it.kind != "text" or not (hit := occ[x]):
             continue
@@ -4027,11 +4091,11 @@ def _table_totals(ref: Reference, out: Out, occ: list[Occ | None]) -> tuple[dict
         if c.table < 0 or hit.start != c.first or len(label) < 6 or _span_keys(out, hit) != label[1:]:
             continue
         copies = [i for i in range(len(out.cells)) if out.cells[i].words[: len(label) - 1] == label[1:]]
-        if len(copies) != 1:
+        repeated = len(copies) != 1
+        if repeated:
             if not copies or any(out.cells[i].table != c.table or out.cells[i].col != c.col for i in copies):
                 continue
             c = out.cells[copies[0]]
-            repeated.add(x)
         row = out.row_of(c)
         if -1 in row or any(out.cells[j].text.strip() for j in row[: c.col]):
             continue
@@ -4045,7 +4109,7 @@ def _table_totals(ref: Reference, out: Out, occ: list[Occ | None]) -> tuple[dict
             and not any(out.cells[j].text.strip() for j in rest[2:])
             and sum(word_keys(line) == caption + label[:1] for line in lines) == 1
         ):
-            totals[x] = rest[0]
+            totals[x] = _TableTotal(c, None if repeated else out.read(out.cells[rest[0]], 0))
             continue
         # A summary instruction may continue below the arrow and ID.
         # Verify both printed lines and the numbered amount column before
@@ -4063,10 +4127,8 @@ def _table_totals(ref: Reference, out: Out, occ: list[Occ | None]) -> tuple[dict
             if arrow and word_keys(code) == label[:1] and word_keys(before + " " + after) == caption:
                 matches += 1
         if matches == 1:
-            totals[x] = rest[0]
-    # A repeated total is ambiguous, but its caption still ends the
-    # table. Its empty cells cannot replace missing body rows.
-    return totals, repeated
+            totals[x] = _TableTotal(c, None if repeated else out.read(out.cells[rest[0]], 0))
+    return totals
 
 
 def _matching_stub_ids(ref: Reference, tid: int, out: Out, grid: list[list[int]], header: int) -> bool:
@@ -4100,9 +4162,7 @@ def _matching_stub_ids(ref: Reference, tid: int, out: Out, grid: list[list[int]]
 _TableMap = tuple[int, dict[int, int], dict[int, int], bool]
 
 
-def map_table(
-    ref: Reference, tid: int, out: Out, occ: list[Occ | None], stop: list[bool], totals: dict[int, int] | None = None
-) -> _TableMap:
+def map_table(ref: Reference, tid: int, out: Out, occ: list[Occ | None], totals: dict[int, _TableTotal]) -> _TableMap:
     """(output table, ref col -> output col, ref row -> output row, rows out of order) for a reference table."""
     rt = ref.tables[tid]
     votes: dict[int, int] = {}
@@ -4204,7 +4264,15 @@ def map_table(
     width = max((len(r) for r in grid), default=0)
     if head_col >= 0:
         _map_row_columns(ref, tid, out, ot, rowmap, colmap, head_col, width)
-    elif len(colmap) < rt.ncols and rt.ncols == width:
+    # A standalone heading or footer can be wider than the body.
+    # Infer missing positions in a ragged grid only if the header has
+    # the reference width and every named column is in its printed place.
+    elif len(colmap) < rt.ncols and (
+        width == rt.ncols
+        or header >= 0
+        and len(grid[header]) == rt.ncols
+        and all(c == pos for c, pos in colmap.items())
+    ):
         for c in range(rt.ncols):
             colmap.setdefault(c, c)
     # A missing rowspan can shift two subheadings one place left.
@@ -4255,10 +4323,10 @@ def map_table(
                     if heading.table == ot and heading.row > header:
                         heads.setdefault(heading.row, set()).add(heading.col)
             end = min((row for row, cols in heads.items() if len(cols) >= 2), default=end)
-        for x, ci in (totals or {}).items():
-            summary = out.cells[ci]
-            if ref.items[x - 1].table == tid and summary.table == ot and summary.row > header:
-                end = min(end, summary.row)
+        for total in totals.values():
+            footer = total.caption
+            if footer.table == ot and footer.row > header:
+                end = min(end, footer.row)
         orows = list(range(header + 1, end))
         nr = rt.nrows
         sims = [[0.0] * len(orows) for _ in range(nr)]
@@ -7298,25 +7366,6 @@ def _signature_slot(out: Out, owner: str, header: str, ordinal: str) -> int | No
     return targets[0] if len(targets) == 1 else -1 if targets else None
 
 
-def _repeated_total_codes(ref: Reference, out: Out) -> Readings:
-    """Some total rows repeat their last caption letter as a printed transfer code."""
-    results: Readings = {}
-    for x, it in enumerate(ref.items):
-        if it.kind != "text" or it.ctx or it.table >= 0 or not re.search(" [A-Z]$", it.label):
-            continue
-        caption = it.label_words
-        if len(caption) < 3 or f"{it.label} {it.label[-1]}" not in " ".join(ref.page_text.split()):
-            continue
-        for grid in out.grids:
-            for row in grid:
-                if len(row) < 3 or -1 in row or out.cells[row[0]].words != [*caption, caption[-1]]:
-                    continue
-                if any(not out.cells[j].colspanned for j in row[1:-1]) or out.cells[row[-1]].merged:
-                    continue
-                record_slot(results, x, out.read(out.cells[row[-1]], 0))
-    return results
-
-
 def _caption_code_readings(ref: Reference, out: Out) -> Readings:
     """Resolve 'Caption **2AB** 3 400' when the rule puts the field code first."""
     codes: dict[str, list[tuple[int, list[str]]]] = {}
@@ -7790,7 +7839,6 @@ def _scoped_line_readings(ref: Reference, out: Out) -> Readings:
         results.update(_continuation_blanks(ref, out))
         results.update(_printed_arrow_totals(ref, out))
         results.update(_currency_lines(ref, out))
-        results.update(_repeated_total_codes(ref, out))
         return results
     groups: dict[tuple[str, str, str], dict[str, list[int]]] = {}
     results.update(_coded_column_readings(ref, out))
@@ -8882,11 +8930,11 @@ class _TableBindings:
 
     def __init__(self, layout: _Layout, events: list[Event]) -> None:
         self.layout = layout
-        ref, out, occ, stop = layout.ref, layout.out, layout.occ, layout.stop
+        ref, out, occ = layout.ref, layout.out, layout.occ
         items = ref.items
         # ---- tables: output grid per reference table ----
-        self.totals, self.repeated_totals = _table_totals(ref, out, occ)
-        self.tmaps = [map_table(ref, t, out, occ, stop, self.totals) for t in range(len(ref.tables))]
+        self.totals = _table_totals(ref, out, occ)
+        self.tmaps = [map_table(ref, t, out, occ, self.totals) for t in range(len(ref.tables))]
         self.stub_entries: set[int] = set()
         for t, (ot, stub_cols, _, _) in enumerate(self.tmaps):
             rt = ref.tables[t]
@@ -9195,6 +9243,7 @@ class _FieldBindings:
         self.scoped_readings.update(_binary_details(ref, out, occ))
         self.scoped_readings.update(_unnumbered_subfields(ref, out, occ, used))
         self.scoped_readings.update(_scoped_line_readings(ref, out))
+        self.scoped_readings.update((x, total.amount) for x, total in tables.totals.items())
         self.side_entries = self._reserve_subrows()
         self.scoped_readings.update(_interrupted_paragraphs(ref, out, occ, stop))
         self.scoped_readings.update(_paragraph_amounts(ref, out))
@@ -9888,7 +9937,7 @@ class _TextEvaluation:
         """Prefer explicit ownership, then a table or caption, then a bounded section."""
         ref, out, occ, stop = self.layout.ref, self.layout.out, self.layout.occ, self.layout.stop
         items = ref.items
-        fields, tables = self.fields, self.tables
+        fields = self.fields
         for x in fields.conflicting_rows:
             self.fail(x, "field row id mismatch", "major", "conflicting printed row identifier")
         for x, it in enumerate(items):
@@ -9915,13 +9964,6 @@ class _TextEvaluation:
             elif o is None and x in fields.side_entries:
                 self.located.add(x)
                 readings = [fields.side_entries[x]]
-            elif x in tables.totals:
-                self.located.add(x)
-                if x in tables.repeated_totals:
-                    o = None
-                else:
-                    ci = tables.totals[x]
-                    readings = [Reading(out.cells[ci].word_tokens, out.cells[ci].text.strip())]
             elif amount is not None:
                 self.located.add(x)
                 readings = [amount]
