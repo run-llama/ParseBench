@@ -13,6 +13,7 @@ the separate page scoring policy.
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
@@ -385,6 +386,11 @@ _NO_VALUE_TAIL = _rx(
     r"[ \t*_.]*$",
     re.IGNORECASE,
 )
+
+
+def _identifier(key: str) -> bool:
+    """A single code containing both letters and digits."""
+    return key.isalnum() and not (key.isalpha() or key.isdigit())
 
 
 def _field_line(out: Out, o: Occ, used: list[bool], size: int = 0) -> bool:
@@ -775,6 +781,33 @@ def _option_headers(ref: Reference, out: Out) -> set[int]:
     return header_tokens
 
 
+def _marked_captions(it: Item, out: Out, hits: list[Occ]) -> list[Occ]:
+    """Bind the annotated note to a complete caption, including on repeated copies."""
+    marker = it.printed_value_prefix
+    if len(marker) != 1 or not marker.isdigit() or marker.isdecimal():
+        return []
+    marked = []
+    for hit in hits:
+        j = hit.end + 1
+        if j == len(out.toks) or _span_keys(out, hit) != it.label_words:
+            continue
+        cell, token = out.token_cell(j), out.toks[j]
+        glyph = cell.text[token.start : token.end]
+        if len(glyph) != 1 or unicodedata.digit(glyph, None) != unicodedata.digit(marker):
+            continue
+        prev = out.token_cell(hit.end)
+        if prev is not cell and (prev.table >= 0 or cell.table >= 0):
+            continue
+        # A digit at the start of the answer stays there. A plain
+        # rendition of a superscript has to finish the caption.
+        gap = prev.text[out.toks[hit.end].end : token.start if prev is cell else None]
+        if ":" in gap or _BLANK_MARK.search(gap):
+            continue
+        if not glyph.isdecimal() or cell.last == j or _FIELD_TAIL.match(cell.text[token.end :]):
+            marked.append(replace(hit, end=j))
+    return marked
+
+
 class _CaptionSearch:
     """Candidates by reference item. Token positions are inclusive.
 
@@ -828,6 +861,8 @@ class _CaptionSearch:
         full, alts = _phrase(it.label)
         at_start = it.role == "rowhead" or (it.kind == "anchor" and all(_isdigits(k) for k in full))
         cands = self.found(x, full, at_start)
+        if marked := _marked_captions(it, out, cands):
+            return marked
         # Treat raised number signs as alternate printed captions. Normalizing
         # every ordinal to a degree sign would discard the reading "No".
         if it.kind == "text" and ("N°" in it.label or "Nº" in it.label):
@@ -1777,11 +1812,22 @@ def _copies(ref: Reference, out: Out, x: int, placed: Occ, used: list[bool], occ
         and not any(used[y] for y in o.tokens)
         and (
             _field_line(out, o, used, len(full))
+            or (
+                _identifier("".join((ref.items[x].value or "").split()))
+                and out.token_cell(o.start).table < 0
+                and _starts_cell(out, o.start)
+                and out.token_cell(o.end).last == o.end + 1
+                and _identifier(out.toks[o.end + 1].key)
+            )
             or (masked and amount_line(o))
             or (loc and loc.code_entry and _code_entry_tokens(out, o, ref, used))
         )
     ]
 
+    for o in _marked_captions(ref.items[x], out, hits):
+        if _starts_cell(out, o.start) and not any(used[y] for y in o.tokens):
+            copies = [c for c in copies if c.start != o.start]
+            copies.append(o)
     # Some forms print one caption over separate date and signature
     # regions. A repeated signature-only answer does not restate the date.
     if copies and loc and loc.shared_signature:
@@ -2703,9 +2749,9 @@ def _segmented_answer(it: Item, out: Out, o: Occ, stop: list[bool], owned: set[i
             return None
         return Reading(digits, "".join(out.toks[t].key for t in digits))
     email = "@" in it.value
-    if not email and (c.table < 0 or not re.fullmatch(r"(?:[A-Za-z]{1,4})?\d{10,}", it.value)):
+    if not email and not re.fullmatch(r"[A-Za-z0-9](?:\s*[A-Za-z0-9])+", it.value):
         return None
-    if out.cells[ci].words != it.label_words or _BLANK_MARK.search(c.text):
+    if _BLANK_MARK.search(c.text) or not c.starts_with(it.label_words):
         return None
     if c.table >= 0:
         grid = out.grids[c.table]
@@ -2713,6 +2759,18 @@ def _segmented_answer(it: Item, out: Out, o: Occ, stop: list[bool], owned: set[i
         # A lone header can span the row immediately above the address.
         if email and not c.col and c.row + 1 < len(grid) and not any(out.cells[i].text.strip() for i in cells):
             cells = [i for i in grid[c.row + 1] if i >= 0 and not out.cells[i].colspanned]
+    elif not email:
+        # A standalone caption may own a whole row of character boxes.
+        # Explicit blanks and a second record break the association.
+        j = ci + 1
+        while j < len(out.cells) and out.cells[j].table < 0 and not out.cells[j].text.strip():
+            j += 1
+        if j == len(out.cells) or out.cells[j].table < 0:
+            return None
+        grid = out.grids[out.cells[j].table]
+        if len(grid) != 1 or not out.independent(grid[0]):
+            return None
+        cells = grid[0]
     else:
         cells = []
         # Preserve a line containing only the printed @, which has no word tokens.
@@ -2735,11 +2793,15 @@ def _segmented_answer(it: Item, out: Out, o: Occ, stop: list[bool], owned: set[i
         answer = "".join(out.cells[i].text.strip() for i in cells[:n])
         if not re.fullmatch(r"[\w.+-]+@\s*[\w-]+(?:\.[\w-]+)+", answer):
             return None
-    elif len(cells) == len(it.value) and all(re.fullmatch(r"[A-Za-z0-9]", out.cells[i].text.strip()) for i in cells):
+    elif all(re.fullmatch(r"[A-Za-z0-9/]", out.cells[i].text.strip()) for i in cells):
         n = len(cells)
         answer = "".join(out.cells[i].text.strip() for i in cells)
+        compact = "".join(it.value.split())
+        data = answer.replace("/", "")
+        if len(data) != len(compact) and not (_identifier(compact) and _identifier(data)):
+            return None
     else:
-        if it.value[0].isalpha():
+        if c.table < 0 or not re.fullmatch(r"\d{10,}", it.value):
             return None
         # Keep a complete number intact when the next column is an unrelated amount.
         if not re.fullmatch(r"\d(?:\s+\d){7,31}", first) or not re.fullmatch(r"\d(?:\s*\d){0,2}", second):
@@ -9499,6 +9561,59 @@ class _FieldBindings:
                 readings += before + read_inside(out, o, it.label, stop)
         return readings
 
+    def versions(
+        self, x: int, it: Item, o: Occ, readings: list[Reading], values: frozenset[str]
+    ) -> list[tuple[Occ, list[Reading]]]:
+        """Keep each printing of a field and its candidate answers together."""
+        ref, out, stop = self.layout.ref, self.layout.out, self.layout.stop
+        entries = [(o, readings)]
+        if x in self.side_entries:
+            entries.append((o, [self.side_entries[x]]))
+        copies = [
+            c
+            for c in _copies(ref, out, x, o, self.layout.used, self.layout.occ)
+            if out.tcell[c.start] < self.copy_bounds.get(x, len(out.cells))
+            and out.tcell[c.start] not in self.grid_stubs
+        ]
+        if not copies:
+            return entries
+
+        # A detached grid under a repeated printed prompt can belong
+        # to a different person on a sparsely labelled form.
+        caption = it.label_words
+        separate = sum(word_keys(line) == caption for line in ref.page_text.splitlines()) > 1
+        for c in copies:
+            linked = not separate or out.token_cell(c.start).table >= 0
+            rd = _segmented_answer(it, out, c, stop, self.tables.owned) if ref.source == "rules" and linked else None
+            candidates = (
+                [rd]
+                if rd
+                else read_slot(ref, out, c, stop, self.tables.owned, ids_at=self.tables.ids_at, values=values)
+            )
+            entries.append((c, candidates))
+
+        # Keep the original reading. A continuation stops at the next
+        # caption. An answer claimed above cannot also be read below.
+        heads = {hit.start for hit, _ in entries}
+        claimed = {tuple(r.toks) for _, opts in entries for r in opts if r.toks and not r.before}
+        code = not separate and _identifier("".join((it.value or "").split()))
+        for hit, candidates in entries:
+            candidates[1:] = [
+                r for r in candidates[1:] if heads.isdisjoint(r.toks) and not (r.before and tuple(r.toks) in claimed)
+            ]
+            cell = out.token_cell(hit.start)
+            if code and cell.table < 0 and cell.starts_with(caption):
+                for r in candidates:
+                    if (
+                        r.weak
+                        and len(r.toks) == 1
+                        and _identifier(r.text.strip())
+                        and out.token_cell(r.toks[0]).table < 0
+                    ):
+                        candidates[:] = [replace(r, weak=False)]
+                        break
+        return entries
+
     def table(self, x: int, it: Item, located: set[int]) -> list[Reading]:
         """Resolve a row in a block, a physical grid or a repeated sequence of column headings."""
         ref, out, occ = self.layout.ref, self.layout.out, self.layout.occ
@@ -10025,13 +10140,7 @@ class _TextEvaluation:
         return date_ok, part_lines
 
     def _assess(self, x: int, it: Item, o: Occ | None, readings: list[Reading]) -> None:
-        ref, out, occ, used, stop = (
-            self.layout.ref,
-            self.layout.out,
-            self.layout.occ,
-            self.layout.used,
-            self.layout.stop,
-        )
+        ref, out, used = self.layout.ref, self.layout.out, self.layout.used
         fields, tables = self.fields, self.tables
         self.item_readings[x] = readings
         if o is None and not readings:
@@ -10054,33 +10163,25 @@ class _TextEvaluation:
                 return
             self.fail(x, "value without its caption" if present else "field missing", "major", "")
             return
-        best = self.judge(x, it, o, readings)
         if o is not None and it.kind == "text" and it.table < 0 and self.caption_count[self.caption_keys[x]] == 1:
-            # a second field line with the same caption: the better version counts, and a copy that states a
-            # wrong value where that version does not is a contradiction (as for a chart's second copy)
-            versions = [best] + [
-                self.judge(
-                    x,
-                    it,
-                    c,
-                    read_slot(
-                        ref, out, c, stop, tables.owned, (False, False), tables.ids_at, values=self.checks.values
-                    ),
-                )
-                for c in _copies(ref, out, x, o, used, occ)
-                if out.tcell[c.start] < fields.copy_bounds.get(x, len(out.cells))
-                and out.tcell[c.start] not in fields.grid_stubs
-            ]
-            if x in fields.side_entries:
-                versions.append(self.judge(x, it, o, [fields.side_entries[x]]))
+            entries = fields.versions(x, it, o, readings, self.checks.values)
+            versions = [self.judge(x, it, at, candidates) for at, candidates in entries]
             best = min(versions, key=lambda b: b[0])
             if best[1].kind == "value lost":
                 # the better version states no value (printed form text read where it is due): a copy that does
                 # state one is the field's claim, charged once as itself rather than as a contradiction
                 best = max(versions, key=lambda b: b[0])
-            for other in versions:
-                if other is not best and other[1].cls == "critical" and best[1].cls != "critical":
-                    self.fail(x, "contradicting copy", "critical", other[2].text)
+            # A second, different entry still conflicts when only a letter
+            # changed. Charge the worst conflict once at its own severity.
+            differing_copy = max(
+                (v for v in versions if v[1].cls == "critical" or v[1].kind == "value typo"),
+                key=lambda v: v[0],
+                default=None,
+            )
+            if differing_copy and differing_copy[0] > best[0]:
+                self.fail(x, "contradicting copy", differing_copy[1].cls, differing_copy[2].text)
+        else:
+            best = self.judge(x, it, o, readings)
         if (
             o is not None
             and self.caption_count[self.caption_keys[x]] > 1

@@ -164,6 +164,96 @@ def test_wide_transfer_code_footer_cannot_shift_or_supply_a_body_cell() -> None:
     assert score_forms(ref, shifted).field_matches == {2: False, 3: False, 4: True}
 
 
+def test_printed_footnote_stays_on_the_caption_side_of_the_answer() -> None:
+    ref = Reference([Item("text", "Registration code", "ZX74512", printed_value_prefix="❹")], [], "rules")
+
+    for label in ("Registration code", "Registration code 4:", "Registration code ④", "Registration code<sup>4</sup>"):
+        assert score_forms(ref, f"{label} ZX7/4512").score == 1
+    for suffix in (": 4 ZX74512", " 4ZX74512", " 4: 4ZX74512", " 4: ZX74517", " 9: ZX74512", " ④"):
+        assert score_forms(ref, "Registration code" + suffix).field_matches == {0: False}
+
+    digits = Reference([Item("text", "Group number", "4 0 8 6", printed_value_prefix="❹")], [], "rules")
+    assert score_forms(digits, "Group number 4 0 8 6").score == 1
+
+
+def test_printed_footnote_does_not_hide_a_contradictory_copy() -> None:
+    ref = Reference([Item("text", "Registration code", "Z X 7 4 5 1 2", printed_value_prefix="❹")], [], "rules")
+    first = "Registration code ❹ ZX7/4512"
+    second = "Registration code <sup>4</sup> Z X 7 / 4 5 1 2"
+    assert score_forms(ref, first + "\n" + second).score == 1
+    for wrong in (second.replace("Z X", "T X"), second.replace("5", "9")):
+        for lines in ((first, wrong), (wrong, first)):
+            assert score_forms(ref, "\n".join(lines)).field_matches == {0: False}
+
+
+def test_character_boxes_cannot_borrow_a_second_row_or_cross_a_blank() -> None:
+    def row(value: str) -> str:
+        return "<tr>" + "".join(f"<td>{c}</td>" for c in value) + "</tr>"
+
+    code = row("ZX7/4512")
+    boxes = f"<table>{code}</table>"
+    for value in ("ZX74512", "Z X 7 4 5 1 2"):
+        ref = Reference([Item("text", "Document number", value)], [], "rules")
+        assert score_forms(ref, "Document number\n" + boxes).score == 1
+        for bad in (
+            boxes.replace(">X<", ">T<"),
+            boxes.replace(">5<", "><"),
+            boxes.replace("</tr>", "<td>7</td></tr>"),
+            "[___]\n" + boxes,
+            "Other entry\n" + boxes,
+            f"<table>{code}{row('AB9/7648')}</table>",
+        ):
+            assert score_forms(ref, "Document number\n" + bad).field_matches == {0: False}
+
+
+def test_copies_of_a_boxed_number_compare_all_characters() -> None:
+    ref = Reference([Item("text", "Document number", "ZX74512")], [], "rules")
+    line = "<tr><td>Document number</td>" + "".join(f"<td>{c}</td>" for c in "ZX74512") + "</tr>"
+    assert score_forms(ref, f"<table>{line}{line}</table>").score == 1
+    for wrong, severity in ((">R<", "minor"), (">2<", "critical")):
+        copy = line.replace(">X<", wrong)
+        result = score_forms(ref, f"<table>{line}{copy}{copy}</table>")
+        assert result.field_matches == {0: False}
+        assert [e.cls for e in result.events if e.charged] == [severity]
+
+
+def test_registration_copies_do_not_share_an_answer_across_lines() -> None:
+    ref = Reference([Item("text", "Registration number", "ZX74512", printed_value_prefix="❹")], [], "rules")
+    good = "Registration number\nZX74512"
+    wrong_row = "".join(f"<td>{x}</td>" for x in "ZX7412")
+    for wrong in (
+        "Registration number AB69917",
+        "Registration number 4: AB69917",
+        "Registration number\nAB69917",
+        f"Registration number\n<table><tr>{wrong_row}</tr></table>",
+    ):
+        for lines in ((good, wrong), (wrong, good), (good, wrong, good)):
+            assert score_forms(ref, "\n".join(lines)).field_matches == {0: False}
+
+
+def test_repeated_code_caption_cannot_claim_a_neighboring_table_cell() -> None:
+    ref = Reference([Item("text", "Account number", "AB301")], [], "rules")
+    header = "<table><tr><th>Account number</th><th></th><th>FW362</th></tr></table>"
+    assert score_forms(ref, "Account number: AB301\n" + header).score == 1
+    assert score_forms(ref, "Account number: FW362\n" + header.replace("FW362", "AB301")).score < 1
+
+
+def test_second_printed_recipient_neither_overrides_nor_repairs_the_first() -> None:
+    ref = Reference(
+        [Item("text", "Postal code", "AB123")],
+        [],
+        "rules",
+        page_text="First recipient\nPostal code\nSecond recipient\nPostal code",
+    )
+    first = "# First recipient\nPostal code\nA B 1 2 3\n"
+    second = "# Second recipient\nPostal code\n<table><tr>"
+    other = "".join(f"<td>{x}</td>" for x in "ZX369") + "</tr></table>"
+    assert score_forms(ref, first + second + other).score == 1
+    for wrong in ("ZX369", "ZB123"):
+        assert score_forms(ref, f"Postal code: {wrong}\nPostal code: AB123").score < 1
+    assert score_forms(ref, first + second + other + "\nPostal code: ZX369").score < 1
+
+
 def test_trailing_code_needs_an_explicit_slot_and_rejects_a_second_amount() -> None:
     loc = FieldLocation(number="H19", after=True)
     ref = Reference([Item("text", "Payment amount H19", location=loc)], [], "rules")

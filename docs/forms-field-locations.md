@@ -84,6 +84,17 @@ entered portion in `value`. A prefix by itself cannot supply a missing filled
 answer. A continuation after a printed instruction can still add a value to
 an empty field.
 
+If a printed note marker such as `❹` follows a caption, record the glyph in
+`printed_value_prefix`. The scorer can then read `Registration code 4:` as
+the same caption. A digit after the colon or attached to the entered code
+remains part of the answer.
+
+A caption can introduce one row of character boxes. The scorer compares the
+entire row, including when a second copy presents the code in another layout.
+An explicit blank, a new prompt or multiple detached rows break that link.
+When a form repeats a caption for several people, include the person's
+section in the rule. A bare caption alone may leave ownership ambiguous.
+
 ## When a selection control disappears
 
 Some PDF exports preserve the printed instruction but drop the selection
