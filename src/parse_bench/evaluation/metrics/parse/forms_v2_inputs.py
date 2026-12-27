@@ -1023,6 +1023,7 @@ class Item:
     # (``Date of birth`` over eight unlabelled boxes). Not scored; see ``_split_dates``.
     parts: tuple[str, ...] = ()
     printed_value_prefix: str = ""
+    integer_boxes: int = 0
 
     @property
     def label_words(self) -> list[str]:
@@ -1420,6 +1421,7 @@ def reference_from_rules(rules: Sequence[Any] | None, *, locations: dict[str, An
                 Item(kind="sig", label=parts[-1], state=bool(v), page=page, ctx=" > ".join(ctx), location=location)
             )
         else:
+            width = get("integer_boxes")
             items.append(
                 Item(
                     kind="text",
@@ -1430,6 +1432,7 @@ def reference_from_rules(rules: Sequence[Any] | None, *, locations: dict[str, An
                     indexed_cell=indexed_cell,
                     location=location,
                     printed_value_prefix=get("printed_value_prefix") or "",
+                    integer_boxes=width if type(width) is int and width > 0 else 0,
                 )
             )
     if not any(it.kind != "anchor" for it in items):

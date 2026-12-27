@@ -95,6 +95,13 @@ An explicit blank, a new prompt or multiple detached rows break that link.
 When a form repeats a caption for several people, include the person's
 section in the rule. A bare caption alone may leave ownership ambiguous.
 
+For a nonnegative whole amount or count, set `integer_boxes` on the rule
+to the number of printed digit positions. Exclude the currency symbol, sign
+box and fixed cents. Keep the unpadded whole number in `value`. Six digit
+positions let `000126` and `£126.00` represent the same amount. Accounting
+parentheses or a percent sign can change its meaning. Leave this attribute
+off account numbers, dates and identifiers.
+
 ## When a selection control disappears
 
 Some PDF exports preserve the printed instruction but drop the selection

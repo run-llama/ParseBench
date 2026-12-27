@@ -1,6 +1,14 @@
 """Printed row structure distinguishes explicit blanks from missing components."""
 
-from parse_bench.evaluation.metrics.parse.forms_v2 import FieldLocation, Item, Reference, RefTable, score_forms
+from parse_bench.evaluation.metrics.parse.forms_v2 import (
+    FieldLocation,
+    Item,
+    Reference,
+    RefTable,
+    forms_reference,
+    score_forms,
+)
+from parse_bench.test_cases.parse_rule_schemas import ParseFormFieldRule
 
 
 def test_stacked_records_keep_all_delimited_slots_and_reject_a_lone_dash() -> None:
@@ -252,6 +260,34 @@ def test_second_printed_recipient_neither_overrides_nor_repairs_the_first() -> N
     for wrong in ("ZX369", "ZB123"):
         assert score_forms(ref, f"Postal code: {wrong}\nPostal code: AB123").score < 1
     assert score_forms(ref, first + second + other + "\nPostal code: ZX369").score < 1
+
+
+def test_only_declared_integer_boxes_tolerate_padding_within_the_mask() -> None:
+    data = {"type": "form_field", "label": "Gross pay", "value": "126"}
+    rule = ParseFormFieldRule.model_validate({**data, "integer_boxes": 6})
+    ref = forms_reference({}, [rule])
+    code = forms_reference({}, [data])
+    assert ref and code
+    for value in ("000126", "£0126.00", "£000126 · 00", "£ .00** 000126"):
+        assert score_forms(ref, f"Gross pay: {value}").score == 1
+    assert score_forms(code, "Gross pay: 000126").field_matches == {0: False}
+    for bad in (
+        "0000126",
+        "000127",
+        "000000",
+        "−£000126.00",
+        "(£000126.00)",
+        "£000126.01",
+        "0.000126",
+        "000126%",
+        "126%",
+        "(126)",
+        "£126.00-",
+        "000126 80",
+    ):
+        assert score_forms(ref, f"Gross pay: {bad}").field_matches == {0: False}
+    # A second amount is still extra content with either spelling.
+    assert score_forms(ref, "Gross pay: 000126 80").score == score_forms(ref, "Gross pay: 126 80").score
 
 
 def test_trailing_code_needs_an_explicit_slot_and_rejects_a_second_amount() -> None:

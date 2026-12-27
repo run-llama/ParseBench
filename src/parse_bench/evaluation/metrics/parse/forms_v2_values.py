@@ -661,6 +661,14 @@ def _signature(expected: bool | None, present: bool) -> Verdict:
     return Verdict("critical", "signature invented") if present else Verdict("major", "signature lost")
 
 
+# Whole units can have two fixed cents on the form, sometimes
+# printed with the caption. Other punctuation can carry a sign.
+_BOXED_INTEGER = _rx(
+    r"[\s*:)]*(?:[$€£¥]\s*(?:[.,·•]\s*00[*\s]+)?)?(?:\[_{2,}\]\s*)*"
+    r"([0-9]+)(?:[ \t]*[.,·•][ \t]*00)?(?=\**(?:\s*$|\s+\w))"
+)
+
+
 class _ValueChecks:
     """Compare one candidate with its own field, after the reader has established ownership."""
 
@@ -673,12 +681,39 @@ class _ValueChecks:
         self.page_words = _page_words(ref.printed_words.split())
         self.orders = date_orders(ref.items)
 
+    def _integer_reading(self, it: Item, o: Occ | None, rd: Reading, text: str, keys: list[str]) -> Verdict | None:
+        """Only remove padding from the entire signed reading of a declared whole number."""
+        out = self.out
+        cell = out.token_cell(rd.toks[0])
+        last = out.toks[rd.toks[-1]].end
+        if out.token_cell(rd.toks[-1]) is not cell:
+            return None
+        # The generic text comparison allows punctuation as a printed frame.
+        # A sign or percent changes a declared amount, even without padding.
+        if (_amount(text) or "").startswith("-") or re.fullmatch(r"\s*[%−-]\**\s*", cell.text[last:]):
+            return Verdict("critical", "wrong value")
+        start = out.toks[o.end].end if o and out.token_cell(o.end) is cell else 0
+        number = _BOXED_INTEGER.match(cell.text, start)
+        if rd.before or not number or len(number[1]) > it.integer_boxes:
+            return None
+        digits = number[1].lstrip("0") or "0"
+        if number.end() == last and digits == it.value:
+            return Verdict("ok", "")
+        # Keep the entire continuation in flattened rows. The normal
+        # comparison distinguishes a following prompt from a second answer.
+        if number.start(1) == out.toks[rd.toks[0]].start and keys and keys[0] == number[1] and digits != number[1]:
+            return compare_value(it.value, [digits, *keys[1:]], self.values, text.replace(number[1], digits, 1))
+        return None
+
     def compare(self, x: int, o: Occ | None, rd: Reading, keys: list[str], text: str) -> tuple[Verdict, Reading]:
         it = self.ref.items[x]
         if it.kind == "sig":
             present = (bool(keys) and not _is_blank(keys)) or any(self.out.toks[j].box == 1 for j in rd.toks)
             return _signature(it.state, present), rd
 
+        if it.integer_boxes and it.value and it.value.isdecimal() and rd.toks:
+            if integer := self._integer_reading(it, o, rd, text, keys):
+                return integer, rd
         verdict = compare_value(
             it.value, keys, self.values, text if keys else "", rd.date_order or self.orders[x], it.printed_value_prefix
         )
