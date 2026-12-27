@@ -1448,12 +1448,27 @@ def locate(ref: Reference, out: Out) -> tuple[list[Occ | None], list[bool]]:
     return occ, used
 
 
+def _reassign_captions(occ: list[Occ | None], used: list[bool], choices: dict[int, list[Occ]]) -> None:
+    """Move misplaced captions within the regions supplied by one layout pass."""
+    # Release the whole batch before choosing any replacement, so two
+    # captions can trade places. Keep the prior match as a last resort.
+    for x, hits in choices.items():
+        if hits and (old := occ[x]) is not None:
+            for t in old.tokens:
+                used[t] = False
+    for x, hits in choices.items():
+        if not hits:
+            continue
+        if (previous := occ[x]) is not None:
+            hits = [*hits, previous]
+        occ[x] = next((o for o in hits if not any(used[t] for t in o.tokens)), None)
+        if (placed := occ[x]) is not None:
+            for t in placed.tokens:
+                used[t] = True
+
+
 def _repair_runs(ref: Reference, out: Out, per_item: list[list[Occ]], occ: list[Occ | None], used: list[bool]) -> None:
-    """A run of captions the reference repeats back to back (``LOC # .. ANY AREA LEASED`` once per premises),
-    printed in another order inside each block. The chain then shifts a block's captions into the next block.
-    Each block spans from its first caption's occurrence to the next block's; a caption of the block placed
-    outside that span is released, then takes an unused exact occurrence inside it (else its old place if free).
-    Blocks whose first captions are out of order or share a table row are left alone (``_repair_blocks``)."""
+    """Keep repeated captions between consecutive block starts in reading order."""
     items = ref.items
     labels = [it.label for it in items]
     n, m = len(items), len(out.toks)
@@ -1481,40 +1496,18 @@ def _repair_runs(ref: Reference, out: Out, per_item: list[list[Occ]], occ: list[
             continue
         after = min((o.start for o in occ[x:] if o is not None and o.start > starts[-1]), default=m)
         spans = list(zip(starts, [*starts[1:], after], strict=True))
-        moves: list[tuple[int, tuple[int, int], Occ | None]] = []
+        choices: dict[int, list[Occ]] = {}
         for h, (lo, hi) in zip(heads, spans, strict=True):
             for y in range(h + 1, h + size):
-                o = occ[y]
-                if o is not None and lo <= o.start < hi:
-                    continue
-                if not any(q.q >= PASS2_Q and lo <= q.start < hi for q in per_item[y]):
-                    continue
-                moves.append((y, (lo, hi), o))
-                if o is not None:
-                    for t in o.tokens:
-                        used[t] = False
-                    occ[y] = None
-        for y, (lo, hi), old in moves:
-            free = [
-                q for q in per_item[y] if q.q >= PASS2_Q and lo <= q.start < hi and not any(used[t] for t in q.tokens)
-            ]
-            if free:
-                occ[y] = free[0]
-            elif old is not None and not any(used[t] for t in old.tokens):
-                occ[y] = old
-            if (o := occ[y]) is not None:
-                for t in o.tokens:
-                    used[t] = True
+                if (o := occ[y]) is None or not lo <= o.start < hi:
+                    choices[y] = [q for q in per_item[y] if q.q >= PASS2_Q and lo <= q.start < hi]
+        _reassign_captions(occ, used, choices)
 
 
 def _repair_blocks(
     ref: Reference, out: Out, per_item: list[list[Occ]], occ: list[Occ | None], used: list[bool]
 ) -> None:
-    """Repeated blocks printed side by side in one output table (``(STATEMENT D) | (STATEMENT E)`` in a header
-    row, each block's captions in the columns under its heading). Reading order interleaves the blocks row by
-    row, so the chain may give a block's caption the copy under another heading. A block is the reference items
-    from its heading to the next; a caption of the block placed in that table outside the heading's columns is
-    released, then takes an unused exact occurrence under the heading (else it keeps its old place if free)."""
+    """For side-by-side sections, keep each caption under its own heading's columns."""
     items = ref.items
     heads = [x for x, it in enumerate(items) if it.kind == "anchor" and it.role == "section" and occ[x] is not None]
     cell_of = {x: out.tcell[o.start] for x in heads if (o := occ[x]) is not None}
@@ -1544,7 +1537,7 @@ def _repair_blocks(
         c = out.token_cell(j)
         return c.table == region[0] and c.row > region[1] and region[2] <= c.col <= region[3]
 
-    moves: list[tuple[int, tuple[int, int, int, int], Occ | None]] = []
+    choices: dict[int, list[Occ]] = {}
     for i, (a, *block) in enumerate(blocks):
         end = blocks[i + 1][0] if i + 1 < len(blocks) else a + size
         region = (block[0], block[1], block[2], block[3])
@@ -1552,23 +1545,8 @@ def _repair_blocks(
             o = occ[x]
             if o is not None and (_in_block(out, o.start, region) or out.token_cell(o.start).table != region[0]):
                 continue
-            if not any(q.q >= PASS2_Q and _in_block(out, q.start, region) for q in per_item[x]):
-                continue
-            moves.append((x, region, o))
-            if o is not None:
-                for y in o.tokens:
-                    used[y] = False
-                occ[x] = None
-    for x, region, old in moves:
-        for q in per_item[x]:
-            if q.q >= PASS2_Q and _in_block(out, q.start, region) and not any(used[y] for y in q.tokens):
-                occ[x] = q
-                break
-        if occ[x] is None and old is not None and not any(used[y] for y in old.tokens):
-            occ[x] = old
-        if (o := occ[x]) is not None:
-            for y in o.tokens:
-                used[y] = True
+            choices[x] = [q for q in per_item[x] if q.q >= PASS2_Q and _in_block(out, q.start, region)]
+    _reassign_captions(occ, used, choices)
 
 
 def _first_segments(
@@ -2186,15 +2164,11 @@ def _repair_question_options(
 def _repair_sections(
     ref: Reference, out: Out, per_item: list[list[Occ]], occ: list[Occ | None], used: list[bool]
 ) -> None:
-    """Captions repeated under different sections (Code under 12a, 12b …; Name under Applicant and
-    Co-applicant) follow their section when the output moved it: a caption placed outside its section's
-    output region is released, then takes an unused exact occurrence inside that region (else it keeps its
-    old place when that is still free)."""
+    """Keep each section's captions between its own heading and the next output heading."""
     items = ref.items
     heads = [x for x, it in enumerate(items) if it.kind == "anchor" and it.role == "section" and occ[x] is not None]
     starts = sorted(xo.start for x in heads if (xo := occ[x]) is not None)
-    moves: list[tuple[int, int, int, Occ | None]] = []
-
+    choices: dict[int, list[Occ]] = {}
     for a in heads:
         oa = occ[a]
         assert oa is not None
@@ -2203,27 +2177,9 @@ def _repair_sections(
         for x in range(a + 1, len(items)):
             if items[x].kind == "anchor" and items[x].role == "section":
                 break
-            o = occ[x]
-            if o is not None and lo <= o.start < hi:
-                continue
-            if not any(c.q >= PASS2_Q and lo <= c.start < hi for c in per_item[x]):
-                continue
-            moves.append((x, lo, hi, o))
-            if o is not None:
-                for y in o.tokens:
-                    used[y] = False
-                occ[x] = None
-    for x, lo, hi, old in moves:
-        for c in per_item[x]:
-            if c.q >= PASS2_Q and lo <= c.start < hi and not any(used[y] for y in c.tokens):
-                occ[x] = c
-                break
-        if occ[x] is None and old is not None and not any(used[y] for y in old.tokens):
-            occ[x] = old
-        o = occ[x]
-        if o is not None:
-            for y in o.tokens:
-                used[y] = True
+            if (o := occ[x]) is None or not lo <= o.start < hi:
+                choices[x] = [q for q in per_item[x] if q.q >= PASS2_Q and lo <= q.start < hi]
+    _reassign_captions(occ, used, choices)
 
 
 # ---------------------------------------------------------------------------
