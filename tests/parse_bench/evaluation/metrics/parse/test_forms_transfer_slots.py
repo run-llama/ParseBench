@@ -266,3 +266,53 @@ def test_printed_amount_limits_and_row_codes_do_not_count_as_answers() -> None:
     for target, value in enumerate(("32.89", "22.89")):
         bad = score_forms(ref, output.replace(value, "200.00"))
         assert {e.item for e in bad.events if e.charged} == {target}
+
+
+def test_printed_margin_binds_the_amount_across_cells_and_ignores_emphasis() -> None:
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": "81100 (16) Allowed expenses", "value": "32.89"},
+            {"type": "form_field", "label": "81200 Add previous rows", "value": "87.13"},
+        ]
+    )
+    assert ref
+    ref.page_text = "Allowed expenses (maximum $200.00) 81100 + •16\nAdd previous rows 81200 = ◄ - 17"
+    first = "Allowed expenses **(maximum $200.00)** **81100** + 32.89 • **16**"
+    total = "Add previous rows 81200 = 87.13 ◄ – 87.13 **17**"
+    grid = (
+        "<table><tr><td>Allowed expenses (maximum $200.00)</td><td>81100</td>"
+        "<td colspan='2'>+ 32.89</td><td>• 16</td></tr></table>"
+    )
+    wrapped = grid.replace("</td><td>81100", "</td></tr><tr><td></td><td>81100")
+    for row in (first, grid, wrapped):
+        page = row + "\n" + total
+        assert score_forms(ref, page).score == 1
+        for wrong in ("200.00", "−32.89", "32.89 74.11", "32,.89", "[___]"):
+            assert score_forms(ref, page.replace("32.89", wrong)).field_matches == {0: False, 1: True}
+        assert score_forms(ref, page.replace("16", "18")).field_matches[0] is False
+        assert score_forms(ref, page.replace("87.13", "28.00", 1)).field_matches == {0: True, 1: False}
+
+    for invalid in (
+        first + "\nAllowed expenses 81100 = 35.67 16",
+        first.replace("32.89 • **16**", "32.8916"),
+        grid.replace(">+ 32.89", ">+ 32.89</td></tr><tr><td>"),
+        grid.replace(">• 16", ">• 16</td><td>72.83"),
+    ):
+        assert not score_forms(ref, invalid + "\n" + total).field_matches[0]
+
+
+def test_repeated_numbered_blank_cannot_hide_a_contradictory_copy() -> None:
+    ref = reference_from_rules([{"type": "form_field", "label": "81100 (16) Allowed expenses", "value": None}])
+    assert ref
+    ref.page_text = "Allowed expenses 81100 + 16"
+    row = "<table><tr><td>Allowed expenses</td><td>81100 +</td><td></td><td>16</td></tr></table>"
+    assert score_forms(ref, row).score == 1
+    explicit = row.replace("<td></td>", "<td>[___]</td>")
+    assert score_forms(ref, row + explicit).score == 1
+    for extra in ("813.92", "0.00", "12", "apples"):
+        bad = explicit.replace("[___]", extra)
+        assert not score_forms(ref, row + bad).field_matches[0]
+        assert not score_forms(ref, bad + row).field_matches[0]
+    assert not score_forms(ref, row.replace("16", "19")).field_matches[0]
+    assert not score_forms(ref, row.replace("81100", "81105")).field_matches[0]
+    assert not score_forms(ref, "81100 Allowed expenses + 81100 • 16").field_matches[0]

@@ -41,6 +41,14 @@ answer and gives the second field someone else's value. Removing the second
 row breaks the evidence for the ordinal positions. Writing Casey into its
 empty first cell costs credit for that field alone.
 
+A numbered amount can have two printed identifiers. For example, a row
+reading “Allowed expenses 81100 + 32.89 • 16” assigns 32.89 to field
+81100 on line 16. The printed page establishes the caption, any spending
+limit and both identifiers. Emphasis, a line break and a split across
+cells preserve that evidence. The code, amount and margin must share a
+table row. A second copy with a different value or margin conflicts with
+the first. A blank slot between the identifiers differs from a zero.
+
 ## Choosing the evidence
 
 Use the visible source page to identify a caption, row, column, or response

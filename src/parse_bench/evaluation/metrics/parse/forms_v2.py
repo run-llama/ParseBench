@@ -4808,6 +4808,105 @@ def _calculation_rows(out: Out, headings: dict[tuple[str, ...], tuple[int, str, 
     return {x: rd for x, rd in results.items() if amounts[x] == 1}
 
 
+@dataclass(frozen=True)
+class _NumberedRow:
+    item: int
+    number: str
+    title: list[str]
+    caption: list[str]
+    transfer: bool
+
+
+def _amount_tail(out: Out, first: int, last: int) -> str:
+    """Text after the prompt through the end of the row, preserving signs and blank markers."""
+    start = out.tcell[last]
+    origin, cell = out.token_cell(first), out.cells[start]
+    if origin.table != cell.table:
+        return ""
+    if cell.table >= 0:
+        # A long caption can wrap into the stub of the following row.
+        # Amounts and margin numbers stay in the code's own physical row.
+        row = out.row_of(cell)
+        if cell.row != origin.row and (not cell.col or cell.row != origin.row + 1):
+            return ""
+        if any(k < 0 or out.cells[k].rowspanned for k in row):
+            return ""
+        end = row[-1] + 1
+    else:
+        end = start + 1
+        while end < len(out.cells):
+            c = out.cells[end]
+            if c.table >= 0 or any(not word.isdigit() for word in c.words):
+                break
+            end += 1
+    parts = [cell.text[out.toks[last].end :], *(c.text for c in out.cells[start + 1 : end])]
+    return " ".join(parts).replace("**", " ").strip()
+
+
+def _printed_amount_rows(out: Out, rows: dict[str, _NumberedRow], seen: Counter[int], paper: str) -> Readings:
+    """Read the same source-bounded slot in text and tables, then reconcile all copies."""
+    amount = r"(?:\[_{2,}\]|[-+−]?(?:\d+|\d{1,3}(?:,\d{3})+)\.\d{2})"
+    claims: dict[int, list[str | None]] = {}
+    complete: Readings = {}
+    keys = out.token_keys
+    for i, code in enumerate(keys):
+        if code not in rows:
+            continue
+        row = rows[code]
+        x, n = row.item, len(row.title)
+        if i >= n and keys[i - n : i] == row.title:
+            # A second code on the opposite side of the prompt is a conflict
+            # unless the reference actually cites it in an instruction.
+            if i > n and keys[i - n - 1] == code and f" {code} {' '.join(row.title)} {code} " not in paper:
+                claims.setdefault(x, []).append(None)
+                continue
+            raw = _amount_tail(out, i - n, i)
+        elif (
+            keys[i + 1 : i + 1 + n] == row.title
+            and out.tcell[i] == out.tcell[i + n]
+            and keys[i + n + 1 : i + n + 2] != [code]
+        ):
+            raw = _amount_tail(out, i, i + n)
+            i += n
+        else:
+            if i >= len(row.caption) and keys[i - len(row.caption) : i] == row.caption:
+                claims.setdefault(x, []).append(None)
+            continue
+        copies = claims.setdefault(x, [])
+        # A transfer arrow separates two slots. Without it only a
+        # repeated amount is unambiguous. Bind the first amount in both.
+        transfer = rf"(?:\s+(?:[►▶◄◀]\s*[-–—+−=]?\s*{amount}|[–—]\s*\1))?" if row.transfer else ""
+        pos = i + 1
+        if entry := re.fullmatch(
+            rf"(?:[+=]\s*)?:?\s*({amount}){transfer}(?:\s+|\s*\+?\s*[•·]\s*|\s*\+\s+)(\d{{1,3}})", raw
+        ):
+            value, line = entry[1], entry[2]
+        elif lead := re.fullmatch(rf"[ =•·+]*(\d{{1,3}})\s*:\s*\+?\s*({amount})", raw):
+            line, value = lead[1], lead[2]
+            pos += 1
+        elif blank := re.fullmatch(r"[+\s=•·]*(?:\[_{2,}\][+\s=•·]*)?(\d{1,3})[ :+]*", raw):
+            line, value = blank[1], ""
+        elif echo := re.fullmatch(rf"[ =]*({amount})[ |]*", raw):
+            # A summary can confirm a numbered row but cannot establish it.
+            copies.append(echo[1])
+            continue
+        else:
+            copies.append(None)
+            continue
+        value = "" if value.startswith("[") else value
+        if line != row.number:
+            complete[x] = None
+            copies.append(None)
+            continue
+        complete[x] = Reading(list(range(pos, pos + len(word_keys(value)))), value)
+        copies.append(value)
+    for x, reading in complete.items():
+        copies = claims[x]
+        if reading and (len(copies) < seen[x] or any(c != reading.text for c in copies)):
+            complete[x] = None
+    return complete
+
+
 def _inline_numbered_amounts(ref: Reference, out: Out, ids: Counter[str]) -> Readings:
     """Bind a flattened amount row by its exact caption, field code and line number.
 
@@ -4822,8 +4921,10 @@ def _inline_numbered_amounts(ref: Reference, out: Out, ids: Counter[str]) -> Rea
     direct: dict[str, tuple[int, list[str]]] = {}
     carry_rows: set[int] = set()
     headings: dict[tuple[str, ...], tuple[int, str, str]] = {}
+    source: dict[str, _NumberedRow] = {}
+    margins = re.findall(r"(?m)\b(\d{4,5})\b([^\w\n]+)(\d{1,3})[ \t]*$", ref.page_text)
     for x, it in ref.unpositioned:
-        if it.kind != "text" or it.ctx:
+        if it.kind != "text":
             continue
         m = re.fullmatch(r"([0-9]{1,5}) +(?:\(([0-9]{1,3})\) +)?(.+)", it.label)
         if not m or ids[m[1]] != 1 or (m[2] and len(m[1]) < 4):
@@ -4832,9 +4933,20 @@ def _inline_numbered_amounts(ref: Reference, out: Out, ids: Counter[str]) -> Rea
         if not any(k.isalpha() for k in keys):
             continue
         code, line = (m[1], m[2] or "") if len(m[1]) >= 4 else ("", m[1])
+        # The unfilled paper establishes both endpoints of the answer.
+        # Keep printed qualifications (such as a limit) outside the slot.
+        for printed, signs, number in margins:
+            if code != printed or (line and line != number):
+                continue
+            before, sep, _ = ref.printed_words.partition(f" {code} {number} ")
+            start = (before + " ").rfind(" " + " ".join(keys) + " ")
+            if sep and start >= 0:
+                source[code] = _NumberedRow(x, number, before[start:].split(), keys, bool(re.search("[►▶◄◀]", signs)))
+        if it.ctx:
+            continue
         direct[m[1]] = (x, it.label_words)
         if code:
-            keys.append(code)
+            keys = [*keys, code]
         slots.setdefault(keys[0], []).append((x, keys, line))
         # A carry-forward caption can end with the ID of its source.
         # Its own margin number, not that source code, identifies the row.
@@ -4855,7 +4967,7 @@ def _inline_numbered_amounts(ref: Reference, out: Out, ids: Counter[str]) -> Rea
             if len(keys) >= 3:
                 headings[tuple(keys[:-1])] = (x, code, line)
             slots.setdefault(line, []).append((x, [line, *keys], ""))
-    if not slots:
+    if not slots and not source:
         return {}
 
     formula_rows = {x for x in carry_rows if ref.items[x].label.endswith(")")}
@@ -5081,6 +5193,8 @@ def _inline_numbered_amounts(ref: Reference, out: Out, ids: Counter[str]) -> Rea
         # One inline row may also match after splitting at its colon.
         if x not in final or rd != final[x]:
             final[x] = rd if not seen[x] else None
+    if source:
+        final.update(_printed_amount_rows(out, source, seen, ref.printed_words))
     return final
 
 
