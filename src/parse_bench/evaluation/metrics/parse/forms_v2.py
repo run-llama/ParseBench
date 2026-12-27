@@ -1158,10 +1158,15 @@ class _CaptionSearch:
         out = self.out
         tree = _Fenwick(len(out.toks))
         points: list[tuple[Occ, int]] = []
+        spellings = Counter(s.casefold() for s in {it.label for it in self.ref.items})
         for it, hits in zip(self.ref.items, self.per_item, strict=True):
             if not hits:
                 continue
             weight = sum(_weight(k) for k in it.label_words)
+            # Where two printed captions differ only in case, use their
+            # original spelling to break ties between equally good chains.
+            if len(hits) > 1 and spellings[it.label.casefold()] > 1:
+                hits = sorted(hits, key=lambda o: out.span(o.tokens) != self.ref.items[o.item].label.rstrip(" :："))
             # Delay insertion so a chain uses at most one hit per caption.
             batch = []
             for o in hits:
@@ -2753,6 +2758,7 @@ def _segmented_answer(it: Item, out: Out, o: Occ, stop: list[bool], owned: set[i
 
 
 def read_slot(
+    ref: Reference,
     out: Out,
     occ: Occ,
     stop: list[bool],
@@ -2768,7 +2774,7 @@ def read_slot(
     table grid gives to other reference items, never read as this caption's neighbour; ``neighbours``: the
     reference itself has another field right of / below this caption's cell; ``ids_at``: printed id of the
     caption located at a token, which is not part of the value before it: ``Name: Ana  **b Date**: ...``)."""
-    args = (out, occ, stop, owned, neighbours, ids_at, marker_slot, values)
+    args = (ref, out, occ, stop, owned, neighbours, ids_at, marker_slot, values)
     owned = owned or set()
     cell = out.tcell[occ.end]
     c = out.cells[cell]
@@ -2778,7 +2784,7 @@ def read_slot(
     if marker_slot and (_MARK_BEFORE_PAREN.search(before) or _BLANK_MARK.search(inner)):
         # "[___] (Name of Principal) Corporate (Seal)", "Hourly $ [___] per hour 40 hours per week": a marker
         # before the bracketed caption or between the caption's words may be its slot
-        return [Reading([], ""), *read_slot(out, occ, stop, owned, neighbours, ids_at, False, values)]
+        return [Reading([], ""), *read_slot(ref, out, occ, stop, owned, neighbours, ids_at, False, values)]
     run = _run(out, occ.end + 1, stop, cell)
     run = _skip_label_tail(out, cell, after, run)
     run = _drop_footnote_mark(out, cell, run)
@@ -2892,6 +2898,15 @@ def read_slot(
         for i, t in enumerate(run[:2]):
             nxt = out.toks[t + 1].start if t + 1 <= c.last else len(c.text)
             if _CODE_BLANK.match(c.text[out.toks[t].end : nxt]):
+                # A two-word prompt can also be an answer followed by a
+                # different field ("Morgan Date: ___"). Require evidence
+                # for the whole prompt before treating it as a box code.
+                if i:
+                    prefix = out.span(run[:2])
+                    printed = f" {' '.join(out.keys(run[:2]))} " in ref.printed_words
+                    code = _DIGIT.search(prefix) or (not ref.page_text and out.span([t]).isupper())
+                    if "]" in prefix or not (printed or code):
+                        break
                 cands.append(Reading(run[i + 1 :], out.span(run[i + 1 :]), after_blank=True))
                 break
         cands += _right_of_prose(out, occ, run, stop, owned, neighbours, ids_at)
@@ -9367,7 +9382,7 @@ class _FieldBindings:
         ref, out, occ, stop = self.layout.ref, self.layout.out, self.layout.occ, self.layout.stop
         tables = self.tables
         readings = read_slot(
-            out, o, stop, tables.owned, tables.ref_neighbours.get(x, (False, False)), tables.ids_at, values=values
+            ref, out, o, stop, tables.owned, tables.ref_neighbours.get(x, (False, False)), tables.ids_at, values=values
         )
         # Within a digit mask an inserted check belongs to this date,
         # even if a separate checkbox question follows on the same line.
@@ -9854,7 +9869,7 @@ class _TextEvaluation:
             readings = [
                 rd
                 for rd in read_slot(
-                    out, ao, stop, tables.owned, (False, False), tables.ids_at, values=self.checks.values
+                    ref, out, ao, stop, tables.owned, (False, False), tables.ids_at, values=self.checks.values
                 )
                 if compare_value(
                     it.value,
@@ -9947,7 +9962,7 @@ class _TextEvaluation:
                 readings = self._section_readings(x, it)
             self._assess(x, it, o, readings)
         self._resolve_answers()
-        credited_twins = self._resolve_overlap()
+        self._resolve_overlap()
         # a date written as one field on one side and as day / month / year parts on the other: either is right
         date_ok, part_lines = _split_dates(
             ref,
@@ -9965,7 +9980,7 @@ class _TextEvaluation:
             for field_state in self.states:
                 if field_state["item"] in date_ok:
                     field_state.update(verdict="ok", kind="")
-        return date_ok | credited_twins, part_lines
+        return date_ok, part_lines
 
     def _assess(self, x: int, it: Item, o: Occ | None, readings: list[Reading]) -> None:
         ref, out, occ, used, stop = (
@@ -10006,7 +10021,9 @@ class _TextEvaluation:
                     x,
                     it,
                     c,
-                    read_slot(out, c, stop, tables.owned, (False, False), tables.ids_at, values=self.checks.values),
+                    read_slot(
+                        ref, out, c, stop, tables.owned, (False, False), tables.ids_at, values=self.checks.values
+                    ),
                 )
                 for c in _copies(ref, out, x, o, used, occ)
                 if out.tcell[c.start] < fields.copy_bounds.get(x, len(out.cells))
@@ -10085,7 +10102,7 @@ class _TextEvaluation:
                     state.update(reading=rd.text, verdict=v.cls, kind=v.kind)
                 break
 
-    def _resolve_overlap(self) -> set[int]:
+    def _resolve_overlap(self) -> None:
         """Count a response once when a blank field has also read another field's answer."""
         out, occ, items, fields = self.layout.out, self.layout.occ, self.layout.ref.items, self.fields
         charged_items = {e.item for e in self.events}
@@ -10135,11 +10152,11 @@ class _TextEvaluation:
                 self.ok_toks[twin[0]] = set()
                 charged_items.discard(twin[0])
                 credited_twins.add(twin[0])
-                for field_state in self.states:
-                    if field_state["item"] == twin[0]:
-                        field_state.update(reading=items[twin[0]].value, verdict="ok", kind="")
-        self.events[:] = [e for e in self.events if e.item not in credited_twins]
-        return credited_twins
+        # The page gets content credit for a shared caption, but looking
+        # up the expected value cannot establish which field supplied it.
+        if credited_twins:
+            self.events[:] = [e for e in self.events if e.item not in credited_twins]
+            self.states[:] = [state for state in self.states if state["item"] not in credited_twins]
 
 
 def _check_identifiers(layout: _Layout, events: list[Event]) -> int:
@@ -10508,7 +10525,7 @@ def _split_dates(
         head = group[0] - 1
         ho = occ[head] if head >= 0 and items[head].kind == "anchor" else None
         cands = [rd for x in group for rd in readings.get(x, [])]
-        cands += read_slot(out, ho, stop) if ho is not None else []
+        cands += read_slot(ref, out, ho, stop) if ho is not None else []
         candidate_keys = [[out.toks[t].key for t in rd.toks if not out.toks[t].box] for rd in cands]
         if not parts:
             # A month can be written in words. Only blank readings or printed

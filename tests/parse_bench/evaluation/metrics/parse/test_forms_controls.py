@@ -377,3 +377,47 @@ def test_a_numbered_prompt_cannot_reuse_the_response_below_the_previous_instruct
     assert score_forms(ref, row.format("AB123", "UV894")).field_accuracy == 1
     assert score_forms(ref, row.format("UV894", "AB123")).field_accuracy == 0
     assert score_forms(ref, "AB123\n1. File code\nUV894\n2. Desk code").field_accuracy == 1
+
+
+def test_zero_opacity_cannot_supply_a_missing_answer() -> None:
+    ref = Reference([Item("text", "Room", "B42")], [], "rules")
+    line = 'Room: <input type="text" style="opacity: {}; width: 3em" value="B42">'
+    assert score_forms(ref, line.format("0.5 !important")).score == 1
+    for hidden in ("0 !important", ".0", "0%"):
+        assert score_forms(ref, line.format(hidden)).score < 1
+
+
+def test_a_repeated_prompt_cannot_be_located_by_looking_up_the_expected_value() -> None:
+    for towns in (("Leeds", "York"), ("York", "Leeds")):
+        ref = Reference([Item("text", "Town", v) for v in (None, *towns)], [], "rules")
+        result = score_forms(ref, "Town: Leeds")
+        assert result.field_accuracy == 0
+        assert result.field_matches[towns.index("Leeds") + 1] is None
+        complete = score_forms(ref, f"Town: [___]\nTown: {towns[0]}\nTown: {towns[1]}")
+        assert complete.field_accuracy == 1
+
+
+def test_a_second_blank_label_cannot_erase_the_answer_before_it() -> None:
+    for label, kind in (("Name", "text"), ("Signature", "sig")):
+        ref = Reference([Item(kind, label)], [], "rules", page_text=f"{label} Date")
+        assert score_forms(ref, f"{label}: [___] Date: [___]").score == 1
+        for answer in ("Morgan", "[Signed]"):
+            assert score_forms(ref, f"{label}: {answer} Date: [___]").score < 1
+
+
+def test_repeated_signature_ties_follow_the_spelling_on_each_printed_line() -> None:
+    ref = Reference(
+        [
+            Item("sig", "Approval", state=False, ctx="Parent"),
+            Item("text", "Identification code", "4321"),
+            Item("sig", "APPROVAL", state=False, ctx="Student"),
+        ],
+        [],
+        "rules",
+        page_text="Approval Identification code APPROVAL Date",
+    )
+    for owner in (0, 2):
+        lines = [ref.items[i].label + (": [Signed]" if i == owner else ": [___]") for i in (0, 2)]
+        for pair in (lines, lines[::-1]):
+            result = score_forms(ref, "Identification code: 4321\n" + "\n".join(pair))
+            assert [(e.item, e.kind) for e in result.events if e.charged] == [(owner, "signature invented")]

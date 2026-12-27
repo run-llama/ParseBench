@@ -186,7 +186,9 @@ _CONTROL = _rx(_INPUT.pattern + r"|<empty[ \t]*/?>(?:</empty>)?|\[[ \t]*_{2,}[ \
 _TEXT_CONTROL = _rx(r'<input type="text" value="([^"<>]*)">')
 _SLOT = _rx(_TEXT_CONTROL.pattern + r"|\[___\]")
 _HIDDEN_STYLE = _rx(
-    r"\b(?:display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse)|opacity\s*:\s*0(?:\.0*)?\s*(?:;|$))", re.I
+    r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse)|opacity\s*:\s*(?:0+(?:\.0*)?|\.0+)%?)"
+    r"\s*(?:!\s*important\s*)?(?:;|$)",
+    re.I,
 )
 _TEXT_WRAPPER = _rx(r"</?(?:p|span|div|li|i|em|b|u|strong|sup)>", re.IGNORECASE)
 _ESCAPE = _rx(r"\\([!-/:-@\[-`{-~])")
@@ -250,9 +252,14 @@ def _boxed_currency(text: str) -> str:
     m = re.search(r"[$€£¥]([ \t\d.+,•·−\[\]_-]+)$", text.rstrip())
     if not m:
         return text
-    # Require individual digits throughout. Joining arbitrary groups
-    # here could turn a field number and an amount into a new amount.
-    body = re.sub(r"\[[ \t]*(\d?)[ \t]*\]", r" \1 ", m[1].replace(_BLANK, " ")).strip()
+    # Some transcripts put the printed outline before every bare digit.
+    # An unpaired empty box is padding only before the number starts.
+    body = m[1]
+    marked, count = re.subn(r"\[___\]\s*([+−-]?\s*\d)", r" \1 ", body)
+    if count and count == sum(ch.isdigit() for ch in body):
+        body = marked
+    body = re.sub(r"^\s*([+−-]?)(?:\s*\[(?:___|[ \t]*)\])+", r"\1", body)
+    body = re.sub(r"\[[ \t]*(\d)[ \t]*\]", r" \1 ", body).strip()
     if not re.fullmatch(r"[+−-]?\s*\d(?:\s+\d)*\s*[.,·•]\s*\d\s+\d", body):
         return text
     whole, cents = re.split(r"[.,·•]", "".join(body.split()))

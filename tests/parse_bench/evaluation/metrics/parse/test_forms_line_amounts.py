@@ -610,3 +610,12 @@ def test_boxed_amount_after_a_numbered_caption_keeps_the_first_digit_and_the_dec
     assert ref
     assert score_forms(ref, table).score == 1
     assert score_forms(ref, table.replace("[1]", "[2]")).score < 1
+
+
+def test_leading_currency_padding_cannot_hide_a_missing_digit_in_the_amount() -> None:
+    ref = reference_from_rules([{"type": "form_field", "label": "Fee", "value_type": "text", "value": "12"}])
+    assert ref
+    assert score_forms(ref, "Fee: £ [___] [1] [2] . [0] [0]").score == 1
+    for amount in ("[1] [___] [2] . [0] [0]", "[1] [2] . [0] <empty> [0]", "[1] [2] . [0] [0] [___]"):
+        result = score_forms(ref, "Fee: £ " + amount)
+        assert result.score < 1 and result.field_accuracy == 0

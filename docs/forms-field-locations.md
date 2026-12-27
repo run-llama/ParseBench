@@ -134,6 +134,10 @@ give 2/4. The value is `None` when there are no scored fields. To pool pages,
 sum the three counts in `result.metadata()["field_counts"]` across pages,
 then divide the total matched count by the sum of all three totals.
 
+If several fields share a caption, one occurrence of the expected value
+can preserve page credit. It stays unverified for an individual field
+when the expected value alone determined the assignment.
+
 The published `result.score` still uses severity, coverage and grouping.
 A repeated omission can count once toward a severity limit while leaving
 several field errors. Extra fields, dropped printed IDs and table structure
