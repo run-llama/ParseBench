@@ -616,6 +616,11 @@ def test_leading_currency_padding_cannot_hide_a_missing_digit_in_the_amount() ->
     ref = reference_from_rules([{"type": "form_field", "label": "Fee", "value_type": "text", "value": "12"}])
     assert ref
     assert score_forms(ref, "Fee: £ [___] [1] [2] . [0] [0]").score == 1
+    # An outline may precede every printed symbol, including the decimal point.
+    marked = "Fee: £ [___] 1 [___] 2 [___] · [___] 0 [___] 0"
+    assert score_forms(ref, marked).score == 1
+    for wrong in (marked.replace("2", "3"), marked.replace("·", "[___] ·"), marked.replace("2", "")):
+        assert score_forms(ref, wrong).score < 1
     for amount in ("[1] [___] [2] . [0] [0]", "[1] [2] . [0] <empty> [0]", "[1] [2] . [0] [0] [___]"):
         result = score_forms(ref, "Fee: £ " + amount)
         assert result.score < 1 and result.field_accuracy == 0

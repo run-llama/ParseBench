@@ -255,10 +255,10 @@ def _boxed_currency(text: str) -> str:
     # Some transcripts put the printed outline before every bare digit.
     # An unpaired empty box is padding only before the number starts.
     body = m[1]
-    marked, count = re.subn(r"\[___\]\s*([+−-]?\s*\d)", r" \1 ", body)
+    marked, count = re.subn(r"\[___\]\s*((?:[+−-]\s*)?\d)", r" \1 ", body)
     if count and count == sum(ch.isdigit() for ch in body):
-        body = marked
-    body = re.sub(r"^\s*([+−-]?)(?:\s*\[(?:___|[ \t]*)\])+", r"\1", body)
+        body = re.sub(r"\[___\]\s*([.,·•])", r" \1 ", marked)
+    body = re.sub(r"^([+−-]?)(?:\s*\[(?:___|[ \t]*)\])+", r"\1", body.lstrip())
     body = re.sub(r"\[[ \t]*(\d)[ \t]*\]", r" \1 ", body).strip()
     if not re.fullmatch(r"[+−-]?\s*\d(?:\s+\d)*\s*[.,·•]\s*\d\s+\d", body):
         return text
