@@ -41,13 +41,21 @@ answer and gives the second field someone else's value. Removing the second
 row breaks the evidence for the ordinal positions. Writing Casey into its
 empty first cell costs credit for that field alone.
 
-A numbered amount can have two printed identifiers. For example, a row
-reading “Allowed expenses 81100 + 32.89 • 16” assigns 32.89 to field
-81100 on line 16. The printed page establishes the caption, any spending
-limit and both identifiers. Emphasis, a line break and a split across
-cells preserve that evidence. The code, amount and margin must share a
-table row. A second copy with a different value or margin conflicts with
-the first. A blank slot between the identifiers differs from a zero.
+A numbered amount can have two printed identifiers. The row
+“Allowed expenses 81100 + 32.89 • 16” assigns 32.89 to field 81100 on
+line 16. The printed page establishes the caption, any spending limit
+and both identifiers. Emphasis and a split across cells preserve that
+evidence. The code, amount and margin must share a table row.
+
+A table can omit the margin when the full prompt and field code identify
+one local answer. An implicit blank needs its own cell. A missing cell,
+a competing answer column or a row of numbers continuing below can make
+the assignment ambiguous. A printed zero is an answer.
+
+An arrow between two boxes separates their answers. A rule for the
+destination must identify both its own line and the source code. Changing
+one amount leaves the other box intact. Check a separately labelled copy
+against its own box, including when a copy contradicts the first entry.
 
 ## Choosing the evidence
 
