@@ -1986,11 +1986,9 @@ def _repair_question_options(
             for x, q in chosen.items():
                 trial[x] = q
             trial_used = _caption_mask(out, trial)
-            elements = _box_elements(out, trial, ref)
-            glyphs = [
-                find_glyph(out, q, elements, [False] * len(out.toks), trial_used, len(items[x].label_words))
-                for x, q in chosen.items()
-            ]
+            boxes = _BoxLayout(out, trial, ref, trial_used)
+            unclaimed = [False] * len(out.toks)
+            glyphs = [find_glyph(out, q, boxes, unclaimed, len(items[x].label_words)) for x, q in chosen.items()]
             observed = [g for g in glyphs if g >= 0]
             if len(set(observed)) != len(observed):
                 continue
@@ -3503,11 +3501,12 @@ def _binary_details(ref: Reference, out: Out, occ: list[Occ | None]) -> dict[int
         if out.cells[start].words != first.label_words or out.cells[rest[0]].words != second.label_words:
             continue
         cell = rest[1]
-        if out.cells[cell].word_tokens and not any(
-            t.box for t in out.toks[out.cells[cell].first : out.cells[cell].last + 1]
-        ):
+        if out.cells[cell].word_tokens and not out.cells[cell].marks:
             result[x] = Reading(out.cells[cell].word_tokens, out.cells[cell].text.strip())
     return result
+
+
+_BINARY_LABELS = ({"yes", "no"}, {"ja", "nein"})
 
 
 def _stacked_binary_marks(ref: Reference, out: Out, occ: list[Occ | None]) -> dict[int, int]:
@@ -3524,7 +3523,7 @@ def _stacked_binary_marks(ref: Reference, out: Out, occ: list[Occ | None]) -> di
         a, b = occ[x], occ[x + 1]
         if not a or not b or a.start < 1 or a.start != a.end or b.start != b.end:
             continue
-        if {out.toks[a.start].key, out.toks[b.start].key} not in ({"yes", "no"}, {"ja", "nein"}):
+        if {out.toks[a.start].key, out.toks[b.start].key} not in _BINARY_LABELS:
             continue
         if _span_keys(out, a) != it.label_words or _span_keys(out, b) != nxt.label_words:
             continue
@@ -3630,13 +3629,7 @@ def _stacked_binary_marks(ref: Reference, out: Out, occ: list[Occ | None]) -> di
                 and left.first == a.start - 1
                 and left.last == a.end + 1
                 and right.first == right.last
-                and sum(
-                    bool(tok.box)
-                    for ci in out.row_of(left)
-                    if ci >= 0
-                    for tok in out.toks[out.cells[ci].first : out.cells[ci].last + 1]
-                )
-                == 2
+                and sum(len(out.cells[ci].marks) for ci in out.row_of(left) if ci >= 0) == 2
             ):
                 marks[x], marks[x + 1] = left.first, left.last
         if a.start < 2 or a.end + 1 != b.start:
@@ -3659,31 +3652,59 @@ def _stacked_binary_marks(ref: Reference, out: Out, occ: list[Occ | None]) -> di
     return marks
 
 
-def _box_elements(out: Out, occ: list[Occ | None], ref: Reference) -> dict[int, list[tuple[int, int, int]]]:
-    """Per cell: (position, 0 = glyph / 1 = option label, item or -1), in reading order."""
-    el: dict[int, list[tuple[int, int, int]]] = {}
-    for j, t in enumerate(out.toks):
-        if t.box:
-            el.setdefault(out.tcell[j], []).append((j, 0, -1))
-    for x, o in enumerate(occ):
-        if o is not None and ref.items[x].kind == "box":
-            el.setdefault(out.tcell[o.start], []).append((o.start, 1, x))
-    for v in el.values():
-        v.sort()
-    return el
+_BoxElements = list[tuple[int, bool]]  # (token position, is option label), in reading order
+
+
+class _BoxLayout:
+    """Option labels and marks in one candidate assignment, before any claims."""
+
+    def __init__(self, out: Out, occ: list[Occ | None], ref: Reference, used: list[bool]) -> None:
+        self.used = used
+        self.cells: dict[int, _BoxElements] = {
+            ci: [(j, False) for j in c.marks] for ci, c in enumerate(out.cells) if c.marks
+        }
+        rows = set()
+        for x, o in enumerate(occ):
+            if o is not None and ref.items[x].kind == "box":
+                self.cells.setdefault(out.tcell[o.start], []).append((o.start, True))
+                c = out.token_cell(o.start)
+                if c.table >= 0:
+                    rows.add((c.table, c.row))
+        for elements in self.cells.values():
+            elements.sort()
+
+        # Only rows with at least two pairs in distinct physical cells
+        # can establish the direction for a mark in a separate cell.
+        self.row_marks: dict[int, int] = {}
+        for table, row in rows:
+            slots = [self.cells[ci] for ci in out.grids[table][row] if ci in self.cells]
+            if len(slots) >= 4 and all(len(slot) == 1 for slot in slots):
+                elements = [slot[0] for slot in slots]
+                self.row_marks.update(self.pairs(elements, trailing=elements[0][1]))
+
+    def pairs(self, elements: _BoxElements, *, trailing: bool) -> dict[int, int]:
+        """Every pair must follow the same direction with no intervening answer."""
+        if len(elements) % 2:
+            return {}
+        left, right = elements[::2], elements[1::2]
+        labels, marks = (left, right) if trailing else (right, left)
+        pairs = {}
+        for (start, first_is_label), (mark, second_is_label) in zip(labels, marks, strict=True):
+            if not first_is_label or second_is_label:
+                return {}
+            adjacent = all(self.used[start:mark]) if trailing else mark + 1 == start
+            if not adjacent:
+                return {}
+            pairs[start] = mark
+        return pairs
 
 
 def _only_glyphs(out: Out, cell: int) -> list[int]:
     c = out.cells[cell]
-    if c.last < c.first:
-        return []
-    span = list(c.tokens)
-    return span if all(out.toks[t].box for t in span) else []
+    return [] if c.word_tokens else c.marks
 
 
-def find_glyph(
-    out: Out, o: Occ, el: dict[int, list[tuple[int, int, int]]], claimed: list[bool], used: list[bool], words: int
-) -> int:
+def find_glyph(out: Out, o: Occ, layout: _BoxLayout, claimed: Sequence[bool], words: int) -> int:
     """The box token that belongs to the option label at ``o`` (-1 = none; ``words``: the label's word count)."""
     cell = out.tcell[o.start]
     c = out.cells[cell]
@@ -3693,37 +3714,11 @@ def find_glyph(
         surrounding = [*range(c.first, o.start), *range(o.end + 1, c.last + 1)]
         if {out.toks[j].box for j in surrounding} == {1, 2}:
             return -1
-    if c.table >= 0:
-        row_cells = list(dict.fromkeys(out.row_of(c)))
-        row_elements = sorted(e for ci in row_cells if ci >= 0 for e in el.get(ci, []))
-        kinds = [e[1] for e in row_elements]
-        adjacent_pairs = True
-        for i in range(0, len(row_elements) - 1, 2):
-            pair = row_elements[i : i + 2]
-            if {e[1] for e in pair} != {0, 1}:
-                adjacent_pairs = False
-                break
-            label = next(e for e in pair if e[1] == 1)
-            glyph = next(e for e in pair if e[1] == 0)
-            adjacent_pairs &= (
-                all(used[t] for t in range(label[0], glyph[0])) if label[0] < glyph[0] else glyph[0] + 1 == label[0]
-            )
-        if (
-            len(kinds) >= 4
-            and len(kinds) % 2 == 0
-            and words <= 4
-            and len({out.tcell[e[0]] for e in row_elements}) == len(row_elements)
-            and adjacent_pairs
-            and kinds in ([1, 0] * (len(kinds) // 2), [0, 1] * (len(kinds) // 2))
-        ):
-            for i in range(0, len(row_elements), 2):
-                pair = row_elements[i : i + 2]
-                label = next(e for e in pair if e[1] == 1)
-                mark_index = next(e[0] for e in pair if e[1] == 0)
-                if label[0] == o.start and not claimed[mark_index]:
-                    return mark_index
-    elems = el.get(cell, [])
-    trailing = bool(elems) and elems[0][1] == 1 and elems[-1][1] == 0
+    if words <= 4 and (mark := layout.row_marks.get(o.start)) is not None and not claimed[mark]:
+        return mark
+    used = layout.used
+    elems = layout.cells.get(cell, [])
+    trailing = bool(elems) and elems[0][1] and not elems[-1][1]
     # An earlier digit mask can precede a separate "caption: A ☐ B ☐"
     # group. The colon anchors the first option even if the second mark is missing.
     if not trailing and c.table < 0 and len(elems) >= 4 and words == 1:
@@ -3734,19 +3729,14 @@ def find_glyph(
             and o.start in (first, first + 2)
             and not out.toks[first - 1].box
             and c.text[out.toks[first - 1].end : out.toks[first].start].strip() == ":"
-            and [(j, k) for j, k, _ in elems[-size:]]
-            == [(first, 1), (first + 1, 0), (first + 2, 1), (first + 3, 0)][:size]
+            and elems[-size:] == [(first + j, j % 2 == 0) for j in range(size)]
         ):
             return o.start + 1 if o.start < c.last and not claimed[o.start + 1] else -1
     # Sparse rules may annotate only No in "Yes ☐ No ☒". Both printed
-    # captions establish direction even when the first is absent from el.
+    # captions establish direction even when the first has no rule.
     if c.table < 0 and c.last == c.first + 3 and o.start == o.end == c.first + 2:
         first_label, first_mark, second_label, second_mark = out.toks[c.first : c.last + 1]
-        if (
-            first_mark.box
-            and second_mark.box
-            and {first_label.key, second_label.key} in ({"yes", "no"}, {"ja", "nein"})
-        ):
+        if first_mark.box and second_mark.box and {first_label.key, second_label.key} in _BINARY_LABELS:
             return o.end + 1 if not claimed[o.end + 1] else -1
     # “Insert ☒ in the box ☐” includes a printed example before the answer.
     # Require the entire instruction and its own terminal mark in this cell.
@@ -3756,35 +3746,29 @@ def find_glyph(
             return c.last if not claimed[c.last] else -1
     # A printed example can introduce a list, e.g. “☒ the appropriate box
     # ... Books ✓ Music ☐ Both ☐”. Require complete label/mark pairs.
-    if not trailing and len(elems) >= 5 and len(elems) % 2 and elems[0][1] == 0 and elems[-1][0] == c.last:
+    if not trailing and len(elems) >= 5 and not elems[0][1] and elems[-1][0] == c.last:
         first = elems[0][0]
         prompt = out.token_keys[first + 1 : elems[1][0]]
         if prompt[:3] == ["the", "appropriate", "box"] or prompt == ["in", "the", "appropriate", "box"]:
-            trailing = all(
-                label[1] == 1 and glyph[1] == 0 and all(used[label[0] : glyph[0]])
-                for label, glyph in zip(elems[1::2], elems[2::2], strict=True)
-            )
+            trailing = bool(layout.pairs(elems[1:], trailing=True))
 
-    def scan(step: int) -> int:
-        k = o.start - 1 if step < 0 else o.end + 1
-        gap = 0
-        while out.cells[cell].first <= k <= out.cells[cell].last:
-            t = out.toks[k]
-            if t.box:
-                return k if not claimed[k] else -1
-            if used[k]:
-                return -1
-            gap += 1
-            if gap > GLYPH_GAP:
-                return -1
-            k += step
-        return -1
-
-    g = scan(1 if trailing else -1)  # one direction per cell: [x] Yes [ ] No, or Yes [x] No [ ]
-    if g >= 0:
+    # Only the nearest mark in the established direction is eligible.
+    # A claim, another caption or a long gap blocks that side of the line.
+    step = 1 if trailing else -1
+    edge = o.end if trailing else o.start
+    for distance in range(1, GLYPH_GAP + 2):
+        g = edge + distance * step
+        if not c.first <= g <= c.last:
+            break
+        if not out.toks[g].box:
+            if used[g]:
+                break
+            continue
+        if claimed[g]:
+            break
         # In a line of leading (or trailing) marks, two conflicting
         # adjacent glyphs cannot both supply the same option.
-        other = g + 1 if trailing else g - 1
+        other = g + step
         if (
             c.first <= other <= c.last
             and (
@@ -3795,7 +3779,7 @@ def find_glyph(
                     and o.start == o.end
                     and g + 1 == o.start
                     and out.toks[o.start].key in {"yes", "no"}
-                    and sum(1 for _, kind, _ in elems if kind == 1) == 2
+                    and sum(is_label for _, is_label in elems) == 2
                 )
             )
             and not claimed[other]
@@ -3803,36 +3787,28 @@ def find_glyph(
         ):
             return -1
         return g
-    # a box alone in the previous / next line or table cell
-    c = out.cells[cell]
-    before_free = all(not used[t] and not out.toks[t].box for t in range(c.first, o.start))
-    after_free = all(not used[t] and not out.toks[t].box for t in range(o.end + 1, c.last + 1))
-    neighbours: list[tuple[int, bool]] = []
-    if c.table >= 0:
-        neighbours = [
-            (out.cell_at(c.table, c.row, c.col - 1), True),
-            (out.cell_at(c.table, c.row, c.col + 1), False),
-        ]
-    else:
-        p = cell - 1
-        while p >= 0 and out.cells[p].table < 0 and out.cells[p].last < out.cells[p].first:
-            p -= 1
-        nxt = cell + 1
-        while nxt < len(out.cells) and out.cells[nxt].table < 0 and out.cells[nxt].last < out.cells[nxt].first:
-            nxt += 1
-        neighbours = [
-            (p if p >= 0 and out.cells[p].table < 0 else -1, True),
-            (nxt if nxt < len(out.cells) and out.cells[nxt].table < 0 else -1, False),
-        ]
-    for nb, is_before in neighbours:
-        if nb < 0 or (is_before and not before_free) or (not is_before and not after_free):
+    # Detached marks may be on either side. Outside tables, skip
+    # empty lines but stop at a table boundary in either direction.
+    for step in (-1, 1):
+        gap = range(c.first, o.start) if step < 0 else range(o.end + 1, c.last + 1)
+        if any(used[t] or out.toks[t].box for t in gap):
             continue
+        if c.table >= 0:
+            nb = out.cell_at(c.table, c.row, c.col + step)
+            if nb < 0:
+                continue
+        else:
+            nb = cell + step
+            while 0 <= nb < len(out.cells) and out.cells[nb].table < 0 and not out.cells[nb].tokens:
+                nb += step
+            if not 0 <= nb < len(out.cells) or out.cells[nb].table >= 0:
+                continue
         gl = _only_glyphs(out, nb)
         if gl:
-            g = gl[-1] if is_before else gl[0]
+            g = gl[-1] if step < 0 else gl[0]
             # Adjacent detached marks on separate lines are competing answers.
             if out.split_binary and c.table < 0 and len(gl) == 1:
-                other = g - 1 if is_before else g + 1
+                other = g + step
                 if 0 <= other < len(out.toks) and out.toks[other].box and _only_glyphs(out, out.tcell[other]):
                     continue
             # A lone tick between two unmarked option lines can lead
@@ -3844,8 +3820,8 @@ def find_glyph(
                 if (
                     before.table < 0
                     and after.table < 0
-                    and {out.toks[before.first].key, out.toks[after.first].key} in ({"yes", "no"}, {"ja", "nein"})
-                    and all(len(el.get(j, [])) == 1 and el[j][0][:2] == (out.cells[j].first, 1) for j in (left, right))
+                    and {out.toks[before.first].key, out.toks[after.first].key} in _BINARY_LABELS
+                    and all(layout.cells.get(j) == [(out.cells[j].first, True)] for j in (left, right))
                     and not (before.first and out.toks[before.first - 1].box)
                     and not (after.last + 1 < len(out.toks) and out.toks[after.last + 1].box)
                 ):
@@ -6538,7 +6514,7 @@ def _column_option_marks(ref: Reference, out: Out) -> dict[int, int]:
         stubs = [col for col, key in zip(heads, owners, strict=True) if key not in rules]
         if len(stubs) != 1 or len(heads) < 3 or len(set(owners)) != len(heads):
             continue
-        if not any(out.toks[t].box for row in grid[1:] for ci in row if ci >= 0 for t in out.cells[ci].tokens):
+        if not any(out.cells[ci].marks for row in grid[1:] for ci in row if ci >= 0):
             continue
         grid_hits: list[tuple[int, int]] = []
         for row in grid[1:]:
@@ -8539,7 +8515,7 @@ def _rule_table_slots(ref: Reference, out: Out) -> tuple[dict[int, int], set[int
                     if target < 0:
                         continue
                     cell = out.cells[target]
-                    if sum(bool(out.toks[t].box) for t in cell.tokens) == 1:
+                    if len(cell.marks) == 1:
                         targets.add(target)
             if len(targets) == 1:
                 slots[x] = next(iter(targets))
@@ -8616,7 +8592,7 @@ def _rule_table_slots(ref: Reference, out: Out) -> tuple[dict[int, int], set[int
                 ]
                 if any(c.col >= target_cell.col for c in code_cells):
                     continue
-            if it.kind == "box" and sum(bool(out.toks[t].box) for t in target_cell.tokens) != 1:
+            if it.kind == "box" and len(target_cell.marks) != 1:
                 continue
             if words[0] != row_keys[0]:
                 # A lettered sub-row can inherit its numeric question ID from a
@@ -9033,7 +9009,7 @@ def _read_boxes(
     """
     ref, out, occ = layout.ref, layout.out, layout.occ
     items = ref.items
-    el = _box_elements(out, occ, ref)
+    boxes = _BoxLayout(out, occ, ref, layout.used)
     claimed = [False] * len(out.toks)
     for pos in code_marks:
         claimed[pos] = True
@@ -9087,7 +9063,7 @@ def _read_boxes(
             return claim(mark)
         if o is not None:
             located.add(x)
-            mark = find_glyph(out, o, el, claimed, layout.used, len(it.label_words))
+            mark = find_glyph(out, o, boxes, claimed, len(it.label_words))
             if mark >= 0:
                 return claim(mark)
             word = _state_word(out, o, layout.stop, it.group < 0)
