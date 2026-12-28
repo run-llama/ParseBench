@@ -350,7 +350,7 @@ def _candidates(
     cands.sort(key=lambda o: (-o.q, o.end - o.start, o.start))
     kept: list[Occ] = []
     for o in cands:
-        if all(o.end < k.start or o.start > k.end for k in kept):
+        if all(not o.overlaps(k) for k in kept):
             kept.append(o)
     kept.sort(key=lambda o: (o.start, o.end))
     out.candidates[caption] = [(o.start, o.end, o.q) for o in kept]
@@ -808,6 +808,15 @@ def _marked_captions(it: Item, out: Out, hits: list[Occ]) -> list[Occ]:
     return marked
 
 
+def _caption_mask(out: Out, occ: Sequence[Occ | None]) -> list[bool]:
+    """Mark each token covered by a caption, including both endpoints."""
+    used = [False] * len(out.toks)
+    for o in occ:
+        if o is not None:
+            used[o.start : o.end + 1] = [True] * len(o.tokens)
+    return used
+
+
 class _CaptionSearch:
     """Candidates by reference item. Token positions are inclusive.
 
@@ -1007,7 +1016,7 @@ class _CaptionSearch:
             if y == x or not other:
                 continue
             best = max(o.q for o in other)
-            if any(o.q >= best and o.start <= candidate.end and candidate.start <= o.end for o in other):
+            if any(o.q >= best and o.overlaps(candidate) for o in other):
                 return True
         return False
 
@@ -1211,14 +1220,11 @@ class _CaptionSearch:
             for end, point in batch:
                 tree.update(end, point)
         occ: list[Occ | None] = [None] * len(self.ref.items)
-        used = [False] * len(out.toks)
-        _, last = tree.query(len(used) - 1)
+        _, last = tree.query(len(out.toks) - 1)
         while last >= 0:
             o, last = points[last]
             occ[o.item] = o
-            for i in o.tokens:
-                used[i] = True
-        return occ, used
+        return occ, _caption_mask(out, occ)
 
     def fill_gaps(self, occ: list[Occ | None], used: list[bool]) -> None:
         """Recover captions from reordered blocks with unused tokens."""
@@ -1350,10 +1356,7 @@ class _CaptionSearch:
             if bounded_occ is not None and not self.within_section(x, bounded_occ, lo, hi):
                 occ[x] = None
         if self.bounds:
-            used[:] = [False] * len(out.toks)
-            for bounded_occ in occ:
-                if bounded_occ is not None:
-                    used[bounded_occ.start : bounded_occ.end + 1] = [True] * (bounded_occ.end - bounded_occ.start + 1)
+            used[:] = _caption_mask(out, occ)
         # A selected option can introduce its own write-in line. Share a
         # single exact caption only across the adjacent box and text rules.
         if ref.source == "rules":
@@ -1642,11 +1645,7 @@ def _half_caption(
             for o in found(x, list(label.lower()), False)
             if o.q >= 1 - 1e-9
             and _starts_cell(out, o.start)
-            and not any(
-                (p := occ[y]) is not None and p.start <= o.end and o.start <= p.end
-                for y in range(len(occ))
-                if y not in same
-            )
+            and not any((p := occ[y]) is not None and p.overlaps(o) for y in range(len(occ)) if y not in same)
             and not any(
                 len(v) >= len(label)
                 and "".join(_span_keys(out, Occ(x, o.start, out.token_cell(o.start).last, 1.0))).startswith(v)
@@ -1859,6 +1858,24 @@ def _copies(ref: Reference, out: Out, x: int, placed: Occ, used: list[bool], occ
     ]
 
 
+def _option_region(out: Out, heading: Occ, starts: list[int], mode: str) -> Callable[[Occ], bool]:
+    """Only a later question on the same axis ends a run of choices."""
+    owner = out.token_cell(heading.end)
+
+    def aligned(token: int) -> bool:
+        if mode == "prose":
+            return True
+        if mode == "cell":
+            return out.tcell[token] == out.tcell[heading.end]
+        cell = out.token_cell(token)
+        return cell.table == owner.table and (cell.col == owner.col if mode == "column" else cell.row == owner.row)
+
+    # Tables are tokenized in row order, so a later token in the
+    # same column or row can only lie below or to the right.
+    stop = next((j for j in starts if j > heading.end and aligned(j)), len(out.toks))
+    return lambda q: heading.end < q.start and q.end < stop and aligned(q.start)
+
+
 def _repair_question_options(
     ref: Reference, out: Out, per_item: list[list[Occ]], occ: list[Occ | None], used: list[bool]
 ) -> None:
@@ -1871,31 +1888,23 @@ def _repair_question_options(
     """
     items = ref.items
     heads = [x for x, it in enumerate(items) if it.role in ("context", "group")]
-    groups = {
-        a: [
-            x
-            for x, it in enumerate(items)
-            if it.kind == "box"
-            and (
-                (items[a].role == "context" and it.ctx.split(" > ")[-1] == items[a].label)
-                or (items[a].role == "group" and it.group == items[a].group)
-            )
-        ]
-        for a in heads
-    }
-    groups = {a: xs for a, xs in groups.items() if len(xs) >= 2}
+    by_context: dict[str, list[int]] = {}
+    by_group: dict[int, list[int]] = {}
+    for x, it in enumerate(items):
+        if it.kind == "box":
+            by_context.setdefault(it.ctx.rsplit(" > ", 1)[-1], []).append(x)
+            by_group.setdefault(it.group, []).append(x)
+    groups = {}
+    for a in heads:
+        owner = items[a]
+        members = by_context.get(owner.label) if owner.role == "context" else by_group.get(owner.group)
+        if members and len(members) >= 2:
+            groups[a] = members
     # The global reading-order chain can swap two questions sharing boilerplate.
     # Only unique full-caption evidence is strong enough to override that chain.
-    exact = {}
-    for a in groups:
-        candidates = [q for q in per_item[a] if q.q >= 1 - 1e-9]
-        if len(candidates) == 1:
-            exact[a] = candidates[0]
+    exact = {a: q for a in groups if (q := unique_match([p for p in per_item[a] if p.q >= 1 - 1e-9]))}
     for a, q in exact.items():
-        if any(
-            p is not None and y != a and y not in exact and p.start <= q.end and q.start <= p.end
-            for y, p in enumerate(occ)
-        ):
+        if any(p is not None and y not in exact and p.overlaps(q) for y, p in enumerate(occ)):
             continue
         occ[a] = q
     # Repeated detached answers can put the same short caption under
@@ -1915,12 +1924,7 @@ def _repair_question_options(
                 current = occ[x]
                 if choices or (current and not end < current.start < hi):
                     occ[x] = unique_match(choices)
-    used[:] = [False] * len(out.toks)
-    for assigned in occ:
-        if assigned is not None:
-            used[assigned.start : assigned.end + 1] = [True] * (assigned.end - assigned.start + 1)
-
-    if separated:
+        used[:] = _caption_mask(out, occ)
         return
 
     def marked(q: Occ) -> bool:
@@ -1932,69 +1936,31 @@ def _repair_question_options(
 
     proposals: dict[int, dict[int, Occ]] = {}
     incomplete_table: dict[int, dict[int, Occ | None]] = {}
+    starts = sorted(h.start for x in heads if (h := occ[x]) is not None)
     for a, members in groups.items():
-        candidate_heading = occ[a]
-        if candidate_heading is None or any(len(items[x].label_words) > 4 for x in members):
+        heading = occ[a]
+        if heading is None or any(len(items[x].label_words) > 4 for x in members):
             continue
-        heading = candidate_heading
         hc = out.token_cell(heading.end)
-        others = [other for h in heads if h != a and (other := occ[h]) is not None]
-
-        def local(q: Occ, mode: str, heading: Occ = heading, hc: Cell = hc, others: list[Occ] = others) -> bool:
-            c = out.token_cell(q.start)
-            if q.start <= heading.end:
-                return False
-            if mode == "prose":
-                return not any(heading.end < h.start <= q.end for h in others)
-            if c.table != hc.table:
-                return False
-            if mode == "cell":
-                return out.tcell[q.start] == out.tcell[heading.end] and not any(
-                    heading.end < h.start <= q.end and out.tcell[h.start] == out.tcell[heading.end] for h in others
-                )
-            if mode == "column":
-                return (
-                    c.col == hc.col
-                    and c.row >= hc.row
-                    and not any(
-                        heading.end < h.start <= q.end
-                        and out.token_cell(h.start).table == hc.table
-                        and out.token_cell(h.start).col == hc.col
-                        for h in others
-                    )
-                )
-            return (
-                c.row == hc.row
-                and c.col >= hc.col
-                and not any(
-                    heading.end < h.start <= q.end
-                    and out.token_cell(h.start).table == hc.table
-                    and out.token_cell(h.start).row == hc.row
-                    for h in others
-                )
-            )
-
-        for mode in ["prose"] if hc.table < 0 else ["cell", "column", "row"]:
+        modes = ("prose",) if hc.table < 0 else ("cell", "column", "row")
+        regions = {mode: _option_region(out, heading, starts, mode) for mode in modes}
+        for mode, local in regions.items():
             # A local option may contain intervening words or its own amount field.
             # Do not replace it with a cleaner-looking option elsewhere nearby.
             if any(
-                current is not None
-                and local(current, mode)
-                and _starts_cell(out, current.start)
-                and not marked(current)
+                current is not None and local(current) and _starts_cell(out, current.start) and not marked(current)
                 for current in (occ[x] for x in members)
             ):
                 continue
             chosen = {}
             for x in members:
-                candidates = [q for q in per_item[x] if q.q >= PASS2_Q and local(q, mode) and marked(q)]
-                distinct: list[Occ] = []
-                for q in sorted(candidates, key=lambda q: (-q.q, -(q.end - q.start))):
-                    if not any(q.start <= p.end and p.start <= q.end for p in distinct):
-                        distinct.append(q)
-                if len(distinct) != 1:
+                candidates = [q for q in per_item[x] if q.q >= PASS2_Q and local(q) and marked(q)]
+                # Any candidate disjoint from the best would survive
+                # overlap removal and make this label ambiguous.
+                best = max(candidates, key=lambda q: (q.q, q.end - q.start), default=None)
+                if best is None or any(not best.overlaps(q) for q in candidates):
                     break
-                chosen[x] = distinct[0]
+                chosen[x] = best
             if len(chosen) != len(members):
                 continue
             # Three glyphs around two options do not establish leading versus
@@ -2026,19 +1992,12 @@ def _repair_question_options(
             # Require a distinct observed glyph for each option, with no answer-key
             # assistance. This also rejects a lone tick between No and Yes.
             trial = [
-                None
-                if y not in chosen
-                and p is not None
-                and any(p.start <= q.end and q.start <= p.end for q in chosen.values())
-                else p
+                None if y not in chosen and p is not None and any(p.overlaps(q) for q in chosen.values()) else p
                 for y, p in enumerate(occ)
             ]
             for x, q in chosen.items():
                 trial[x] = q
-            trial_used = [False] * len(out.toks)
-            for assigned in trial:
-                if assigned is not None:
-                    trial_used[assigned.start : assigned.end + 1] = [True] * (assigned.end - assigned.start + 1)
+            trial_used = _caption_mask(out, trial)
             elements = _box_elements(out, trial, ref)
             glyphs = [
                 find_glyph(out, q, elements, [False] * len(out.toks), trial_used, len(items[x].label_words))
@@ -2078,7 +2037,7 @@ def _repair_question_options(
             continue
         partial: dict[int, Occ | None] = {}
         for x in members:
-            options = [q for q in per_item[x] if local(q, "row") or local(q, "column")]
+            options = [q for q in per_item[x] if regions["row"](q) or regions["column"](q)]
             if not options:
                 partial[x] = None
             elif len(options) == 1 and options[0].q >= 1:
@@ -2131,7 +2090,7 @@ def _repair_question_options(
             for x, q in group.items():
                 for y, original in enumerate(occ):
                     p = moved.get(y, original)
-                    if y != x and p is not None and p.start <= q.end and q.start <= p.end:
+                    if y != x and p is not None and p.overlaps(q):
                         earlier = incomplete.get(y)
                         later = exact.get(a)
                         if (
@@ -2155,10 +2114,7 @@ def _repair_question_options(
             break
         for a in blocked:
             del proposals[a]
-    used[:] = [False] * len(out.toks)
-    for assigned in occ:
-        if assigned is not None:
-            used[assigned.start : assigned.end + 1] = [True] * (assigned.end - assigned.start + 1)
+    used[:] = _caption_mask(out, occ)
 
 
 def _repair_sections(

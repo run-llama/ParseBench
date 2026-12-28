@@ -1477,6 +1477,9 @@ class Occ:
     def tokens(self) -> range:
         return range(self.start, self.end + 1)
 
+    def overlaps(self, other: Occ) -> bool:
+        return self.start <= other.end and other.start <= self.end
+
 
 # A reader may leave an item out when it cannot identify its layout.
 # A present key with None means the layout applies but the answer is
