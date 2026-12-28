@@ -297,9 +297,7 @@ def _starts_cell(out: Out, j: int) -> bool:
     return all(out.toks[t].box for t in range(c.first, j))
 
 
-def _candidates(
-    item_idx: int, phrase: Sequence[str], out: Out, index: dict[str, list[int]], at_start: bool = False
-) -> list[Occ]:
+def _candidates(item_idx: int, phrase: Sequence[str], out: Out, at_start: bool = False) -> list[Occ]:
     """Occurrences of a caption; ``at_start``: only where a cell or line starts (table row headers)."""
     if not phrase:
         return []
@@ -312,7 +310,7 @@ def _candidates(
     starts: list[int] = []
     seen: set[int] = set()
     for a in strong:
-        for j in index.get(phrase[a], []):
+        for j in out.word_index.get(phrase[a], []):
             s = j - a
             cell = out.tcell[j]
             s = max(s, out.cells[cell].first)
@@ -618,7 +616,7 @@ def _indexed_sections(ref: Reference) -> set[str]:
     return sections
 
 
-def _leading_codes(ref: Reference, x: int, out: Out, index: dict[str, list[int]]) -> list[Occ]:
+def _leading_codes(ref: Reference, x: int, out: Out) -> list[Occ]:
     """A dotted field number printed after a caption can lead that line instead."""
     it = ref.items[x]
     if (
@@ -631,7 +629,7 @@ def _leading_codes(ref: Reference, x: int, out: Out, index: dict[str, list[int]]
     # the complete caption in the same cell.
     front = word_keys(m[2] + " " + m[1])
     matches = []
-    for hit in _candidates(x, front, out, index, at_start=True):
+    for hit in _candidates(x, front, out, at_start=True):
         line = out.token_cell(hit.start)
         if (
             hit.end <= line.last
@@ -826,10 +824,6 @@ class _CaptionSearch:
 
     def __init__(self, ref: Reference, out: Out) -> None:
         self.ref, self.out = ref, out
-        self.index: dict[str, list[int]] = {}
-        for j, t in enumerate(out.toks):
-            if not t.box:
-                self.index.setdefault(t.key, []).append(j)
         self.indexed = _indexed_sections(ref)
         self.shields: list[tuple[int, int, int]] = []
         caps = ["".join(it.label_words) for it in ref.items]
@@ -839,7 +833,7 @@ class _CaptionSearch:
         # from partial matches to a shorter label.
         for x, it in enumerate(ref.items):
             if it.phrase and it.label and seen[caps[x]] == 1:
-                exact = [o for o in _candidates(x, _phrase(it.label)[0], out, self.index) if o.q >= 1 - 1e-9]
+                exact = [o for o in _candidates(x, _phrase(it.label)[0], out) if o.q >= 1 - 1e-9]
                 if len(exact) == 1:
                     self.shields.append((x, exact[0].start, exact[0].end))
         sparse = ref.source == "rules"
@@ -860,7 +854,7 @@ class _CaptionSearch:
         # a partial occurrence wholly inside a shield is a fragment of the longer caption, no occurrence of its own
         return [
             o
-            for o in _candidates(x, phrase, self.out, self.index, at_start)
+            for o in _candidates(x, phrase, self.out, at_start)
             if o.q >= 1 - 1e-9
             or not any(y != x and s <= o.start and o.end <= e and e - s > o.end - o.start for y, s, e in self.shields)
         ]
@@ -885,7 +879,7 @@ class _CaptionSearch:
                 ):
                     cands.append(hit)
             cands.sort(key=lambda hit: hit.start)
-        if front := _leading_codes(ref, x, out, self.index):
+        if front := _leading_codes(ref, x, out):
             cands.extend(front)
             cands.sort(key=lambda hit: hit.start)
         # HTML cleanup separates superscript ordinal suffixes. Match
@@ -1757,17 +1751,14 @@ def _copies(ref: Reference, out: Out, x: int, placed: Occ, used: list[bool], occ
     """Other field lines that print item ``x``'s whole caption on tokens no located caption covers: second
     versions of a field whose caption the reference prints once."""
     full, _ = _phrase(ref.items[x].label)
-    index: dict[str, list[int]] = {}
-    for k in set(full):
-        index[k] = [j for j, t in enumerate(out.toks) if t.key == k and not t.box]
-    hits = _candidates(x, full, out, index) + _leading_codes(ref, x, out, index)
+    hits = _candidates(x, full, out) + _leading_codes(ref, x, out)
     if (scoped := _section_hits(ref.items[x], out, hits)) is not None:
         return [o for o in scoped if not any(used[o.start : o.end + 1])]
     loc = ref.items[x].location
     if loc and loc.shared_signature and len(full) >= 5 and _isdigits(full[0]):
         # A detached row number may disappear on the repeated line.
         if sum(it.label_words[-len(full) + 1 :] == full[1:] for it in ref.items) == 1:
-            hits.extend(_candidates(x, full[1:], out, index, at_start=True))
+            hits.extend(_candidates(x, full[1:], out, at_start=True))
 
     # A numeric key needs no colon when both copies explicitly
     # repeat a monetary mask, e.g. "413 [___] ,–" and "413 7 ,–".
@@ -4156,10 +4147,9 @@ def map_table(ref: Reference, tid: int, out: Out, occ: list[Occ | None], totals:
     )
     if not rows_found and a >= 0 and ref.items[a].kind == "anchor" and ref.items[a].role == "section":
         keys = ref.items[a].label_words
-        index = {k: [j for j, t in enumerate(out.toks) if t.key == k and not t.box] for k in set(keys)}
         hits = [
             out.token_cell(o.start)
-            for o in _candidates(a, keys, out, index, at_start=True)
+            for o in _candidates(a, keys, out, at_start=True)
             if o.q >= 1 - 1e-9 and out.token_cell(o.start).table >= 0
         ]
         lt = hits[0].table if len(hits) == 1 and hits[0].row == 0 else -1

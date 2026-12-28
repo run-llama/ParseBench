@@ -428,6 +428,15 @@ class Out:
         """Normalized words and marks in output order. Treat this index as read-only."""
         return [t.key for t in self.toks]
 
+    @cached_property
+    def word_index(self) -> dict[str, list[int]]:
+        """Positions of non-checkbox tokens for caption and copy searches, in output order."""
+        index: dict[str, list[int]] = {}
+        for j, t in enumerate(self.toks):
+            if not t.box:
+                index.setdefault(t.key, []).append(j)
+        return index
+
     def keys(self, indices: Sequence[int]) -> list[str]:
         return [self.token_keys[i] for i in indices]
 
