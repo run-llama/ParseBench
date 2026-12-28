@@ -1525,10 +1525,7 @@ def _repair_blocks(
             for y in heads
         ):
             continue
-        last = c.col
-        while (k := out.cell_at(c.table, c.row, last + 1)) >= 0 and out.cells[k].colspanned:
-            last += 1
-        blocks.append((x, c.table, c.row, c.col, last))
+        blocks.append((x, c.table, c.row, c.col, c.col + c.width - 1))
     top = min((t, r) for _, t, r, _, _ in blocks) if blocks else None
     blocks = [b for b in blocks if (b[1], b[2]) == top]  # the outer blocks: the first heading row
     if len(blocks) < 2:
@@ -2779,9 +2776,6 @@ def read_slot(
         # people. A date band may own three separately emitted numeric cells.
         row = c.row + 1
         has_format = bool(run)
-        width = 1
-        while (right := out.cell_at(c.table, c.row, c.col + width)) >= 0 and out.cells[right].colspanned:
-            width += 1
         while row < len(out.grids[c.table]):
             under = out.cell_at(c.table, row, c.col)
             under_keys = out.cells[under].words if under >= 0 else []
@@ -2802,7 +2796,7 @@ def read_slot(
             has_format = has_format or continuation
             row += 1
         if has_format and (row > c.row + 1 or out.keys(run) == ["day", "month", "year"]):
-            targets = [out.cell_at(c.table, row, c.col + j) for j in range(width)]
+            targets = [out.cell_at(c.table, row, c.col + j) for j in range(c.width)]
             if all(ci >= 0 and ci not in owned for ci in targets) and not neighbours[1]:
                 first_tokens = _cell_run(out, targets[0], stop)[0]
                 tokens = (
@@ -2908,20 +2902,12 @@ def read_slot(
     if c.table >= 0 and not caption_cell and not weak_cell:
         return [Reading([], "")]  # a caption inside a cell with other content: its value is in that cell
     if c.table >= 0:
-        right = out.cell_at(c.table, c.row, c.col + 1)
-        # a caption spanning several columns: its value is in the cell past the span, a weaker claim
-        spanned = right >= 0 and out.cells[right].colspanned
-        while right >= 0 and out.cells[right].colspanned:
-            right = out.cell_at(c.table, c.row, out.cells[right].col + 1)
+        # A value beyond a spanning caption is a weaker claim.
+        right = out.cell_at(c.table, c.row, c.col + c.width)
         if right in owned or neighbours[0]:
             return [Reading([], "")]
-        below = out.cell_at(c.table, c.row + 1, c.col)
-        if below >= 0 and out.cells[below].rowspanned and _header_row(out, c, stop):
-            # a caption spanning header rows heads its column: its value is the first cell under the span
-            r = c.row + 1
-            while below >= 0 and out.cells[below].rowspanned:
-                r += 1
-                below = out.cell_at(c.table, r, c.col)
+        if c.height > 1 and _header_row(out, c, stop):
+            below = out.cell_at(c.table, c.row + c.height, c.col)
             btoks = _cell_run(out, below, stop)[0] if below >= 0 and below not in owned and not neighbours[1] else []
             return [out.read_tokens(btoks)]
         # "1b Qualified dividends $" | "Form 1099-DIV": the slot is in the caption's cell, the neighbour is optional
@@ -2941,9 +2927,9 @@ def read_slot(
                 toks = _cell_run(out, after_code, stop, ids_at)[0] if after_code >= 0 else []
                 return [Reading(toks, out.span(toks), weak=slot_here)]
             if toks:
-                cands = [Reading(toks, out.span(toks), weak=slot_here or spanned)]
+                cands = [Reading(toks, out.span(toks), weak=slot_here or c.width > 1)]
                 below = out.cell_at(c.table, c.row + 1, c.col)
-                if spanned and below >= 0 and below not in owned and not neighbours[1]:
+                if c.width > 1 and below >= 0 and below not in owned and not neighbours[1]:
                     btoks, _ = _cell_run(out, below, stop)
                     if btoks:
                         cands.append(Reading(btoks, out.span(btoks), weak=True))  # value under the span
@@ -2971,7 +2957,7 @@ def read_slot(
             if btoks:
                 # a header-row caption owns the cell below; deeper in a layout table it may be printed text, and
                 # under a caption spanning to the row end it may be the value written above the next caption
-                return [Reading(btoks, out.span(btoks), weak=c.row > 0 or spanned)]
+                return [Reading(btoks, out.span(btoks), weak=c.row > 0 or c.width > 1)]
         return [Reading([], "")]
     nxt = out.next_line(cell)
     cands = [Reading([], "")]
@@ -4192,9 +4178,7 @@ def map_table(ref: Reference, tid: int, out: Out, occ: list[Occ | None], totals:
                 # a colspan caption (INSURER(S) AFFORDING COVERAGE over INSURER A : | Auto-Owners ...) maps to the
                 # span slot whose cells below hold most of the column's values, the first on a tie; sub-fields
                 # (DD MM YY, one reference row per slot) under one caption keep the first slot
-                span = [oc.col]
-                while (cell := out.cell_at(ot, oc.row, span[-1] + 1)) >= 0 and out.cells[cell].colspanned:
-                    span.append(span[-1] + 1)
+                span = range(oc.col, oc.col + oc.width)
                 col_items = [
                     (it.row, it.value) for it in ref.items if it.table == tid and it.col == c and it.kind == "text"
                 ]
@@ -4360,10 +4344,8 @@ def _spanned_amount_cells(
     h = out.token_cell(head.start)
     if h.table != table or len(rowmap) < 2 or h.row + 1 != min(rowmap.values()) or h.col > colmap[col]:
         return []
-    end = h.col + 1
-    while (idx := out.cell_at(table, h.row, end)) >= 0 and out.cells[idx].colspanned:
-        end += 1
-    if end == h.col + 1 or end <= colmap[col] or any(h.col <= v < end for k, v in colmap.items() if k != col):
+    end = h.col + h.width
+    if h.width == 1 or end <= colmap[col] or any(h.col <= v < end for k, v in colmap.items() if k != col):
         return []
     slots = out.grids[table][rowmap[row]][h.col : end]
     if len(slots) != end - h.col or any(i < 0 or out.cells[i].merged or out.cells[i].fill for i in slots):
@@ -6614,11 +6596,9 @@ def _column_option_marks(ref: Reference, out: Out) -> dict[int, int]:
                         # A shared stub can introduce several choices per person.
                         # Read the row heading from its rowspan origin and the
                         # sub-option from the current person's own cell.
-                        origin = out.cell_at(stub.table, stub.row - 1, stub.col)
-                        while origin >= 0 and out.cells[origin].rowspanned:
-                            origin = out.cell_at(stub.table, out.cells[origin].row - 1, stub.col)
+                        origin = out.row_origin(stub)
                         sub = out.cells[row[col]].words
-                        if origin < 0 or not sub or expected != out.cells[origin].words + sub:
+                        if origin is None or not sub or expected != origin.words + sub:
                             continue
                     elif expected != words and expected != shortened:
                         if not ref.items[x].ctx or not words or not words[0].isdigit() or expected != words[1:]:
@@ -7006,9 +6986,7 @@ def _question_grid_marks(ref: Reference, out: Out, claimed: list[bool]) -> dict[
                 if ci < 0:
                     continue
                 cell = out.cells[ci]
-                span = (
-                    len(grid) >= 2 and col < len(grid[1]) and grid[1][col] >= 0 and out.cells[grid[1][col]].rowspanned
-                )
+                span = cell.height > 1
                 if not span and (len(grid) > 2 or cell.text.count("?") < 2):
                     continue
                 keys = cell_tokens(ci)
@@ -7345,9 +7323,7 @@ def _captioned_row_slot(out: Out, code: str, column: str, caption: str, header: 
                 col -= 1
             # A code can span several rows under the same headers.
             # The printed subfield number distinguishes their blank slots.
-            end = r + 1
-            while end < len(grid) and grid[end] and grid[end][0] >= 0 and out.cells[grid[end][0]].rowspanned:
-                end += 1
+            end = r + out.cells[row[0]].height
             if end > r + 1:
                 if not column or not any(not heads[j] and out.cells[row[j]].words == label for j in range(1, col)):
                     return -1, 0
@@ -7368,17 +7344,13 @@ def _captioned_row_slot(out: Out, code: str, column: str, caption: str, header: 
             for c in range(1, col):
                 if heads[c]:
                     break
-                above = r
-                while above and c < len(grid[above]) and grid[above][c] >= 0 and out.cells[grid[above][c]].rowspanned:
-                    above -= 1
-                if c >= len(grid[above]) or grid[above][c] < 0:
+                origin = out.row_origin(out.cells[row[c]])
+                if origin is None:
                     return -1, 0
-                part = out.cells[grid[above][c]].words
-                below = out.cell_at(out.cells[row[0]].table, r + 1, c)
-                if above < r or (below >= 0 and out.cells[below].rowspanned):
-                    band.extend(part)
+                if origin.height > 1:
+                    band.extend(origin.words)
                 else:
-                    stub.extend(part)
+                    stub.extend(origin.words)
             # Some rules transcribe just part of a shared vertical heading.
             if not stub or label[-len(stub) :] != stub:
                 continue
@@ -7417,23 +7389,19 @@ def _stacked_column(out: Out, row_id: str, column: str, caption: str, code_entry
         for r, cells in enumerate(grid):
             if not cells or cells[0] < 0 or out.cells[cells[0]].words != [row_id]:
                 continue
-            end = r + 1
-            while end < len(grid) and grid[end] and grid[end][0] >= 0 and out.cells[grid[end][0]].rowspanned:
-                end += 1
-            if end - r > start:
+            height = out.cells[cells[0]].height
+            if height > start:
                 continue
-            for offset in range(end - r):
-                h = start - (end - r) + offset
+            for offset in range(height):
+                h = start - height + offset
                 targets = grid[r + offset]
                 if len(targets) != len(grid[h]) or -1 in targets or -1 in grid[h]:
                     continue
                 for col in range(1, len(targets)):
-                    top = h
-                    while top and col < len(grid[top]) and grid[top][col] >= 0 and out.cells[grid[top][col]].rowspanned:
-                        top -= 1
-                    if col >= len(grid[top]) or grid[top][col] < 0:
+                    header = out.row_origin(out.cells[grid[h][col]])
+                    if header is None:
                         continue
-                    title = out.cells[grid[top][col]].words
+                    title = header.words
                     target = targets[col]
                     # Some grids put the number in superscript inside each
                     # code cell. Keep a plain digit as a potential answer.
@@ -7456,10 +7424,10 @@ def _stacked_column(out: Out, row_id: str, column: str, caption: str, code_entry
                     # A split header can place a shared caption above the
                     # number. A percent sign identifies a unit, whereas a strip
                     # of bare numbers may be repeated as IDs in the body.
-                    ancestors = _header_path(out, grid, top, col)
+                    ancestors = _header_path(out, grid, header.row, col)
                     if title[1:] != caption_keys and (not ancestors or ancestors[-1] + title[1:] != caption_keys):
                         continue
-                    if len(title) == 1 and not (caption.endswith("%") and "%" in out.cells[grid[top][col]].text):
+                    if len(title) == 1 and not (caption.endswith("%") and "%" in header.text):
                         matches.append((-1, 0))
                         continue
                     if any(
@@ -7588,20 +7556,15 @@ def _signature_slot(out: Out, owner: str, header: str, ordinal: str) -> int | No
             continue
         col = cols[0]
         active = False
-        for ri, row in enumerate(grid[1:], 1):
+        for row in grid[1:]:
             if not row or row[0] < 0:
                 active = False
                 continue
             if not out.cells[row[0]].rowspanned:
                 # A single collapsed cell can include ordinals from
                 # several lines. Require a real span and one local ordinal.
-                active = (
-                    ri + 1 < len(grid)
-                    and bool(grid[ri + 1])
-                    and grid[ri + 1][0] >= 0
-                    and out.cells[grid[ri + 1][0]].rowspanned
-                    and out.cells[row[0]].starts_with(word_keys(owner))
-                )
+                stub = out.cells[row[0]]
+                active = stub.height > 1 and stub.starts_with(word_keys(owner))
             if (
                 active
                 and col < len(row)
@@ -8569,15 +8532,12 @@ def _rule_table_slots(ref: Reference, out: Out) -> tuple[dict[int, int], set[int
             for band in out.cells:
                 if band.table < 0 or word_keys(band.text) != word_keys(descriptor[2]):
                     continue
-                end_col = band.col + 1
-                while (right := out.cell_at(band.table, band.row, end_col)) >= 0 and out.cells[right].colspanned:
-                    end_col += 1
                 headers = [
                     h
                     for h in out.cells
                     if h.table == band.table
                     and h.row == band.row + 1
-                    and band.col <= h.col < end_col
+                    and band.col <= h.col < band.col + band.width
                     and word_keys(h.text) == it.label_words
                 ]
                 if len(headers) != 1:
@@ -8639,11 +8599,7 @@ def _rule_table_slots(ref: Reference, out: Out) -> tuple[dict[int, int], set[int
                 continue
             # A band spanning code and answer cells does not identify one value
             # column. Keep the existing matcher for this ambiguous structure.
-            headers = [
-                h
-                for h in headers
-                if (right := out.cell_at(h.table, h.row, h.col + 1)) < 0 or not out.cells[right].colspanned
-            ]
+            headers = [h for h in headers if h.width == 1]
             if not headers:
                 continue
             # Same-row option labels also occur in ordinary data rows. Treat
@@ -8695,7 +8651,7 @@ def _between_tables(ref: Reference, it: Item, out: Out, ci: int) -> Reading | No
     if c.text.strip().casefold() != title or sum(v.text.strip().casefold().startswith(title) for v in out.cells) != 1:
         return None
     row = out.grids[c.table][-1]
-    if len(row) < 2 or any(j < 0 or not out.cells[j].colspanned for j in row[1:]):
+    if len(row) < 2 or c.width != len(row):
         return None
     pos = out.next_line(row[-1])
     if pos < 0 or out.next_line(pos) >= 0:
@@ -9848,12 +9804,8 @@ class _FieldBindings:
                     cell = amounts[0]
             if len(sibs) > 1 and head >= 0 and (ho := occ[head]) is not None and cell >= 0:
                 # a caption whose colspan covers one slot per sub-field (Date to (DD/MM/YY) over 3 slots)
-                hc, k = out.tcell[ho.start], 1
-                while (sc := out.cell_at(ot, out.cells[hc].row, out.cells[hc].col + k)) >= 0 and out.cells[
-                    sc
-                ].colspanned:
-                    k += 1
-                if k == len(sibs) and out.cells[hc].table == ot:
+                header = out.token_cell(ho.start)
+                if header.table == ot and header.width == len(sibs):
                     cell = out.cell_at(ot, rowmap[it.row], colmap[it.col] + sibs.index(x))
                     sibs = []
             if cell in tables.stub_entries:

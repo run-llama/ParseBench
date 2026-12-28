@@ -366,6 +366,10 @@ class Cell:
     word_tokens: list[int] = field(default_factory=list)  # positions in Out.toks, aligned with words
     marks: list[int] = field(default_factory=list)  # checkbox token positions in reading order
     merged: bool = False  # includes the origin and all covered positions
+    # Number of physical slots from this position to the right/bottom
+    # edge of the span, including this slot. A plain cell is 1 by 1.
+    width: int = 1
+    height: int = 1
 
     def starts_with(self, caption: list[str]) -> bool:
         return self.words[: len(caption)] == caption
@@ -448,6 +452,15 @@ class Out:
         if 0 <= row < len(grid) and 0 <= col < len(grid[row]):
             return grid[row][col]
         return -1
+
+    def row_origin(self, cell: Cell) -> Cell | None:
+        """Follow a vertical merge in the same column, stopping at a gap."""
+        while cell.rowspanned:
+            above = self.cell_at(cell.table, cell.row - 1, cell.col)
+            if above < 0:
+                return None
+            cell = self.cells[above]
+        return cell
 
     def span(self, tokens: Sequence[int]) -> str:
         """Keep signs and punctuation in each cell and delimit cross-cell readings."""
@@ -927,22 +940,26 @@ def read_output(
         cell.word_tokens = [cell.first + i for i, t in enumerate(ts) if not t.box]
         cell.words = [t.key for t in ts if not t.box]
         cell.marks = [cell.first + i for i, t in enumerate(ts) if t.box]
-        if cell.table >= 0:
-            grid = grids[cell.table]
-            row, col = cell.row, cell.col
-            cell.merged = (
-                cell.rowspanned
-                or cell.colspanned
-                or (col + 1 < len(grid[row]) and cells[grid[row][col + 1]].colspanned)
-                or (row + 1 < len(grid) and col < len(grid[row + 1]) and cells[grid[row + 1][col]].rowspanned)
-            )
-
         if not cell.word_tokens and _FILL.search(cell.text):
             cell.fill = True
         for t in ts:
             toks.append(t)
             tcell.append(ci)
-    return Out(toks=toks, tcell=tcell, cells=cells, grids=grids, split_binary=split_binary)
+    out = Out(toks=toks, tcell=tcell, cells=cells, grids=grids, split_binary=split_binary)
+    # Use the final grid after header folding and row expansion. Reading
+    # backwards counts exactly the contiguous placeholders on each axis,
+    # even when an oversized rowspan ends early on a ragged row.
+    for cell in reversed(cells):
+        if cell.table < 0:
+            continue
+        right = out.cell_at(cell.table, cell.row, cell.col + 1)
+        below = out.cell_at(cell.table, cell.row + 1, cell.col)
+        if right >= 0 and cells[right].colspanned:
+            cell.width += cells[right].width
+        if below >= 0 and cells[below].rowspanned:
+            cell.height += cells[below].height
+        cell.merged = cell.colspanned or cell.rowspanned or cell.width > 1 or cell.height > 1
+    return out
 
 
 # ---------------------------------------------------------------------------

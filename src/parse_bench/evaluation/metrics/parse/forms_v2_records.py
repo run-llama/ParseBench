@@ -1010,9 +1010,7 @@ def _numbered_cjk_readings(ref: Reference, out: Out) -> Readings:
                     section = ""
                     continue
                 first, stub = (out.cells[j] for j in row[:2])
-                start = 2
-                while start < len(row) and out.cells[row[start]].colspanned:
-                    start += 1
+                start = 1 + stub.width
                 if not first.rowspanned:
                     section = first.text.strip()
                     if section.startswith(owner[1]):
@@ -1907,12 +1905,7 @@ def _numbered_owner_column(ref: Reference, out: Out, c: Cell, fields: list[tuple
         ):
             result[x] = None
             continue
-        if (
-            c.row + 1 < len(grid)
-            and grid[c.row + 1]
-            and grid[c.row + 1][0] >= 0
-            and out.cells[grid[c.row + 1][0]].rowspanned
-        ):
+        if c.height > 1:
             side = [ci for ci in grid[c.row + 1][1:boundary] if ci >= 0 and out.cells[ci].text.strip()]
             if side:
                 result[x] = None

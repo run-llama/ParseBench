@@ -503,9 +503,7 @@ def _stub_header_cell(out: Out, loc: FieldLocation) -> int | None:
         for i, head in enumerate(grid):
             if not head or head[0] < 0 or out.cells[head[0]].words != stub:
                 continue
-            end = i + 1
-            while end < len(grid) and grid[end] and grid[end][0] >= 0 and out.cells[grid[end][0]].rowspanned:
-                end += 1
+            end = i + out.cells[head[0]].height
             # A blank corner can stand in for the stub's rowspan, but
             # only beneath a merged heading with an explicit subcaption.
             if end == i + 1 and end < len(grid) and (lower := grid[end]):
@@ -592,12 +590,12 @@ def _horizontal_band_cell(ref: Reference, out: Out, loc: FieldLocation) -> int |
                 if not start < j < end or out.cells[head[j]].words != word_keys(loc.header):
                     continue
                 for row in grid[1:]:
-                    if len(row) == len(head) and all(ci >= 0 and not out.cells[ci].merged for ci in row):
+                    if len(row) == len(head) and out.independent(row):
                         if out.cells[row[start]].words == word_keys(loc.row):
                             matches.append(row[j])
                             scoped = True
             continue
-        markers = [j for j in range(col) if not out.cells[head[j]].colspanned and out.cells[head[j + 1]].colspanned]
+        markers = [j for j in range(col) if not out.cells[head[j]].colspanned and out.cells[head[j]].width > 1]
         if not markers or out.cells[head[markers[-1]]].words != word_keys(loc.anchor):
             continue
         scoped = True
@@ -782,16 +780,11 @@ def _named_row_cell(ref: Reference, out: Out, loc: FieldLocation) -> int | None:
             break
         if len(band) != len(head) or spans != len(head):
             return -1
-    for ci in body:
-        cell = out.cells[ci]
-        below = out.cell_at(cell.table, cell.row + 1, cell.col)
-        if below >= 0 and out.cells[below].rowspanned:
-            return -1
+    if any(out.cells[ci].height > 1 for ci in body):
+        return -1
     # A summary label can span the initial columns. For the answer
     # band, require matching header and body spans throughout.
-    first = 1
-    while first < len(body) and out.cells[body[first]].colspanned:
-        first += 1
+    first = out.cells[body[0]].width
     if any(out.cells[h].colspanned != out.cells[b].colspanned for h, b in zip(head[first:], body[first:], strict=True)):
         # A final summary can leave the detail columns empty, with
         # different spans there. Require its entire registered band
@@ -1948,15 +1941,9 @@ def _axis_span(out: Out, row: list[int], col: int) -> int:
     cell = out.cells[row[col]]
     if cell.colspanned or cell.rowspanned:
         return 0
-    end = col + 1
-    while end < len(row) and out.cells[row[end]].colspanned:
-        end += 1
-    grid = out.grids[cell.table]
-    if cell.row + 1 < len(grid):
-        below = grid[cell.row + 1]
-        if any(ci >= 0 and out.cells[ci].rowspanned for ci in below[col:end]):
-            return 0
-    return end - col
+    if any(out.cells[ci].height > 1 for ci in row[col : col + cell.width]):
+        return 0
+    return cell.width
 
 
 def _coded_axis_slots(ref: Reference, out: Out) -> dict[int, int]:
@@ -2184,7 +2171,7 @@ def paired_record_answers(ref: Reference, out: Out) -> tuple[Readings, dict[int,
         labels = []
         for row in grid[:start]:
             c = out.cells[row[col]]
-            if c.rowspanned or c.colspanned or (col + 1 < len(row) and out.cells[row[col + 1]].colspanned):
+            if c.rowspanned or c.colspanned or c.width > 1:
                 continue
             labels.append(c.text.strip())
         if len(labels) not in (1, 2) or not all(labels):
