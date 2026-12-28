@@ -31,7 +31,6 @@ from .forms_v2_grids import (
     _lettered_row_slots,
     _ordinal_row_slots,
     _paired_id_slot,
-    _positioned_cell,
     _question_grid_id,
     _rate_id_slots,
     _rate_row_slots,
@@ -41,6 +40,7 @@ from .forms_v2_grids import (
     legend_slots,
     numbered_cjk_marks,
     owner_grid_answers,
+    positioned_cells,
 )
 from .forms_v2_inputs import (  # noqa: F401
     _BLANK,
@@ -8308,7 +8308,9 @@ def _code_beside_group(it: Item, ref: Reference, out: Out) -> int | None:
     return target if out.cells[head[0]].words and " " + " ".join(sequence) + " " in printed else None
 
 
-def _rule_table_slots(ref: Reference, out: Out) -> tuple[dict[int, int], set[int], dict[int, int]]:
+def _rule_table_slots(
+    ref: Reference, out: Out, positioned: dict[int, int]
+) -> tuple[dict[int, int], set[int], dict[int, int]]:
     """Resolve explicit row/column rule paths without consulting expected values.
 
     Return unique cells, conflicting row IDs and the number of printed ID tokens
@@ -8362,21 +8364,19 @@ def _rule_table_slots(ref: Reference, out: Out) -> tuple[dict[int, int], set[int
             peer_section, peer_id, peer_caption = _caption_identity(peer.label)
             caption_scopes.setdefault(tuple(word_keys(peer_caption)), []).append((peer_id, peer.ctx or peer_section))
     for x, it in enumerate(ref.items):
-        if it.kind == "text" and it.location and it.location.header:
-            positioned_index = _positioned_cell(ref, out, it.location)
-            if positioned_index is not None:
-                prefix = len(word_keys(it.location.option)) if it.location.body_row else 0
-                if positioned_index >= 0 and prefix:
-                    cell = out.cells[positioned_index]
-                    tokens = out.cells[positioned_index].word_tokens
-                    if (mark := _compact_band_mark(out, positioned_index, it.location)) >= 0:
-                        prefix += sum(t < mark for t in tokens)
-                    if len(tokens) == prefix:
-                        tail = cell.text[out.toks[tokens[-1]].end :]
-                        if not _BLANK_MARK.search(tail.replace("…", "...")):
-                            positioned_index = -1
-                slots[x], id_tokens[x] = positioned_index, prefix
-                continue
+        if it.location and (positioned_index := positioned.get(x)) is not None:
+            prefix = len(word_keys(it.location.option)) if it.location.body_row else 0
+            if positioned_index >= 0 and prefix:
+                cell = out.cells[positioned_index]
+                tokens = cell.word_tokens
+                if (mark := _compact_band_mark(out, positioned_index, it.location)) >= 0:
+                    prefix += sum(t < mark for t in tokens)
+                if len(tokens) == prefix:
+                    tail = cell.text[out.toks[tokens[-1]].end :]
+                    if not _BLANK_MARK.search(tail.replace("…", "...")):
+                        positioned_index = -1
+            slots[x], id_tokens[x] = positioned_index, prefix
+            continue
         if x in slots:
             continue
         if out.grids and (not it.location or it.location.code_entry) and not it.indexed_cell:
@@ -9395,7 +9395,8 @@ class _FieldBindings:
         self.code_marks: set[int] = set()
         self.code_slots: dict[int, list[int]] = {}
 
-        self.rule_slots, self.conflicting_rows, self.id_tokens = _rule_table_slots(ref, out)
+        self.positioned = positioned_cells(ref, out) if ref.source == "rules" else {}
+        self.rule_slots, self.conflicting_rows, self.id_tokens = _rule_table_slots(ref, out, self.positioned)
         self.column_cells.update(self.rule_slots)
         tables.owned.update(self.rule_slots.values())
         # A recognized but unresolved coordinate must not fall through to a
@@ -9407,7 +9408,7 @@ class _FieldBindings:
             self.column_cells.pop(x, None)
             occ[x] = None
 
-        grid_answers, self.grid_marks = owner_grid_answers(ref, out)
+        grid_answers, self.grid_marks = owner_grid_answers(ref, out, self.positioned)
         line_answers, line_marks = numbered_answers(ref, out)
         self.grid_marks.update(line_marks)
         details, detail_marks = option_identifiers(ref, out)
@@ -9584,7 +9585,7 @@ class _FieldBindings:
             x in self.rule_slots
             and it.location
             and it.location.body_span > 1
-            and _positioned_cell(ref, out, it.location) == self.rule_slots[x]
+            and self.positioned.get(x) == self.rule_slots[x]
         ):
             # A fallback caption can resolve just one cell in a wider, compact
             # table. Extend only the exact physical grid validated by the rule.

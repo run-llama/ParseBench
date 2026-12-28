@@ -422,26 +422,42 @@ def _coded_total_slot(ref: Reference, out: Out, loc: FieldLocation, above: list[
     return body[col]
 
 
-def _positioned_cell(ref: Reference, out: Out, loc: FieldLocation) -> int | None:
-    """Resolve a named row or a one-based body row in a rectangular table.
+def positioned_cells(ref: Reference, out: Out) -> dict[int, int]:
+    """Resolve each printed grid once, before filtering duplicate whole-cell claims.
 
-    The first header distinguishes tables sharing date or amount columns.
-    An omitted row shifts every ordinal below it. Only a fully annotated
-    empty last row can be dropped while keeping all populated rows in order.
+    An absent coordinate permits caption matching. A recognized but ambiguous
+    coordinate (-1) must block that fallback, even inside a shared cell.
     """
-    if loc.row and loc.body_rows and 1 <= loc.body_row <= loc.body_rows and 1 <= loc.column <= loc.width:
+    cells: dict[int, int] = {}
+    groups: dict[FieldLocation, dict[int, FieldLocation]] = {}
+    for x, loc in ref.positioned_fields:
+        if not loc.header:
+            continue
+        if loc.row:
+            if (ci := _positioned_row_cell(ref, out, loc)) is not None:
+                cells[x] = ci
+        elif loc.body_span < 1 or (loc.body_span > 1 and loc.body_row + loc.body_span - 1 > loc.body_rows):
+            cells[x] = -1
+        elif 1 <= loc.body_row <= loc.body_rows and 1 <= loc.column <= loc.width and loc.anchor:
+            # Remove only the within-table coordinates. Sibling sections can
+            # share every column heading but have distinct footer anchors.
+            layout = replace(loc, header="", column=0, body_row=0, body_span=1)
+            groups.setdefault(layout, {})[x] = loc
+    for layout, fields in groups.items():
+        cells.update(_ordinal_body_cells(ref, out, layout, fields))
+    return cells
+
+
+def _positioned_row_cell(ref: Reference, out: Out, loc: FieldLocation) -> int | None:
+    if loc.body_rows and 1 <= loc.body_row <= loc.body_rows and 1 <= loc.column <= loc.width:
         return _body_code_cell(out, loc)
-    if loc.row and loc.anchor and not loc.unit and not loc.column and not loc.number:
+    if loc.anchor and not loc.unit and not loc.column and not loc.number:
         match = _stub_header_cell(out, loc)
         if match is not None:
             return match
-    if loc.row and loc.anchor and 1 < loc.column <= loc.width:
+    if loc.anchor and 1 < loc.column <= loc.width:
         return _horizontal_band_cell(ref, out, loc)
-    if loc.body_span < 1 or (loc.body_span > 1 and (loc.row or loc.body_row + loc.body_span - 1 > loc.body_rows)):
-        return -1
-    if loc.row:
-        return _named_row_cell(ref, out, loc)
-    return _ordinal_body_cell(ref, out, loc)
+    return _named_row_cell(ref, out, loc) if loc.body_span == 1 else -1
 
 
 def _body_code_cell(out: Out, loc: FieldLocation) -> int | None:
@@ -811,8 +827,6 @@ def _named_row_cell(ref: Reference, out: Out, loc: FieldLocation) -> int | None:
 
 def _compatible_row_count(ref: Reference, out: Out, loc: FieldLocation, grid: list[list[int]]) -> bool:
     """Only physically present rows with a provable position can survive a row-count difference."""
-    if loc.body_span > 1 or loc.body_row >= len(grid):
-        return False
     # A sparse reference can leave columns unscored. Require positive
     # evidence for every preceding row and every cell of the blank tail.
     filled = set()
@@ -883,38 +897,40 @@ def _compatible_row_count(ref: Reference, out: Out, loc: FieldLocation, grid: li
     return True
 
 
-def _ordinal_body_cell(ref: Reference, out: Out, loc: FieldLocation) -> int | None:
-    """Use a complete header signature to select the table before indexing the body."""
-    if not (1 <= loc.body_row <= loc.body_rows and 1 <= loc.column <= loc.width and loc.anchor and loc.header):
-        return None
+def _ordinal_body_cells(
+    ref: Reference, out: Out, loc: FieldLocation, fields: dict[int, FieldLocation]
+) -> dict[int, int]:
+    """Select a ruled body by its full heading before indexing individual cells."""
     anchor = word_keys(loc.anchor)
-    # Some outputs stack sibling tables in one grid. A shared column
-    # name alone cannot start a second table. Match every printed header.
     headers: dict[tuple[str, int], dict[int, list[str]]] = {}
+    multiline = {x: p for x, p in fields.items() if p.body_span > 1}
+    blocked: dict[int, int] = {}
     for it in ref.items:
         p = it.location
-        if p and p.body_rows and p.width == loc.width and p.anchor and p.header:
-            if (
-                p is not loc
-                and (loc.body_span > 1 or p.body_span > 1)
-                and p.column == loc.column
-                and p.anchor == loc.anchor
-                and max(p.body_row, loc.body_row) < min(p.body_row + p.body_span, loc.body_row + loc.body_span)
-            ):
-                return -1
-            headers.setdefault((p.anchor, p.body_rows), {})[p.column] = word_keys(p.header)
+        if not (p and p.body_rows and p.width == loc.width and p.anchor and p.header):
+            continue
+        headers.setdefault((p.anchor, p.body_rows), {})[p.column] = word_keys(p.header)
+        if p.anchor == loc.anchor:
+            for x, q in (fields if p.body_span > 1 else multiline).items():
+                if p is q or p.column != q.column:
+                    continue
+                if max(p.body_row, q.body_row) < min(p.body_row + p.body_span, q.body_row + q.body_span):
+                    blocked[x] = -1
+    # Sibling sections can be stacked in one output table. Only complete
+    # signatures are strong enough to split the physical grid into sections.
+    columns = set(range(1, loc.width + 1))
     signatures = [
         [cols[j] for j in range(1, loc.width + 1)]
         for (name, _), cols in headers.items()
-        if cols.keys() == set(range(1, loc.width + 1)) and cols[1] == word_keys(name)
+        if cols.keys() == columns and cols[1] == word_keys(name)
     ]
+    cols = headers[(loc.anchor, loc.body_rows)]
     grids = []
     validated_spans: set[int] = set()
     for table in out.grids:
         if not table or not table[0] or table[0][0] < 0:
             continue
         table = _printed_grid_body(ref, out, table, loc)
-        cols = headers.get((loc.anchor, loc.body_rows), {})
         if len(table[0]) > loc.width == len(cols) and not loc.until and not loc.first_row_in_header:
             table = _grouped_grid_columns(ref, out, table, loc, cols)
             if len(table[0]) == loc.width:
@@ -927,11 +943,7 @@ def _ordinal_body_cell(ref: Reference, out: Out, loc: FieldLocation) -> int | No
             continue
         # Identical side-by-side headers can be transcribed as two
         # complete blocks stacked vertically in the same table.
-        if (
-            len(table) % 2 == 0
-            and 2 * len(table[0]) == loc.width
-            and all(len(row) == len(table[0]) and -1 not in row for row in table)
-        ):
+        if len(table) % 2 == 0 and 2 * len(table[0]) == loc.width and out.rectangular(table):
             mid = len(table) // 2
             half_header = [out.cells[c].words for c in table[0]]
             if half_header + half_header in signatures and [
@@ -966,7 +978,7 @@ def _ordinal_body_cell(ref: Reference, out: Out, loc: FieldLocation) -> int | No
     elif len(grids) > 1 and any(len(g[0]) == loc.width for g in grids):
         grids = [g for g in grids if len(g[0]) == loc.width]
     if not grids:
-        return None
+        return blocked
     if loc.until and not loc.number:
         # Sibling sections can repeat every column heading. Only a
         # complete, distinct closing caption identifies the body.
@@ -1014,7 +1026,6 @@ def _ordinal_body_cell(ref: Reference, out: Out, loc: FieldLocation) -> int | No
     # A shared first caption can introduce different tables, including
     # tables of the same width. Only full headers resolve this collision.
     if not loc.until and sum(name == loc.anchor for name, _ in headers) > 1:
-        cols = headers[(loc.anchor, loc.body_rows)]
         grids = [
             g
             for g in grids
@@ -1022,76 +1033,95 @@ def _ordinal_body_cell(ref: Reference, out: Out, loc: FieldLocation) -> int | No
             and -1 not in g[0]
             and all(out.cells[ci].words == cols.get(j) for j, ci in enumerate(g[0], 1))
         ]
-    if len(grids) != 1:
-        return -1
+    slots = dict.fromkeys(fields, -1)
+    if len(grids) != 1 or not out.rectangular(grids[0], loc.width):
+        return slots
     grid = grids[0]
-    if any(len(row) != loc.width for row in grid):
-        return -1
     if loc.prefix and loc.until:
         # Extra whitespace in a multiline area is not a numbered slot.
-        while len(grid) > loc.body_rows + 1 and all(ci >= 0 and not out.cells[ci].text.strip() for ci in grid[-1]):
+        while len(grid) > loc.body_rows + 1 and all(not out.cells[ci].text.strip() for ci in grid[-1]):
             grid = grid[:-1]
     inline_header = loc.first_row_in_header and len(grid) == loc.body_rows
-    for ri, row in enumerate(grid):
-        for col, ci in enumerate(row, 1):
-            if ci < 0:
-                return -1
-            # A checked mark is not an empty text cell. The generic cell reader
-            # only returns words, so reject it before that distinction is lost.
-            if ri == loc.body_row - int(inline_header) and col == loc.column:
-                c = out.cells[ci]
-                if any(t.box == 1 for t in out.toks[c.first : c.last + 1]):
-                    return -1
-            # A blank, unrelated spanning cell leaves other column
-            # positions intact. A merged target remains ambiguous.
-            if ci in validated_spans:
-                continue
-            # A merge in later rows cannot move a complete first record
-            # identified by every printed column caption.
-            if (
-                ri > 1
-                and loc.body_row == 1
-                and not (loc.until or inline_header)
-                and out.cells[ci].merged
-                and [out.cells[h].words for h in grid[0]] in signatures
-                and all(k >= 0 and not out.cells[k].merged and out.cells[k].words for k in grid[1])
-            ):
-                continue
-            if out.cells[ci].merged and (not loc.until or not ri or col == loc.column or out.cells[ci].text.strip()):
-                return -1
+    # Unrelated blank spans before a subtotal affect only their columns.
+    # A complete first record can survive later merges under a full heading.
+    merged = [
+        (r, col, ci)
+        for r, row in enumerate(grid)
+        for col, ci in enumerate(row, 1)
+        if ci not in validated_spans and out.cells[ci].merged
+    ]
+    if merged and not loc.until:
+        if (
+            inline_header
+            or merged[0][0] <= 1
+            or [out.cells[h].words for h in grid[0]] not in signatures
+            or any(out.cells[k].merged or not out.cells[k].words for k in grid[1])
+        ):
+            return slots
+        fields = {x: p for x, p in fields.items() if p.body_row == 1}
+    elif merged:
+        if any(not r or out.cells[ci].text.strip() for r, _, ci in merged):
+            return slots
+        merged_cols = {col for _, col, _ in merged}
+        fields = {x: p for x, p in fields.items() if p.column not in merged_cols}
     if inline_header:
         # Some forms put the column titles inside the first pair of boxes.
-        # Require the full heading and count it exactly once in this layout.
         titles = [out.cells[ci].words for ci in grid[0]]
         if not any(
             all(title[: len(label)] == label for title, label in zip(titles, signature, strict=True))
             for signature in signatures
             if signature[0] == anchor
         ):
-            return -1
-        return grid[loc.body_row - 1][loc.column - 1]
-    # A numbered, single-record header can be followed directly by the
-    # next numbered instruction if the whole blank record was dropped.
-    if loc.body_rows == 1 and re.fullmatch(r"[0-9]{1,6}", loc.anchor) and len(grid) > 1:
-        stub = out.cells[grid[1][0]].words
-        if stub == [str(int(loc.anchor) + 1)]:
-            return -1
-    if len(grid) != loc.body_rows + 1 and not _compatible_row_count(ref, out, loc, grid):
-        return -1
+            return slots
+    else:
+        # A dropped single record can expose the next instruction as a row.
+        if loc.body_rows == 1 and re.fullmatch(r"[0-9]{1,6}", loc.anchor) and len(grid) > 1:
+            if out.cells[grid[1][0]].words == [str(int(loc.anchor) + 1)]:
+                return slots
+        if len(grid) != loc.body_rows + 1:
+            if not _compatible_row_count(ref, out, loc, grid):
+                return slots
+            fields = {x: p for x, p in fields.items() if p.body_span == 1 and p.body_row < len(grid)}
+    for x, p in fields.items():
+        if x in blocked:
+            continue
+        ci = grid[p.body_row - int(inline_header)][p.column - 1]
+        # A checked mark is an answer even if the text reader sees no words.
+        if any(out.toks[j].box == 1 for j in out.cells[ci].marks):
+            continue
+        if inline_header or _ordinal_column_matches(ref, out, p, grid, headers):
+            slots[x] = ci
+    return slots
+
+
+def _ordinal_column_matches(
+    ref: Reference,
+    out: Out,
+    loc: FieldLocation,
+    grid: list[list[int]],
+    headers: dict[tuple[str, int], dict[int, list[str]]],
+) -> bool:
     col = loc.column - 1
-    if not word_keys(loc.header) and out.cells[grid[0][col]].text.strip() != loc.header.strip():
+    head, label = out.cells[grid[0][col]], word_keys(loc.header)
+    if "".join(head.words) != "".join(label):
+        return False
+    if loc.body_span > 1 and any(
+        out.cells[row[col]].marks for row in grid[loc.body_row : loc.body_row + loc.body_span]
+    ):
+        return False
+    if not label and head.text.strip() != loc.header.strip():
         # A pair of adjacent, equally ruled tables may print a repeated symbol
         # only once in the transcription. Require the complete sibling header
         # and both named owners before using its unit for the empty heading.
         if (
             loc.width != 2
             or col != 1
-            or out.cells[grid[0][col]].text.strip()
+            or head.text.strip()
             or len(grid) != loc.body_rows + 1
             or grid[0][0] <= 0
-            or headers.get((loc.anchor, loc.body_rows), {}).get(1) != anchor
+            or headers.get((loc.anchor, loc.body_rows), {}).get(1) != word_keys(loc.anchor)
         ):
-            return -1
+            return False
         peers = {
             p.anchor
             for it in ref.items
@@ -1107,7 +1137,7 @@ def _ordinal_body_cell(ref: Reference, out: Out, loc: FieldLocation) -> int | No
             if t and t[0] and t[0][0] >= 0 and any(out.cells[t[0][0]].words == word_keys(name) for name in peers)
         ]
         if len(sibling) != 1:
-            return -1
+            return False
         previous = sibling[0]
         if (
             len(previous) != len(grid)
@@ -1116,15 +1146,8 @@ def _ordinal_body_cell(ref: Reference, out: Out, loc: FieldLocation) -> int | No
             or previous[-1][-1] >= grid[0][0]
             or any(c.text.strip() for c in out.cells[previous[-1][-1] + 1 : grid[0][0]])
         ):
-            return -1
-    if "".join(out.cells[grid[0][col]].words) != "".join(word_keys(loc.header)):
-        return -1
-    if loc.body_span > 1:
-        for row in grid[loc.body_row : loc.body_row + loc.body_span]:
-            cell = out.cells[row[col]]
-            if cell.marks:
-                return -1
-    return grid[loc.body_row][col]
+            return False
+    return True
 
 
 def _suffix_row_slots(ref: Reference, out: Out) -> dict[int, int]:
@@ -2216,15 +2239,13 @@ def paired_record_answers(ref: Reference, out: Out) -> tuple[Readings, dict[int,
     return values, marks
 
 
-def _anchored_grid_fields(ref: Reference, out: Out) -> Readings:
+def _anchored_grid_fields(ref: Reference, out: Out, positioned: dict[int, int]) -> Readings:
     """A named cell can hold multiple amounts, each between a printed caption and unit."""
     result: Readings = {}
     for x, loc in ref.positioned_fields:
-        if not (loc.row and loc.header and loc.prefix and loc.unit):
+        if x not in positioned or not (loc.row and loc.prefix and loc.unit):
             continue
-        ci = _positioned_cell(ref, out, loc)
-        if ci is None:
-            continue
+        ci = positioned[x]
         result[x] = None
         if ci < 0:
             continue
@@ -2405,7 +2426,7 @@ def _list_line_pairs(ref: Reference, out: Out) -> Readings:
     return result
 
 
-def owner_grid_answers(ref: Reference, out: Out) -> tuple[Readings, dict[int, int]]:
+def owner_grid_answers(ref: Reference, out: Out, positioned: dict[int, int]) -> tuple[Readings, dict[int, int]]:
     """Read repeated records and numbered sections across a complete set of owners."""
     if not out.grids:
         left, right = owner_line_answers(ref, out)
@@ -2428,7 +2449,7 @@ def owner_grid_answers(ref: Reference, out: Out) -> tuple[Readings, dict[int, in
 
     indexed = _indexed_records(ref, out)
     indexed[0].update(_repeated_owner_columns(ref, out))
-    indexed[0].update(_anchored_grid_fields(ref, out))
+    indexed[0].update(_anchored_grid_fields(ref, out, positioned))
     indexed[0].update(_split_record_rows(ref, out))
     indexed[0].update(_tiered_single_row(ref, out))
     paired, paired_marks = paired_record_answers(ref, out)
