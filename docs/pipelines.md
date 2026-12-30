@@ -430,6 +430,14 @@ Open-weight 4B document parser ([llamaindex/OCRia-1](https://huggingface.co/llam
 |---|---|---|
 | `ocria_1` | vLLM OpenAI-compatible endpoint (page transcription) + optional box server (layout) | `OCRIA_ENDPOINT_URL`, `OCRIA_GROUNDING_URL` |
 
+### Uzhi-OCR-Luma 3.2.3
+
+Open-weight 0.85B Apache-2.0 single-weight document parser ([Uzhi-AI/Uzhi-OCR-Luma-3.2.3](https://huggingface.co/Uzhi-AI/Uzhi-OCR-Luma-3.2.3)) served with vLLM and paired with the pure-CPU Apache-2.0 `pypdfium2` client ([Uzhi-AI/uzhi-ocr-luma `v3.2.3`](https://github.com/Uzhi-AI/uzhi-ocr-luma/releases/tag/v3.2.3)) for content-triggered chart/table crops and `ow_v4` digital-PDF typography alignment (zero PyMuPDF/fitz, zero LoRA, zero external GPU layout server).
+
+| Pipeline | Description | Env Var |
+|---|---|---|
+| `uzhi_ocr_luma_3_2_3` | Single-weight vLLM endpoint + Apache-2.0 `pypdfium2` dual-mode & `ow_v4` typography grounding | `UZHI_LUMA_ENDPOINT_URL` |
+
 ### Surya OCR 2
 
 | Pipeline | Description | Env Var |
