@@ -33,7 +33,8 @@ def test_uzhi_ocr_luma_pipeline_and_provider_registered(monkeypatch: pytest.Monk
     assert spec.provider_name == "uzhi_ocr_luma"
     assert spec.product_type == ProductType.PARSE
     assert spec.config["model"] == "uzhi-ocr-luma-3.2.3"
-    assert spec.config["grounding_mode"] == "open_weight_grounding"
+    assert spec.config["grounding_mode"] == "document_parser_full"
+    assert spec.config["enable_dualmode_pdf_grounding"] is False
 
     provider = create_provider(spec)
     assert isinstance(provider, mod.UzhiOcrLumaProvider)
@@ -107,8 +108,8 @@ def test_uzhi_ocr_luma_infer_and_normalize_single_image(
 
     assert captured["init"]["endpoint_url"] == "http://localhost:8000/v1"
     assert captured["init"]["model_name"] == "uzhi-ocr-luma-3.2.3"
-    assert captured["init"]["enable_dualmode_pdf_grounding"] is True
-    assert captured["grounding_mode"] == "open_weight_grounding"
+    assert captured["init"]["enable_dualmode_pdf_grounding"] is False
+    assert captured["grounding_mode"] == "document_parser_full"
     assert isinstance(res.output, ParseOutput)
     assert res.output.example_id == "layout/sample"
     assert res.output.pipeline_name == "uzhi_ocr_luma_3_2_3"

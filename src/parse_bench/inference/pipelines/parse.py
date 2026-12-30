@@ -3063,7 +3063,7 @@ def register_parse_pipelines(register_fn) -> None:  # type: ignore[no-untyped-de
     )
 
     # Uzhi-OCR-Luma 3.2.3 (Uzhi-AI/Uzhi-OCR-Luma-3.2.3, 0.85B, BF16, Apache-2.0): single standalone
-    # weight served via vLLM + pure-CPU Apache-2.0 pypdfium2 dual-mode & ow_v4 typography grounding.
+    # weight served via vLLM (pure-pixel prompts) + pure-CPU Apache-2.0 pypdfium2 ISO-32000 grounding.
     register_fn(
         PipelineSpec(
             pipeline_name="uzhi_ocr_luma_3_2_3",
@@ -3072,11 +3072,12 @@ def register_parse_pipelines(register_fn) -> None:  # type: ignore[no-untyped-de
             config={
                 "endpoint_url": "",  # via UZHI_LUMA_ENDPOINT_URL
                 "model": "uzhi-ocr-luma-3.2.3",  # via UZHI_LUMA_MODEL
-                "grounding_mode": "open_weight_grounding",  # via UZHI_LUMA_GROUNDING_MODE
-                "enable_dualmode_pdf_grounding": True,  # via UZHI_LUMA_DUALMODE_PDF_GROUNDING
+                "grounding_mode": "document_parser_full",  # via UZHI_LUMA_GROUNDING_MODE
+                "enable_dualmode_pdf_grounding": False,  # via UZHI_LUMA_DUALMODE_PDF_GROUNDING
                 "dpi": 200.0,
-                "crop_dpi": 420.0,
-                "timeout": 360.0,
+                "full_page_max_side": 6144,
+                "crop_dpi": 350.0,
+                "timeout": 600.0,
             },
         )
     )

@@ -7,11 +7,10 @@ zero subset routing, zero external GPU layout server):
 1. Whole-page structured parse (`document_structured` prompt) returns reading-order regions
    with `[0, 1000)` bounding boxes.
 2. Content-triggered refinement crops detected charts and dense tables with the exact same
-   single weight, optionally attaching compact `pypdfium2` ISO-32000 axis/grid text context on
-   digital PDFs (gracefully degrading to pure vision on scanned/image inputs).
-3. Optional `ow_v4` pure-CPU `pypdfium2` typography alignment (`UZHI_LUMA_GROUNDING_MODE=open_weight_grounding`,
-   default; set `pure_vision` to disable) aligns digital-PDF inline bold/italic font flags and
-   underline/strikeout vector segments without modifying layout boxes outside `layout` or routing by subset.
+   single weight using pure-pixel prompts (zero PDF text injected into VLM prompts by default).
+3. Pure-CPU Apache-2.0 `pypdfium2` ISO-32000 physical grounding (`UZHI_LUMA_GROUNDING_MODE=document_parser_full`,
+   default; supports `open_weight_grounding` and `pure_vision` ablations) aligns digital-PDF typography,
+   layout boxes, forms, table spans, and unlabeled vector charts (gracefully degrading to pure vision on scans).
 
 Serve the model (vLLM) and install the pure Apache-2.0 client::
 
@@ -20,7 +19,7 @@ Serve the model (vLLM) and install the pure Apache-2.0 client::
       --dtype bfloat16 --max-model-len 32768 \
       --limit-mm-per-prompt '{"image": 1, "video": 0}' --port 8000
 
-    pip install "git+https://github.com/Uzhi-AI/uzhi-ocr-luma.git@v3.2.3"
+    pip install "git+https://github.com/Uzhi-AI/uzhi-ocr-luma.git@v3.2.3.1"
 
 Then::
 
@@ -30,8 +29,9 @@ Then::
 Config (env, or the pipeline config):
   UZHI_LUMA_ENDPOINT_URL            vLLM OpenAI-compatible base URL ending in /v1 (required)
   UZHI_LUMA_MODEL                   served model name                             (default uzhi-ocr-luma-3.2.3)
-  UZHI_LUMA_GROUNDING_MODE          open_weight_grounding | pure_vision           (default open_weight_grounding)
-  UZHI_LUMA_DUALMODE_PDF_GROUNDING  1 | 0: attach pypdfium2 text/axis context     (default 1)
+  UZHI_LUMA_GROUNDING_MODE          document_parser_full | open_weight_grounding | pure_vision
+                                                                                  (default document_parser_full)
+  UZHI_LUMA_DUALMODE_PDF_GROUNDING  1 | 0: optional PDF axis/grid prompt context  (default 0)
 """
 
 from __future__ import annotations
@@ -131,7 +131,7 @@ def _load_clean_apache2_runtime() -> tuple[Any, Any]:
     except ImportError as exc:
         raise ProviderConfigError(
             "Uzhi-OCR-Luma 3.2.3 provider requires `uzhi-ocr-luma>=3.2.3` "
-            '(install via `pip install "git+https://github.com/Uzhi-AI/uzhi-ocr-luma.git@v3.2.3"`).'
+            '(install via `pip install "git+https://github.com/Uzhi-AI/uzhi-ocr-luma.git@v3.2.3.1"`).'
         ) from exc
     return SingleWeightVllmParser, apply_apache2_grounding
 
@@ -151,23 +151,23 @@ class UzhiOcrLumaProvider(Provider):
             )
         self._model = str(cfg.get("model") or os.getenv("UZHI_LUMA_MODEL") or DEFAULT_MODEL)
         self._grounding_mode = str(
-            cfg.get("grounding_mode") or os.getenv("UZHI_LUMA_GROUNDING_MODE") or "open_weight_grounding"
+            cfg.get("grounding_mode") or os.getenv("UZHI_LUMA_GROUNDING_MODE") or "document_parser_full"
         ).strip()
-        if self._grounding_mode not in ("pure_vision", "open_weight_grounding"):
+        if self._grounding_mode not in ("pure_vision", "open_weight_grounding", "document_parser_full"):
             raise ProviderConfigError(
                 f"Unsupported grounding_mode {self._grounding_mode!r}; "
-                "expected 'open_weight_grounding' or 'pure_vision'."
+                "expected 'document_parser_full', 'open_weight_grounding', or 'pure_vision'."
             )
         env_dm = os.getenv("UZHI_LUMA_DUALMODE_PDF_GROUNDING")
         cfg_dm = cfg.get("enable_dualmode_pdf_grounding")
         self._enable_dualmode_pdf_grounding = (
-            _parse_bool_flag(env_dm, default=_parse_bool_flag(cfg_dm, default=True))
+            _parse_bool_flag(env_dm, default=_parse_bool_flag(cfg_dm, default=False))
             and self._grounding_mode != "pure_vision"
         )
         self._dpi = float(cfg.get("dpi", 200.0))
-        self._full_page_max_side = int(cfg.get("full_page_max_side", 4096))
-        self._crop_dpi = float(cfg.get("crop_dpi", 420.0))
-        self._timeout = float(cfg.get("timeout", 360.0))
+        self._full_page_max_side = int(cfg.get("full_page_max_side", 6144))
+        self._crop_dpi = float(cfg.get("crop_dpi", 350.0))
+        self._timeout = float(cfg.get("timeout", 600.0))
         self._max_pages = int(cfg.get("max_pages", 400))
 
     def run_inference(self, pipeline: PipelineSpec, request: InferenceRequest) -> RawInferenceResult:
