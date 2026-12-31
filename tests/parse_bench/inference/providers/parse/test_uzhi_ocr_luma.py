@@ -25,6 +25,7 @@ class _FakePageResult:
     page_width_px: int
     page_height_px: int
     latency_ms: float = 42.0
+    auto_derotate_cw: int = 0
 
 
 def test_uzhi_ocr_luma_pipeline_and_provider_registered(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -33,11 +34,39 @@ def test_uzhi_ocr_luma_pipeline_and_provider_registered(monkeypatch: pytest.Monk
     assert spec.provider_name == "uzhi_ocr_luma"
     assert spec.product_type == ProductType.PARSE
     assert spec.config["model"] == "uzhi-ocr-luma-3.2.3"
-    assert spec.config["grounding_mode"] == "document_parser_full"
+    assert spec.config["grounding_mode"] == "open_weight_layout_only"
     assert spec.config["enable_dualmode_pdf_grounding"] is False
+    assert spec.config["enable_selective_vecview_charts"] is False
+    assert spec.config["dpi"] == 260.0
+    assert spec.config["full_page_max_side"] == 2600
+    assert spec.config["chart_crop_dpi"] == 450.0
+
+    spec_dp = get_pipeline("uzhi_ocr_luma_3_2_3_parser")
+    assert spec_dp.provider_name == "uzhi_ocr_luma"
+    assert spec_dp.product_type == ProductType.PARSE
+    assert spec_dp.config["grounding_mode"] == "document_parser_full"
+    assert spec_dp.config["enable_selective_vecview_charts"] is True
 
     provider = create_provider(spec)
     assert isinstance(provider, mod.UzhiOcrLumaProvider)
+    provider_dp = create_provider(spec_dp)
+    assert isinstance(provider_dp, mod.UzhiOcrLumaProvider)
+
+
+def test_uzhi_ocr_luma_pure_vision_disables_all_pdf_ir_flags() -> None:
+    provider = mod.UzhiOcrLumaProvider(
+        "uzhi_ocr_luma",
+        {
+            "endpoint_url": "http://localhost:8000/v1",
+            "grounding_mode": "pure_vision",
+            "enable_dualmode_pdf_grounding": True,
+            "enable_pdf_ir_inspection": True,
+            "enable_selective_vecview_charts": True,
+        },
+    )
+    assert provider._enable_dualmode_pdf_grounding is False
+    assert provider._enable_pdf_ir_inspection is False
+    assert provider._enable_selective_vecview_charts is False
 
 
 def test_uzhi_ocr_luma_requires_endpoint_url(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -82,9 +111,11 @@ def test_uzhi_ocr_luma_infer_and_normalize_single_image(
         source_path: Path,
         *,
         page_index: int = 0,
-        mode: str = "open_weight_grounding",
+        mode: str = "open_weight_layout_only",
+        auto_derotate_cw: int = 0,
     ) -> tuple[list[dict[str, Any]], str, dict[str, int]]:
         captured["grounding_mode"] = mode
+        captured["auto_derotate_cw"] = auto_derotate_cw
         md = "\n\n".join(str(r["content"]) for r in regions)
         return regions, md, {"applied": 1}
 
@@ -108,8 +139,14 @@ def test_uzhi_ocr_luma_infer_and_normalize_single_image(
 
     assert captured["init"]["endpoint_url"] == "http://localhost:8000/v1"
     assert captured["init"]["model_name"] == "uzhi-ocr-luma-3.2.3"
+    assert captured["init"]["full_page_dpi"] == 260.0
+    assert captured["init"]["full_page_max_side"] == 2600
+    assert captured["init"]["chart_crop_dpi"] == 450.0
     assert captured["init"]["enable_dualmode_pdf_grounding"] is False
-    assert captured["grounding_mode"] == "document_parser_full"
+    assert captured["init"]["enable_pdf_ir_inspection"] is True
+    assert captured["init"]["enable_selective_vecview_charts"] is False
+    assert captured["grounding_mode"] == "open_weight_layout_only"
+    assert captured["auto_derotate_cw"] == 0
     assert isinstance(res.output, ParseOutput)
     assert res.output.example_id == "layout/sample"
     assert res.output.pipeline_name == "uzhi_ocr_luma_3_2_3"
