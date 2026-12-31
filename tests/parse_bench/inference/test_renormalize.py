@@ -153,3 +153,118 @@ def test_base_provider_recompute_cost_is_a_noop() -> None:
     # The other base no-ops the runner relies on are declared on Provider too.
     assert provider.cancel("doc1") is False
     assert provider.consume_active_job_id("doc1") is None
+
+
+def _make_raw_result(pipeline: PipelineSpec, example_id: str = "doc1") -> RawInferenceResult:
+    request = InferenceRequest(
+        example_id=example_id,
+        source_file_path=f"{example_id}.pdf",
+        product_type=ProductType.PARSE,
+    )
+    return RawInferenceResult(
+        request=request,
+        pipeline=pipeline,
+        pipeline_name=pipeline.pipeline_name,
+        product_type=ProductType.PARSE,
+        raw_output={"markdown": "hello"},
+        started_at=datetime(2026, 1, 1),
+        completed_at=datetime(2026, 1, 1),
+        latency_in_ms=1,
+    )
+
+
+class _SimpleFakeProvider:
+    def recompute_cost(self, raw_output: dict) -> None:
+        return None
+
+    def normalize(self, raw: RawInferenceResult) -> InferenceResult:
+        return InferenceResult(
+            request=raw.request,
+            pipeline_name=raw.pipeline_name,
+            product_type=raw.product_type,
+            raw_output=raw.raw_output,
+            output=ParseOutput(
+                example_id=raw.request.example_id,
+                pipeline_name=raw.pipeline_name,
+                pages=[],
+                markdown=raw.raw_output["markdown"],
+            ),
+            started_at=raw.started_at,
+            completed_at=raw.completed_at,
+            latency_in_ms=raw.latency_in_ms,
+        )
+
+
+def test_renormalize_detects_nested_pipeline_name_from_metadata(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """InferenceRunner writes pipeline_name under metadata['pipeline']['pipeline_name']."""
+    pipeline = PipelineSpec(
+        pipeline_name="llamaparse_agentic",
+        provider_name="llamaparse",
+        product_type=ProductType.PARSE,
+    )
+    (tmp_path / "_metadata.json").write_text(
+        json.dumps(
+            {
+                "pipeline": {
+                    "pipeline_name": pipeline.pipeline_name,
+                    "provider_name": pipeline.provider_name,
+                    "product_type": pipeline.product_type.value,
+                    "config": {},
+                }
+            }
+        )
+    )
+    (tmp_path / "doc1.raw.json").write_text(_make_raw_result(pipeline).model_dump_json())
+
+    requested_names: list[str] = []
+
+    def fake_get_pipeline(name: str) -> PipelineSpec:
+        requested_names.append(name)
+        return pipeline
+
+    monkeypatch.setattr(renormalize_mod, "get_pipeline", fake_get_pipeline)
+    monkeypatch.setattr(renormalize_mod, "create_provider", lambda spec: _SimpleFakeProvider())
+
+    assert renormalize_mod.renormalize_results(tmp_path, force=True) == 0
+    assert requested_names == ["llamaparse_agentic"]
+    assert (tmp_path / "doc1.result.json").exists()
+
+
+def test_renormalize_detects_pipeline_name_from_parent_metadata(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Re-normalizing a single category subdirectory finds _metadata.json in its parent."""
+    pipeline = PipelineSpec(
+        pipeline_name="llamaparse_agentic",
+        provider_name="llamaparse",
+        product_type=ProductType.PARSE,
+    )
+    category_dir = tmp_path / "chart"
+    category_dir.mkdir()
+    (tmp_path / "_metadata.json").write_text(json.dumps({"pipeline": {"pipeline_name": pipeline.pipeline_name}}))
+    (category_dir / "doc1.raw.json").write_text(_make_raw_result(pipeline).model_dump_json())
+
+    monkeypatch.setattr(renormalize_mod, "get_pipeline", lambda name: pipeline)
+    monkeypatch.setattr(renormalize_mod, "create_provider", lambda spec: _SimpleFakeProvider())
+
+    assert renormalize_mod.renormalize_results(category_dir, force=True) == 0
+    assert (category_dir / "doc1.result.json").exists()
+
+
+def test_renormalize_only_replaces_trailing_raw_json_suffix(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    pipeline = PipelineSpec(
+        pipeline_name="test_parse_pipeline",
+        provider_name="test_provider",
+        product_type=ProductType.PARSE,
+    )
+    (tmp_path / "_metadata.json").write_text(json.dumps({"pipeline": {"pipeline_name": pipeline.pipeline_name}}))
+    (tmp_path / "doc.raw.json.raw.json").write_text(_make_raw_result(pipeline, "doc.raw.json").model_dump_json())
+
+    monkeypatch.setattr(renormalize_mod, "get_pipeline", lambda name: pipeline)
+    monkeypatch.setattr(renormalize_mod, "create_provider", lambda spec: _SimpleFakeProvider())
+
+    assert renormalize_mod.renormalize_results(tmp_path, force=True) == 0
+    assert (tmp_path / "doc.raw.json.result.json").exists()
+    assert not (tmp_path / "doc.result.json.result.json").exists()
