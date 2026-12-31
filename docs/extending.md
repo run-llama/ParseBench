@@ -24,7 +24,7 @@ class MyParser(Provider):
     ...
 
 register_pipeline(PipelineSpec(pipeline_name="my_parser_fast", provider_name="my_parser",
-                               product_type="parse", base_config={"mode": "fast"}))
+                               product_type="parse", config={"mode": "fast"}))
 ```
 
 ## A new product (task) with its own output
@@ -42,7 +42,8 @@ class QAOutput(BaseModel):
 
 register_output_model("qa", QAOutput)
 
-# scoring: EvaluationRunner.register_evaluator("qa", QAEvaluator())
+# scoring: register on an EvaluationRunner instance
+# runner.register_evaluator("qa", QAEvaluator())
 ```
 
 `QA == "qa"`, `QA.value` and `str(QA)` all work, so code written against the
