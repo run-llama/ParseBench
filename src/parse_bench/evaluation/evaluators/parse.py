@@ -994,13 +994,50 @@ class ParseEvaluator(BaseEvaluator):
         return (pairs, alignments) if pairs else None
 
     @staticmethod
+    def _extra_pred_table_scale(existing_metrics: list[MetricValue]) -> tuple[float, int, int]:
+        """Return the penalty for extra predicted tables plus the table counts.
+
+        Splitting summary rows out into an unannotated second ``<table>`` lets
+        the matched GT table score 100 while evading the penalty for hallucinated
+        table structure.  Scaling by ``expected / max(expected, actual)`` closes
+        that loophole.  Counts are read from explicit count metrics first and
+        fall back to GriTS/TRM metadata so both evaluator paths are covered.
+        """
+        values = {r.metric_name: r.value for r in existing_metrics}
+        expected = values.get("tables_expected")
+        actual = values.get("tables_actual")
+        if expected is None or actual is None:
+            for r in existing_metrics:
+                meta = r.metadata or {}
+                if expected is None:
+                    for key in ("tables_found_expected", "n_gt_tables"):
+                        if isinstance(meta.get(key), int):
+                            expected = float(meta[key])
+                            break
+                if actual is None:
+                    for key in ("tables_found_actual", "n_pred_tables"):
+                        if isinstance(meta.get(key), int):
+                            actual = float(meta[key])
+                            break
+        if expected is None or actual is None:
+            return 1.0, 0, 0
+        n_expected, n_actual = int(expected), int(actual)
+        if n_actual <= n_expected:
+            return 1.0, n_expected, n_actual
+        return n_expected / n_actual, n_expected, n_actual
+
+    @staticmethod
     def _compute_grits_trm_composite(
         existing_metrics: list[MetricValue],
         *,
         trm_unsupported: bool,
     ) -> list[MetricValue]:
         """Emit grits_trm_composite = 0.5*grits_con + 0.5*trm, or grits_con
-        alone when trm_unsupported is True or TRM is missing."""
+        alone when trm_unsupported is True or TRM is missing.
+
+        The result is scaled down when the prediction contains extra tables
+        beyond the ground-truth table count.
+        """
         grits_con: float | None = None
         trm: float | None = None
         for r in existing_metrics:
@@ -1011,37 +1048,49 @@ class ParseEvaluator(BaseEvaluator):
         if grits_con is None:
             return []
 
+        scale, n_expected, n_actual = ParseEvaluator._extra_pred_table_scale(existing_metrics)
+        penalty_suffix = f" × extra-table factor({scale:.3f} = {n_expected}/{n_actual})" if scale < 1.0 else ""
+        common_meta = {
+            "extra_pred_table_scale": scale,
+            "tables_expected": n_expected,
+            "tables_actual": n_actual,
+        }
+
         if trm_unsupported or trm is None:
             reason = "trm_unsupported" if trm_unsupported else "trm_missing"
+            fallback_value = grits_con * scale
             return [
                 MetricValue(
                     metric_name="grits_trm_composite",
-                    value=grits_con,
+                    value=fallback_value,
                     metadata={
+                        **common_meta,
                         "fallback": "grits_only",
                         "reason": reason,
                         "grits_con": grits_con,
                         "trm": trm,
                     },
                     details=[
-                        f"{grits_con:.3f} = grits_con (fallback: {reason}; "
-                        f"raw table_record_match shown separately may differ)",
+                        f"{fallback_value:.3f} = grits_con({grits_con:.3f})"
+                        f" (fallback: {reason}; raw table_record_match shown separately may differ)"
+                        f"{penalty_suffix}",
                     ],
                 )
             ]
 
-        value = 0.5 * grits_con + 0.5 * trm
+        value = (0.5 * grits_con + 0.5 * trm) * scale
         return [
             MetricValue(
                 metric_name="grits_trm_composite",
                 value=value,
                 metadata={
+                    **common_meta,
                     "grits_con": grits_con,
                     "trm": trm,
                     "fallback": None,
                 },
                 details=[
-                    f"{value:.3f} = 0.5 × grits_con({grits_con:.3f}) + 0.5 × trm({trm:.3f})",
+                    f"{value:.3f} = (0.5 × grits_con({grits_con:.3f}) + 0.5 × trm({trm:.3f})){penalty_suffix}",
                 ],
             )
         ]
