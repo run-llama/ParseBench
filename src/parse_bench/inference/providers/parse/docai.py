@@ -225,16 +225,16 @@ def layout_pages_from_grounding(grounding: dict[str, Any]) -> list[ParseLayoutPa
     return out
 
 
-def cost_fields(grounding: dict[str, Any], credit_rate_usd: float) -> dict[str, float]:
-    """One credit per parsed page."""
+def cost_fields(grounding: dict[str, Any], credit_rate_usd: float, credits_per_page: int = 1) -> dict[str, float]:
+    """``credits_per_page`` credits per parsed page (1 for DI-nano, 4 for DI-mini)."""
     pages = len(grounding.get("pages") or [])
     if not pages:
         return {}
     return {
         "num_pages": pages,
-        "credits_used": pages,
-        "cost_usd": pages * credit_rate_usd,
-        "cost_per_page_usd": credit_rate_usd,
+        "credits_used": pages * credits_per_page,
+        "cost_usd": pages * credits_per_page * credit_rate_usd,
+        "cost_per_page_usd": credits_per_page * credit_rate_usd,
     }
 
 
@@ -258,6 +258,7 @@ class DocAIProvider(Provider):
         self._credit_rate = float(
             self.base_config.get("credit_rate_usd") or os.getenv("DOCAI_CREDIT_RATE_USD") or _CREDIT_RATE_USD
         )
+        self._credits_per_page = int(self.base_config.get("credits_per_page", 1))
         self._kb_id: str | None = None
         self._kb_lock = threading.Lock()
         self._uploads: dict[str, tuple[str, str]] = {}  # upload name -> (file_id, job_id), for retries
@@ -381,7 +382,7 @@ class DocAIProvider(Provider):
                 "grounding": grounding,
                 "usage": (job.get("result") or {}).get("usage"),
                 "options": self._options,
-                **cost_fields(grounding, self._credit_rate),
+                **cost_fields(grounding, self._credit_rate, self._credits_per_page),
             },
             started_at=started,
             completed_at=completed,
