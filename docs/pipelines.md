@@ -299,6 +299,12 @@ parse workflow), `effort`, `prompt_hint`, `figure_enhancement`, `credit_rate_usd
 | `nutrient_dws_understand` | `understand` mode, adds semantic enrichment | `NUTRIENT_DWS_API_KEY` |
 | **`nutrient_dws_agentic`** | `agentic` mode, visual reasoning (In paper: *Nutrient DWS (Agentic)*) | `NUTRIENT_DWS_API_KEY` |
 
+### Luminir Document Parser
+
+| Pipeline | Description | Env Var |
+|---|---|---|
+| `luminir_document_parser` | Luminir Document Parser REST API (Markdown, tables as HTML, element boxes) | `LUMINIR_API_KEY` |
+
 ## Self-hosted Model Pipelines
 
 These pipelines require you to deploy the model on your own infrastructure (e.g., via vLLM, Modal, etc.) and set the endpoint URL in `.env`.

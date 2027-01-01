@@ -3459,3 +3459,17 @@ def register_parse_pipelines(register_fn) -> None:  # type: ignore[no-untyped-de
             },
         )
     )
+
+    # =========================================================================
+    # Luminir Document Parser
+    # =========================================================================
+    register_fn(
+        PipelineSpec(
+            pipeline_name="luminir_document_parser",
+            provider_name="luminir",
+            product_type=ProductType.PARSE,
+            config={
+                "timeout": 1500,  # per-document conversion limit, under the runner's 1800 second per-file limit
+            },
+        )
+    )
