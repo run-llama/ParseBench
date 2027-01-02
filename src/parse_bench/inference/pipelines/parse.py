@@ -3062,6 +3062,50 @@ def register_parse_pipelines(register_fn) -> None:  # type: ignore[no-untyped-de
         )
     )
 
+    # Uzhi-OCR-Luma 3.2.3 (Uzhi-AI/Uzhi-OCR-Luma-3.2.3, 0.85B, BF16, Apache-2.0): single standalone
+    # weight served via vLLM (pure-pixel prompts) + pure-CPU Apache-2.0 pypdfium2 grounding.
+    register_fn(
+        PipelineSpec(
+            pipeline_name="uzhi_ocr_luma_3_2_3",
+            provider_name="uzhi_ocr_luma",
+            product_type=ProductType.PARSE,
+            config={
+                "endpoint_url": "",  # via UZHI_LUMA_ENDPOINT_URL
+                "model": "uzhi-ocr-luma-3.2.3",  # via UZHI_LUMA_MODEL
+                "grounding_mode": "open_weight_layout_only",  # via UZHI_LUMA_GROUNDING_MODE
+                "enable_dualmode_pdf_grounding": False,  # via UZHI_LUMA_DUALMODE_PDF_GROUNDING
+                "enable_pdf_ir_inspection": True,
+                "enable_selective_vecview_charts": False,
+                "dpi": 260.0,
+                "full_page_max_side": 2600,
+                "crop_dpi": 350.0,
+                "chart_crop_dpi": 450.0,
+                "timeout": 600.0,
+            },
+        )
+    )
+
+    register_fn(
+        PipelineSpec(
+            pipeline_name="uzhi_ocr_luma_3_2_3_parser",
+            provider_name="uzhi_ocr_luma",
+            product_type=ProductType.PARSE,
+            config={
+                "endpoint_url": "",  # via UZHI_LUMA_ENDPOINT_URL
+                "model": "uzhi-ocr-luma-3.2.3",  # via UZHI_LUMA_MODEL
+                "grounding_mode": "document_parser_full",  # via UZHI_LUMA_GROUNDING_MODE
+                "enable_dualmode_pdf_grounding": False,  # via UZHI_LUMA_DUALMODE_PDF_GROUNDING
+                "enable_pdf_ir_inspection": True,
+                "enable_selective_vecview_charts": True,
+                "dpi": 260.0,
+                "full_page_max_side": 2600,
+                "crop_dpi": 350.0,
+                "chart_crop_dpi": 450.0,
+                "timeout": 600.0,
+            },
+        )
+    )
+
     # =========================================================================
     # florin-parser-nano (florin-inc/florin-parser-nano, fine-tune of
     # KDLAI/KDL-Frontier-Parser-nano; same serving requirements)

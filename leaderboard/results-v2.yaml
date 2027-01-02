@@ -348,3 +348,13 @@ rows:
   pipeline: google_docai_layout
   results_revision: 9eb2ff6624d5f6a58712f3e2ec258ac72b2884c7
   run_dates: '2026-12-18'
+- provider: Uzhi-OCR-Luma 3.2.3 (0.85B)
+  status: verified
+  pipeline: uzhi_ocr_luma_3_2_3
+  results_revision: refs/pr/39
+  run_dates: '2026-12-31'
+- provider: Uzhi-OCR-Luma 3.2.3 Parser (0.85B)
+  status: verified
+  pipeline: uzhi_ocr_luma_3_2_3_parser
+  results_revision: refs/pr/39
+  run_dates: '2026-12-31'
