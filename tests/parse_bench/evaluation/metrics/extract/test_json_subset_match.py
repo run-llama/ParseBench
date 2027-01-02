@@ -189,6 +189,26 @@ def test_order_invariant_pairing_recovers_dropped_middle_row() -> None:
     assert score == 0.75, f"expected 0.75, got {score}"
 
 
+def test_missing_row_assignment_counts_the_unmatched_leaves() -> None:
+    short = {"sku": "A"}
+    long = {"sku": "B", "details": {"color": "red", "size": "M", "kind": "shirt", "store": "local"}}
+    actual = {"rows": [{"sku": "B", "details": {"color": "red", "size": "M"}}]}
+
+    # The long row has two missing leaves, the unrelated short row only one
+    # mismatch. Pairing with the long row recovers three of six leaves.
+    for rows in ([short, long], [long, short]):
+        assert json_subset_match_score({"rows": rows}, actual) == 3 / 6
+
+
+def test_complete_row_beats_its_subset_when_one_row_is_missing() -> None:
+    short = {"kind": "shirt"}
+    long = {"kind": "shirt", "color": "red", "size": "M"}
+
+    # Both rows are exact subset matches. The complete row contributes more leaves.
+    for rows in ([short, long], [long, short]):
+        assert json_subset_match_score({"rows": rows}, {"rows": [long]}) == 3 / 4
+
+
 def test_tied_assignment_prefers_index_order() -> None:
     """When every pairing is a near-miss (uniform approximate cost matrix),
     index order must win the tie deterministically. Pins the eps*|i-j|
