@@ -41,12 +41,18 @@ export async function indexFolder(params: IndexFolderParams): Promise<IndexRespo
   })
 }
 
-export async function browseDirectory(path?: string): Promise<BrowseResponse> {
+export async function browseDirectory(path: string, signal: AbortSignal): Promise<BrowseResponse | null> {
   const url = apiUrl('/api/browse')
-  if (path && path.trim()) {
+  if (path.trim()) {
     url.searchParams.set('path', path.trim())
   }
-  return fetchJson<BrowseResponse>(url.toString())
+  try {
+    const directory = await fetchJson<BrowseResponse>(url.toString(), { signal })
+    return signal.aborted ? null : directory
+  } catch (error) {
+    if (signal.aborted) return null
+    throw error
+  }
 }
 
 export async function loadDocument(sessionId: string, docId: string): Promise<DocumentResponse> {

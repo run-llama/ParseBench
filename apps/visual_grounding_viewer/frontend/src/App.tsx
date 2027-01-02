@@ -1226,13 +1226,15 @@ function App() {
         </section>
       </main>
 
-      <DirectoryBrowserModal
-        open={browseTarget !== null}
-        title={browseTitle}
-        initialPath={browseInitialPath}
-        onClose={() => setBrowseTarget(null)}
-        onSelect={handleBrowseSelect}
-      />
+      {browseTarget ? (
+        <DirectoryBrowserModal
+          key={browseTarget}
+          title={browseTitle}
+          initialPath={browseInitialPath}
+          onClose={() => setBrowseTarget(null)}
+          onSelect={handleBrowseSelect}
+        />
+      ) : null}
     </div>
   )
 }
