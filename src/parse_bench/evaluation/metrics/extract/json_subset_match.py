@@ -144,6 +144,7 @@ def _flatten_normalized_leaves(
     *,
     case_sensitive: bool,
     normalize_dates: bool,
+    schema_node: Any = None,
     _path: tuple[Any, ...] = (),
 ) -> dict[tuple[Any, ...], Any]:
     """Flatten a JSON-like value into {path: normalized_leaf}.
@@ -152,7 +153,8 @@ def _flatten_normalized_leaves(
     pairing. Strings are normalized the same way the scalar scoring path
     normalizes them (lowercase unless case_sensitive, then date
     normalization) so the approximate cost agrees with the real scorer on
-    exact matches. Empty dicts / lists are kept as leaves, matching
+    exact matches. Nullable numbers use the same zero/null equivalence
+    as scalar scoring. Empty dicts / lists are kept as leaves, matching
     `_count_leaves` semantics.
     """
     if isinstance(value, dict) and value:
@@ -160,7 +162,11 @@ def _flatten_normalized_leaves(
         for k, v in value.items():
             flat.update(
                 _flatten_normalized_leaves(
-                    v, case_sensitive=case_sensitive, normalize_dates=normalize_dates, _path=(*_path, k)
+                    v,
+                    case_sensitive=case_sensitive,
+                    normalize_dates=normalize_dates,
+                    schema_node=_descend_schema_for_key(schema_node, k),
+                    _path=(*_path, k),
                 )
             )
         return flat
@@ -169,7 +175,11 @@ def _flatten_normalized_leaves(
         for i, v in enumerate(value):
             flat.update(
                 _flatten_normalized_leaves(
-                    v, case_sensitive=case_sensitive, normalize_dates=normalize_dates, _path=(*_path, i)
+                    v,
+                    case_sensitive=case_sensitive,
+                    normalize_dates=normalize_dates,
+                    schema_node=_descend_schema_for_items(schema_node),
+                    _path=(*_path, i),
                 )
             )
         return flat
@@ -178,6 +188,8 @@ def _flatten_normalized_leaves(
         if normalize_dates:
             normalized = normalize_date_string(normalized)
         return {_path: normalized}
+    if _is_nullable_numeric_field(schema_node):
+        value = _normalize_nullable_numeric(value)
     return {_path: value}
 
 
@@ -306,11 +318,15 @@ def _compute_score_with_weight(
             assigned = {i: i for i in range(min(len(expected), len(actual)))}
         else:
             expected_flat = [
-                _flatten_normalized_leaves(item, case_sensitive=case_sensitive, normalize_dates=normalize_dates)
+                _flatten_normalized_leaves(
+                    item, case_sensitive=case_sensitive, normalize_dates=normalize_dates, schema_node=item_schema
+                )
                 for item in expected
             ]
             actual_flat = [
-                _flatten_normalized_leaves(item, case_sensitive=case_sensitive, normalize_dates=normalize_dates)
+                _flatten_normalized_leaves(
+                    item, case_sensitive=case_sensitive, normalize_dates=normalize_dates, schema_node=item_schema
+                )
                 for item in actual
             ]
             # Tie-break toward index order: scipy does not document which
