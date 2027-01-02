@@ -448,6 +448,9 @@ class ParseFormFieldRule(ParseRuleBase):
     # Source-verified print outside the entered value: an external subtraction
     # operator, literal instruction, or preset text in a blank field (e.g. IBAN DE).
     printed_value_prefix: str | None = None
+    # Whole-unit positions in a printed amount or count. Exclude the
+    # currency, sign and printed cents. Identifiers keep their leading zeros.
+    integer_boxes: int | None = Field(default=None, ge=1, strict=True)
 
 
 class ParseFormattingRule(ParseRuleBase):

@@ -1,11 +1,14 @@
 # How the Forms scorer identifies a field
 
-A parser can preserve an entire table and still put a correct answer in the
-wrong row. A scorer can make the same mistake when it searches for an answer
-next to a repeated caption. The Forms metric uses printed evidence to locate
-each field before comparing its answer. Replaying a saved output with different
-scorer or dataset revisions can change its score. Pin both revisions when
-comparing systems.
+An answer is correct only when it belongs to the right field. If two rows
+both say “Name”, finding a name somewhere on the page cannot tell us which
+row it belongs to. An empty answer box and a missing row also convey
+different information.
+
+The input is Markdown. It can omit the source coordinates, merge headings
+or change reading order. The scorer reconstructs the relationship between
+each prompt and its answer from the remaining evidence. Pin the dataset
+and scorer revisions when comparing systems.
 
 ## Locating two fields under one heading
 
@@ -37,6 +40,22 @@ The two names above pass. Moving Robin to the second row loses the first
 answer and gives the second field someone else's value. Removing the second
 row breaks the evidence for the ordinal positions. Writing Casey into its
 empty first cell costs credit for that field alone.
+
+A numbered amount can have two printed identifiers. The row
+“Allowed expenses 81100 + 32.89 • 16” assigns 32.89 to field 81100 on
+line 16. The printed page establishes the caption, any spending limit
+and both identifiers. Emphasis and a split across cells preserve that
+evidence. The code, amount and margin must share a table row.
+
+A table can omit the margin when the full prompt and field code identify
+one local answer. An implicit blank needs its own cell. A missing cell,
+a competing answer column or a row of numbers continuing below can make
+the assignment ambiguous. A printed zero is an answer.
+
+An arrow between two boxes separates their answers. A rule for the
+destination must identify both its own line and the source code. Changing
+one amount leaves the other box intact. Check a separately labelled copy
+against its own box, including when a copy contradicts the first entry.
 
 ## Choosing the evidence
 
@@ -81,6 +100,24 @@ entered portion in `value`. A prefix by itself cannot supply a missing filled
 answer. A continuation after a printed instruction can still add a value to
 an empty field.
 
+If a printed note marker such as `❹` follows a caption, record the glyph in
+`printed_value_prefix`. The scorer can then read `Registration code 4:` as
+the same caption. A digit after the colon or attached to the entered code
+remains part of the answer.
+
+A caption can introduce one row of character boxes. The scorer compares the
+entire row, including when a second copy presents the code in another layout.
+An explicit blank, a new prompt or multiple detached rows break that link.
+When a form repeats a caption for several people, include the person's
+section in the rule. A bare caption alone may leave ownership ambiguous.
+
+For a nonnegative whole amount or count, set `integer_boxes` on the rule
+to the number of printed digit positions. Exclude the currency symbol, sign
+box and fixed cents. Keep the unpadded whole number in `value`. Six digit
+positions let `000126` and `£126.00` represent the same amount. Accounting
+parentheses or a percent sign can change its meaning. Leave this attribute
+off account numbers, dates and identifiers.
+
 ## When a selection control disappears
 
 Some PDF exports preserve the printed instruction but drop the selection
@@ -96,6 +133,80 @@ several choices on one such line costs at most one claim for that line.
 Omitted and unchecked marks are neutral. A detached mark or incomplete
 caption may lack enough evidence to assign the claim. Keep the usual
 checkbox rule for every visible control.
+
+## Where the scorer infers ownership
+
+The reader turns Markdown and HTML into the same cells, tokens, controls
+and explicit blanks. It finds candidate captions, restricts them to their
+sections, then chooses a sequence of non-overlapping captions in reading
+order. Unused captions can still identify fields in reordered blocks.
+
+For a table with row labels and fewer columns than the source, the reader
+can skip empty spacers while keeping the remaining columns in order.
+A swap must still count as a swap. On other layouts, such as a table
+without row labels or a cell spanning several columns, the reader can use
+similarity to reference values to pick an alignment. An answer before a
+caption can also need a value match. These inferences can give false
+credit. Check them by moving a value or changing one of two equal answers
+and inspecting both fields.
+
+## Counting correct answers
+
+Use `result = score_forms(ref, markdown)`. The field index in
+`result.field_matches` points into `ref.items` and excludes anchors. Each
+scored field appears once, including a blank or an unchecked option.
+
+| Field match | Meaning |
+| --- | --- |
+| `True` | The scorer linked the answer to the field and accepted it. |
+| `False` | The scorer recorded a field error, including a missing answer. |
+| `None` | The output gave insufficient evidence to check this field individually. |
+
+`result.field_accuracy` divides the number of matches by the number of
+scored fields. For example, two matches, one error and one unresolved field
+give 2/4. The value is `None` when there are no scored fields. To pool pages,
+sum the three counts in `result.metadata()["field_counts"]` across pages,
+then divide the total matched count by the sum of all three totals.
+
+If several fields share a caption, one occurrence of the expected value
+can preserve page credit. It stays unverified for an individual field
+when the expected value alone determined the assignment.
+
+The published `result.score` still uses severity, coverage and grouping.
+A repeated omission can count once toward a severity limit while leaving
+several field errors. Extra fields, dropped printed IDs and table structure
+affect the page score separately. A value found somewhere in a flattened
+table can preserve content credit even when the row is unknown. That field
+stays unverified in the match count.
+
+For a new output format, start with the cells and tokens in
+`forms_v2_inputs.py`. Check the field and the text it owns before changing
+value comparison in `forms_v2_values.py`. The scoring policy in
+`forms_v2_score.py` takes the resulting field decisions and has no Markdown
+parser or provider configuration.
+
+## How the page score differs
+
+The page takes the lowest of the proportional score, the severity score
+and twice the coverage. Each field contributes its largest loss once.
+The proportional score is `1 − total loss / (number of fields + 3)`.
+
+| Error | Example | Field loss | First severity penalty |
+| --- | --- | ---: | ---: |
+| Critical | A changed digit or an invented answer | 1 | 0.10 |
+| Major | A missing filled value or a lost signature | 0.5 | 0.05 |
+| Minor | A missing blank or a typo | 0.2 | 0.01 |
+
+Further critical and major errors in each class cost the same penalty
+times the smaller of one and ten divided by the number of fields. Minor
+penalties total at most 0.15. A changed single choice counts once. When
+a supported noncritical error affects every instance in a group of at
+least three, the severity calculation discounts one occurrence.
+
+Coverage uses the higher of two fractions, all checkable fields located
+and populated fields located. An unlocated empty cell under a recognized
+table heading leaves the first denominator. Coverage below one half can lower the
+final score.
 
 ## Verifying a change
 

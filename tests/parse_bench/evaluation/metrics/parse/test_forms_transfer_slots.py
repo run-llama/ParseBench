@@ -266,3 +266,183 @@ def test_printed_amount_limits_and_row_codes_do_not_count_as_answers() -> None:
     for target, value in enumerate(("32.89", "22.89")):
         bad = score_forms(ref, output.replace(value, "200.00"))
         assert {e.item for e in bad.events if e.charged} == {target}
+
+
+def test_printed_margin_binds_the_amount_across_cells_and_ignores_emphasis() -> None:
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": "81100 (16) Allowed expenses", "value": "32.89"},
+            {"type": "form_field", "label": "81200 Add previous rows", "value": "87.13"},
+        ]
+    )
+    assert ref
+    ref.page_text = "Allowed expenses (maximum $200.00) 81100 + •16\nAdd previous rows 81200 = ◄ - 17"
+    first = "Allowed expenses **(maximum $200.00)** **81100** + 32.89 • **16**"
+    total = "Add previous rows 81200 = 87.13 ◄ – 87.13 **17**"
+    grid = (
+        "<table><tr><td>Allowed expenses (maximum $200.00)</td><td>81100</td>"
+        "<td colspan='2'>+ 32.89</td><td>• 16</td></tr></table>"
+    )
+    wrapped = grid.replace("</td><td>81100", "</td></tr><tr><td></td><td>81100")
+    for row in (first, grid, wrapped):
+        page = row + "\n" + total
+        assert score_forms(ref, page).score == 1
+        for wrong in ("200.00", "−32.89", "32.89 74.11", "32,.89", "[___]"):
+            assert score_forms(ref, page.replace("32.89", wrong)).field_matches == {0: False, 1: True}
+        assert score_forms(ref, page.replace("16", "18")).field_matches[0] is False
+        assert score_forms(ref, page.replace("87.13", "28.00", 1)).field_matches == {0: True, 1: False}
+
+    for invalid in (
+        first + "\nAllowed expenses 81100 = 35.67 16",
+        first.replace("32.89 • **16**", "32.8916"),
+        grid.replace(">+ 32.89", ">+ 32.89</td></tr><tr><td>"),
+        grid.replace(">• 16", ">• 16</td><td>72.83"),
+    ):
+        assert not score_forms(ref, invalid + "\n" + total).field_matches[0]
+
+
+def test_repeated_numbered_blank_cannot_hide_a_contradictory_copy() -> None:
+    ref = reference_from_rules([{"type": "form_field", "label": "81100 (16) Allowed expenses", "value": None}])
+    assert ref
+    ref.page_text = "Allowed expenses 81100 + 16"
+    row = "<table><tr><td>Allowed expenses</td><td>81100 +</td><td></td><td>16</td></tr></table>"
+    assert score_forms(ref, row).score == 1
+    explicit = row.replace("<td></td>", "<td>[___]</td>")
+    assert score_forms(ref, row + explicit).score == 1
+    for extra in ("813.92", "0.00", "12", "apples"):
+        bad = explicit.replace("[___]", extra)
+        assert not score_forms(ref, row + bad).field_matches[0]
+        assert not score_forms(ref, bad + row).field_matches[0]
+    assert not score_forms(ref, row.replace("16", "19")).field_matches[0]
+    assert not score_forms(ref, row.replace("81100", "81105")).field_matches[0]
+    assert not score_forms(ref, "81100 Allowed expenses + 81100 • 16").field_matches[0]
+
+
+def test_explicit_blank_at_the_end_of_a_numbered_prompt_only_counts_once() -> None:
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": "73145 (9) Office expenses", "value": ""},
+            {"type": "form_field", "label": "73146 Total expenses", "value": "49.80"},
+        ]
+    )
+    assert ref
+    ref.page_text = "Office expenses 73145 + 9\nTotal expenses 73146 = ► – 10"
+    row = "- **Office expenses 73145 9:** [___]"
+    total = "- **Total expenses 73146 10:**\n  - : 49.80\n  - : 49.80"
+    page = row + "\n" + total
+    assert score_forms(ref, page).score == 1
+    for wrong in (page.replace("73145", "83145"), page + "\n" + row.replace("[___]", "0.00")):
+        assert score_forms(ref, wrong).field_matches == {0: False, 1: True}
+    for wrong in (page.replace("49.80", "58.30", 1), page[:-5] + "48.90", page + "\n  - : 0.00"):
+        assert score_forms(ref, wrong).field_matches == {0: True, 1: False}
+
+
+def test_amounts_use_their_own_printed_code_even_in_a_short_table() -> None:
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": "82101 Mileage credit", "value": "45.00"},
+            {"type": "form_field", "label": "82102 Equipment grant", "value": ""},
+        ]
+    )
+    assert ref
+    ref.page_text = "Mileage credit 82101\nEquipment grant 82102"
+    grid = (
+        "<table><tr><td>Mileage credit</td><td>82101</td><td>45.00</td></tr>"
+        "<tr><td>Equipment grant</td><td>82102</td><td></td></tr></table>"
+    )
+    assert score_forms(ref, grid).score == 1
+    explicit = grid.replace("<td></td>", "<td>[___]</td>")
+    assert score_forms(ref, grid + explicit).score == 1
+    for wrong in (grid.replace("45.00", "54.00"), grid.replace("82101", "82111")):
+        assert score_forms(ref, grid + wrong).field_matches == {0: False, 1: True}
+    assert score_forms(ref, explicit.replace("[___]", "0.00")).field_matches == {0: True, 1: False}
+
+
+def test_amount_code_after_a_detail_prompt_is_not_an_invented_answer() -> None:
+    ref = reference_from_rules(
+        [{"type": "form_field", "label": name, "value": ""} for name in ("(details):", "83211 (12) Other expenses")]
+    )
+    assert ref
+    ref.page_text = "Other expenses (details): 83211 + 12"
+    assert score_forms(ref, ref.page_text).score == 1
+    assert not score_forms(ref, ref.page_text.replace("83211", "supplies 83211")).field_matches[0]
+
+
+def test_sibling_code_is_part_of_a_nested_amount_prompt() -> None:
+    ref = reference_from_rules([{"type": "form_field", "label": "73145 (9) Studio income — Net", "value": ""}])
+    assert ref
+    ref.page_text = "Studio income Gross 71142 Net 73145 + 9"
+    row = (
+        "<table><tr><td>Studio income</td><td>Gross 71142</td><td>19.87</td>"
+        "<td>Net 73145</td><td>+</td><td>9</td><td>[___]</td></tr></table>"
+    )
+    assert score_forms(ref, row).score == 1
+    for wrong in ("71142", "73145", "Studio income", "Net"):
+        assert not score_forms(ref, row.replace(wrong, "Wrong")).field_matches[0]
+    assert not score_forms(ref, row.replace("[___]", "19.87")).field_matches[0]
+
+
+def test_an_arrow_separates_two_numbered_inputs_even_if_one_has_unexpected_text() -> None:
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": "73146 Total expenses", "value": ""},
+            {"type": "form_field", "label": "(10) Amount from line 73146", "value": ""},
+        ]
+    )
+    assert ref
+    ref.page_text = "Total expenses 73146 = ► – 10"
+    grid = (
+        "<table><tr><td>Total expenses</td><td>73146</td><td>=</td><td>[___]</td>"
+        "<td>◄</td><td>–</td><td>[___]</td><td>10</td></tr></table>"
+    )
+    assert score_forms(ref, grid).score == 1
+    assert score_forms(ref, grid.replace("[___]", "")).score == 1
+    before, after = grid.split("◄")
+    for invented in ("0.00", "12", "words"):
+        assert score_forms(ref, before.replace("[___]", invented) + "◄" + after).field_matches == {0: False, 1: True}
+        assert score_forms(ref, before + "◄" + after.replace("[___]", invented)).field_matches == {0: True, 1: False}
+    assert score_forms(ref, grid.replace(">10<", ">11<")).field_matches == {0: False, 1: False}
+    for bad in (grid.replace("73146", "73147"), grid.replace("Total expenses", "Total dues")):
+        assert score_forms(ref, grid + bad).field_matches == {0: False, 1: False}
+    label = "\n(10) Amount from line 73146: "
+    assert score_forms(ref, grid + label + "34.00").field_matches == {0: True, 1: False}
+    assert score_forms(ref, before + "◄" + after.replace("[___]", "34.00") + label + "[___]").field_matches == {
+        0: True,
+        1: False,
+    }
+
+
+def test_a_field_code_alone_is_not_an_empty_or_adjacent_column_answer() -> None:
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": "82101 Mileage credit", "value": "45.00"},
+            {"type": "form_field", "label": "82102 Equipment grant", "value": ""},
+        ]
+    )
+    assert ref
+    ref.page_text = "Mileage credit 82101\nEquipment grant 82102"
+    row = "<tr><td>Mileage credit</td><td>82101</td><td>45.00</td></tr>"
+    blank = "<tr><td>Equipment grant</td><td>82102</td><td></td></tr>"
+    for invalid in (
+        blank.replace("<td></td>", ""),
+        blank + "<tr><td></td><td></td><td>12.35</td></tr>",
+    ):
+        result = score_forms(ref, f"<table>{row}{invalid}</table>")
+        assert result.field_matches == {0: True, 1: False}
+    columns = "<tr><th>Title</th><th>ID</th><th>Current</th><th>Prior</th></tr>"
+    shifted = row.replace("<td>45.00", "<td></td><td>45.00")
+    assert not score_forms(ref, f"<table>{columns}{shifted}{blank}</table>").field_matches[0]
+
+
+def test_moving_a_field_code_and_margin_together_cannot_relabel_the_previous_row() -> None:
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": "71600 (16) New equipment (use worksheet)", "value": ""},
+            {"type": "form_field", "label": "71700 (17) Training costs", "value": ""},
+        ]
+    )
+    assert ref
+    ref.page_text = "New equipment (use worksheet) 71600 + 16\nTraining costs 71700 + 17"
+    assert score_forms(ref, ref.page_text).score == 1
+    shifted = "Allowable amount 71600 + 16\n" + ref.page_text.replace("71600 + 16", "71700 + 17")
+    assert score_forms(ref, shifted).field_matches == {0: False, 1: False}

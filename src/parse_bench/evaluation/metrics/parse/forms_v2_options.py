@@ -8,46 +8,97 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from dataclasses import dataclass
 
-from .forms_v2 import (
+from .forms_v2_inputs import (
+    _BLANK,
     CHECKED_CHARS,
     UNCHECKED_CHARS,
     Cell,
     Out,
     Reading,
+    Readings,
     Reference,
     Tok,
-    _cell_keys,
-    _cell_tokens,
     _isdigits,
-    _line_reading,
-    _merged_cell,
-    _next_cell,
-    _numbered_option_marks,
-    _rating_header,
-    _rule_path,
+    phrase_starts,
+    record_slot,
     word_keys,
 )
 from .forms_v2_records import _numbered_sections
 
 
-def _option_details(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _rating_header(tokens: list[Tok], text: str, expected: list[str]) -> bool:
+    """A shortened word needs a printed period. A lone initial needs a second word."""
+    return len(tokens) == len(expected) and all(
+        t.key == word
+        or ((len(t.key) >= 3 or len(expected) > 1) and word.startswith(t.key) and text[t.end : t.end + 1] == ".")
+        for t, word in zip(tokens, expected, strict=True)
+    )
+
+
+def _numbered_option_marks(
+    out: Out, prompt: list[str], choices: dict[int, tuple[str, ...]], *, heading: bool = False
+) -> dict[int, int]:
+    """Bind a complete numbered list by the captions between consecutive marks."""
+    by_label = {label: x for x, label in choices.items()}
+    if not all(by_label) or len(by_label) != len(choices):
+        return {}
+    matches = []
+    heading_seen = False
+    for ci, c in enumerate(out.cells):
+        pos = c.first + len(prompt)
+        if c.table >= 0 or pos > c.last + 1 or out.token_keys[c.first : pos] != prompt:
+            continue
+        if heading:
+            if not c.text.startswith("#") or c.marks:
+                continue
+            if heading_seen:
+                return {}
+            heading_seen = True
+            pos = c.last + 1
+        if pos > c.last:
+            # A bare number is too weak to own choices on another line.
+            following = out.next_line(ci)
+            if len(prompt) == 1 or following < 0:
+                continue
+            c = out.cells[following]
+            pos = c.first
+        marks = [j for j in range(pos, c.last + 1) if out.toks[j].box]
+        if len(marks) != len(choices):
+            continue
+        # Both ends marked or neither end marked means direction is ambiguous.
+        leading = marks[0] == pos
+        if leading == (marks[-1] == c.last):
+            continue
+        bounds = [*marks, c.last + 1] if leading else [pos - 1, *marks]
+        found = {}
+        for j, mark in enumerate(marks):
+            label = tuple(out.token_keys[bounds[j] + 1 : bounds[j + 1]])
+            if label in by_label:
+                found[by_label[label]] = mark
+        if len(found) == len(choices):
+            matches.append(found)
+    return matches[0] if len(matches) == 1 else {}
+
+
+def _option_details(ref: Reference, out: Out) -> Readings:
     """A parenthetical follow-up belongs to the option immediately above it."""
     branches: dict[tuple[str, ...], list[int]] = {}
-    for x, it in enumerate(ref.items):
-        if it.kind != "text" or it.location or it.indexed_cell or not it.ctx or not it.label.startswith("("):
+    for x, it in ref.unpositioned:
+        if it.kind != "text" or not it.ctx or not it.label.startswith("("):
             continue
         if x >= 2 and ref.items[x - 2].kind == "box" and ref.items[x - 2].label == it.ctx:
             branches.setdefault(tuple(word_keys(it.ctx)), []).append(x)
     if len(branches) < 2:
         return {}
-    titles = {tuple(word_keys(ref.items[x].label)) for xs in branches.values() for x in xs}
+    titles = {tuple(ref.items[x].label_words) for xs in branches.values() for x in xs}
     seen = False
-    result: dict[int, Reading | None] = {}
-    for i, c in enumerate(out.cells):
-        if c.table >= 0 or c.last < c.first or not out.toks[c.first].box:
+    result: Readings = {}
+    for i, c in out.lines:
+        if c.last < c.first or not out.toks[c.first].box:
             continue
-        matches = branches.get(tuple(_cell_keys(out, i)), [])
+        matches = branches.get(tuple(c.words), [])
         if len(matches) != 1:
             continue
         [x] = matches
@@ -55,14 +106,14 @@ def _option_details(ref: Reference, out: Out) -> dict[int, Reading | None]:
             result[x] = None
             continue
         result[x] = None
-        if (j := _next_cell(out, i)) >= 0:
+        if (j := out.next_line(i)) >= 0:
             row = out.cells[j]
             title, sep, body = row.text.partition(":")
             if not sep or tuple(word_keys(title)) not in titles:
                 continue
             seen = True
-            if body.strip() and word_keys(title) == word_keys(ref.items[x].label):
-                result[x] = _line_reading(out, row, len(title) + 1)
+            if body.strip() and word_keys(title) == ref.items[x].label_words:
+                result[x] = out.read(row, len(title) + 1)
     if not seen:
         result.clear()
     # A letter immediately after a printed note can introduce the next
@@ -70,13 +121,13 @@ def _option_details(ref: Reference, out: Out) -> dict[int, Reading | None]:
     # heading in the source and once in the output.
     if ref.page_text:
         paper = " ".join(ref.page_text.split())
-        text = " ".join(" ".join(c.text for c in out.cells).replace(r"\n", " ").split())
+        text = " ".join(" ".join(c.text for c in out.cells).replace(r"\n", " ").replace(_BLANK, " ").split())
         for xs in branches.values():
             if len(xs) != 1 or xs[0] + 1 >= len(ref.items):
                 continue
             x = xs[0]
             it, following = ref.items[x : x + 2]
-            if following.kind != "anchor" or len(word_keys(following.label)) < 3:
+            if following.kind != "anchor" or len(following.label_words) < 3:
                 continue
             if x in result or text.count(it.label) != 1 or text.count(it.ctx) != 1:
                 continue
@@ -90,10 +141,10 @@ def _option_details(ref: Reference, out: Out) -> dict[int, Reading | None]:
 def section_pair_marks(ref: Reference, out: Out) -> dict[int, int]:
     """Bind the final two box-owner pairs. Instructions may contain an example mark."""
     rows: dict[tuple[str, str], dict[str, list[int]]] = {}
-    for x, it in enumerate(ref.items):
-        if it.kind != "box" or it.group >= 0 or it.location or it.indexed_cell:
+    for x, it in ref.option_fields:
+        if it.group >= 0 or it.indexed_cell:
             continue
-        if m := re.fullmatch(r"(\d+) - ([^—]+) — ([^—]+)", _rule_path(it)):
+        if m := re.fullmatch(r"(\d+) - ([^—]+) — ([^—]+)", it.path):
             rows.setdefault((m[1], m[2]), {}).setdefault(m[3], []).append(x)
     if not rows:
         return {}
@@ -123,23 +174,21 @@ def section_pair_marks(ref: Reference, out: Out) -> dict[int, int]:
         for i, c in enumerate(lines):
             if split and i != 1:
                 continue
-            marks = [t for t in range(c.first, c.last + 1) if out.toks[t].box]
+            marks = c.marks
             if len(marks) < 2:
                 continue
             left, right = marks[-2:]
             if len(marks) > 2:
                 # A third mark can illustrate an instruction, but it must
                 # not introduce an additional answer for an existing owner.
-                lead = tuple(t.key for t in out.toks[marks[0] + 1 : left])
+                lead = tuple(out.token_keys[marks[0] + 1 : left])
                 if len(marks) > 3 or not lead or any(lead[: len(name)] == name for name in labels):
                     continue
             prompt = [t.key for t in out.toks[c.first : left] if not t.box]
-            if keys != prompt and not (
-                len(keys) >= 5 and any(prompt[j : j + len(keys)] == keys for j in range(len(prompt)))
-            ):
+            if keys != prompt and not (len(keys) >= 5 and phrase_starts(prompt, keys)):
                 if i != 1 or word_keys(lines[0].text) != [number, *keys]:
                     continue
-            names = [tuple(t.key for t in out.toks[a + 1 : b]) for a, b in ((left, right), (right, c.last + 1))]
+            names = [tuple(out.token_keys[a + 1 : b]) for a, b in ((left, right), (right, c.last + 1))]
             if len(labels) != 2 or set(names) != labels.keys():
                 continue
             for name, pos in zip(names, (left, right), strict=True):
@@ -179,11 +228,7 @@ def _repeated_pair_marks(out: Out, pairs: dict[tuple[str, str], dict[str, int]])
         key = prompt, tuple(sorted(choices))
         if siblings[key] < 2 or len(name) < 2 or len(choices) != 2 or -1 in choices.values():
             continue
-        matches = [
-            i
-            for i, (_, words) in enumerate(headings)
-            if any(words[j : j + len(name)] == name for j in range(len(words)))
-        ]
+        matches = [i for i, (_, words) in enumerate(headings) if phrase_starts(words, name)]
         if len(matches) != 1:
             continue
         i = matches[0]
@@ -226,14 +271,14 @@ def _id_column_marks(out: Out, ids: dict[str, int]) -> dict[int, int]:
         if not grid:
             continue
         for col, header in enumerate(grid[0]):
-            if header < 0 or _merged_cell(out, header):
+            if header < 0 or out.cells[header].merged:
                 continue
-            keys = _cell_keys(out, header)
+            keys = out.cells[header].words
             if len(keys) < 2 or keys[-1] != "x":
                 continue
             found: list[tuple[str, int]] = []
             for row in grid[1:]:
-                if col >= len(row) or row[col] < 0 or _merged_cell(out, row[col]):
+                if col >= len(row) or row[col] < 0 or out.cells[row[col]].merged:
                     continue
                 c = out.cells[row[col]]
                 if c.last < c.first or (code := out.toks[c.first].key) not in ids:
@@ -246,7 +291,7 @@ def _id_column_marks(out: Out, ids: dict[str, int]) -> dict[int, int]:
     return {ids[code]: marks[0] for code, marks in hits.items() if ids[code] >= 0 and len(marks) == 1 and marks[0] >= 0}
 
 
-def option_identifiers(ref: Reference, out: Out) -> tuple[dict[int, Reading | None], dict[int, int]]:
+def option_identifiers(ref: Reference, out: Out) -> tuple[Readings, dict[int, int]]:
     """Read leading marks and identifier slots under a printed set of choices."""
     groups: dict[str, list[int]] = {}
     if ref.source != "rules" or not ref.page_text:
@@ -254,7 +299,7 @@ def option_identifiers(ref: Reference, out: Out) -> tuple[dict[int, Reading | No
     for x, it in enumerate(ref.items):
         if it.kind == "box" and it.ctx and not it.location and it.table < 0:
             groups.setdefault(it.ctx, []).append(x)
-    readings: dict[int, Reading | None] = {}
+    readings: Readings = {}
     marks: dict[int, int] = {}
     for title, xs in groups.items():
         if len(xs) < 3 or len(word_keys(title)) < 2:
@@ -286,7 +331,7 @@ def option_identifiers(ref: Reference, out: Out) -> tuple[dict[int, Reading | No
                 c.table < 0
                 and c.last - c.first >= len(h)
                 and out.toks[c.first].box
-                and [t.key for t in out.toks[c.first + 1 : c.first + 1 + len(h)]] == h
+                and out.token_keys[c.first + 1 : c.first + 1 + len(h)] == h
                 for c, h in zip(lines, headings, strict=True)
             ):
                 for x, c, h in zip(xs[:-1], lines[:-1], headings[:-1], strict=True):
@@ -314,14 +359,14 @@ def option_identifiers(ref: Reference, out: Out) -> tuple[dict[int, Reading | No
         pattern = entry.join(mark + re.escape(s) for s in captions)
         for grid in out.grids:
             for row in grid:
-                if len(row) != 2 or any(i < 0 or _merged_cell(out, i) for i in row):
+                if len(row) != 2 or not out.independent(row):
                     continue
                 left, right = (out.cells[i] for i in row)
                 if left.text.strip() != title or not (m := re.fullmatch(rf"\s*{pattern}\s*", right.text, re.I)):
                     continue
                 if not any(ch.isdigit() for value in m.groups()[1::2] for ch in value):
                     continue
-                tokens = range(right.first, right.last + 1)
+                tokens = right.tokens
                 positions = {out.toks[k].start: k for k in tokens if out.toks[k].box}
                 if any(m.start(2 * j + 1) not in positions for j in range(len(xs))):
                     continue
@@ -335,106 +380,216 @@ def option_identifiers(ref: Reference, out: Out) -> tuple[dict[int, Reading | No
     return readings, marks
 
 
-def abbreviated_option_lines(ref: Reference, out: Out) -> tuple[dict[int, Reading | None], dict[int, int]]:
-    """Read a numbered list like '4.b. [ ] Apt. [x] Ste. [ ] Flr. 5A'.
+@dataclass
+class _Question:
+    part: str
+    number: str
+    section: list[str]
+    previous: list[str]
+    title: list[str]
+    lines: list[Cell]
 
-    A slash-joined caption identifies the extra field beside the choices. Its
-    value can also appear on the next line under the printed field caption.
-    """
-    groups: dict[tuple[str, str, str], dict[int, str]] = {}
-    tails: dict[tuple[str, str, str], tuple[int, str, str]] = {}
+
+def _questions(out: Out) -> list[_Question]:
+    """Segment once on printed question IDs. A heading or table boundary ends the previous question."""
+    questions: list[_Question] = []
+    part = ""
+    section: list[str] = []
+    previous: list[str] = []
+    active: _Question | None = None
+    for c in out.cells:
+        if not c.text.strip():
+            continue
+        if h := re.match(r"^[#*\s-]*Part (\d+)\.", c.text, re.I):
+            # A fully qualified field label does not introduce a new part.
+            if not re.match(r"\s+\d+\.", c.text[h.end() :]):
+                part, section = h[1], []
+            active = None
+        elif re.match(r"^[* ]*Section [A-Za-z]\.", c.text):
+            section, active = c.words, None
+        elif q := re.match(r"^[#*\s-]*(\d+\.(?:[A-Za-z]\.)?)\**(?=\s|:|$)", c.text):
+            active = _Question(part, q[1].casefold(), section, previous, word_keys(c.text[q.end() :]), [c])
+            questions.append(active)
+        elif active:
+            if c.text.startswith("#") or c.table != active.lines[0].table:
+                active = None
+            else:
+                active.lines.append(c)
+        previous = c.words
+    return questions
+
+
+def _part_readings(
+    ref: Reference, out: Out, questions: list[_Question], prompts: dict[tuple[str, str], dict[int, str]]
+) -> tuple[Readings, dict[int, int]]:
+    """Use the printed part and question number to distinguish repeated prompts."""
+    values: Readings = {}
+    marks: dict[int, int] = {}
+    for key, group in prompts.items():
+        matches = [q for q in questions if (q.part, q.number) == key]
+        if len(matches) != 1:
+            continue
+        question = matches[0]
+        lines = question.lines
+        options = {}
+        for x, title in group.items():
+            # The first option may carry the prompt as a parent in the rule.
+            name = title.removeprefix("— ").split(" — ")[-1]
+            label = tuple(word_keys(name))
+            if ref.items[x].kind == "box":
+                options[label] = x
+            elif ref.items[x].kind == "text" and len(group) >= 2 and label and name == title:
+                for c in lines[1:]:
+                    end = c.first + len(label) - 1
+                    if end > c.last or tuple(out.token_keys[c.first : end + 1]) != label:
+                        continue
+                    tail = c.text[out.toks[end].end :]
+                    # Allow printed parenthetical hints before an isolated value.
+                    m = re.fullmatch(
+                        r"\)?(?:\s*\((?:if applicable|if any|mm/dd/yyyy)\))?:?\s+"
+                        r"(\[_{2,}\]|[\w'’-]+|\d{1,2}/\d{1,2}/\d{4})\s*",
+                        tail,
+                        re.I,
+                    )
+                    if m:
+                        values[x] = None if x in values else out.read(c, out.toks[end].end + m.start(1))
+        if not options:
+            continue
+        first = lines[0]
+        ids = [t for c in lines for t in c.marks]
+        if len(options) == 1 and ids and ids[0] == first.first + len(word_keys(key[1])) and ids[0] <= first.last:
+            x = next(iter(options.values()))
+            caption = group[x]
+            if qualifier := re.match(r"^\((\w+)\) ", caption):
+                if qualifier[1].casefold() not in question.section:
+                    continue
+                caption = caption[qualifier.end() :]
+            label = tuple(word_keys(caption.partition("...")[0]))
+            if (
+                len(label) >= 6
+                and ids[0] + len(label) <= first.last
+                and tuple(out.token_keys[ids[0] + 1 : ids[0] + 1 + len(label)]) == label
+            ):
+                marks[x] = ids[0]
+        elif len(options) >= 2 and len(ids) == len(options) == len(group):
+            # Require a printed prompt as well as a complete list. Short
+            # answers like Yes and No can repeat under adjacent questions.
+            captions = {tuple(word_keys(s.split(" — ")[0])) for s in group.values() if " — " in s}
+            if len(captions) != 1:
+                continue
+            prompt = next(iter(captions))
+            head = tuple(out.token_keys[first.first : min(first.last + 1, ids[0])])
+            if not prompt or not phrase_starts(head, prompt):
+                continue
+            # A complete box-first list may wrap onto subsequent lines.
+            found = {}
+            for t in ids:
+                c = out.token_cell(t)
+                end = next((j for j in ids if t < j <= c.last), c.last + 1)
+                found[tuple(out.token_keys[t + 1 : end])] = t
+            if found.keys() == options.keys():
+                marks.update({x: found[name] for name, x in options.items()})
+
+    return values, marks
+
+
+def _option_run(out: Out, marks: list[int], names: list[str]) -> int:
+    """Return the last token of a fully labelled checklist, ignoring the state of each mark."""
+    first, last = marks[0], marks[-1]
+    cell = out.token_cell(first)
+    run = ["" if t.box else t.key for t in out.toks[first : last + 1]]
+    if last < out.token_cell(last).last and run + [out.toks[last + 1].key] == [v for k in names for v in ("", k)]:
+        return last + 1
+    if first > cell.first and [out.toks[first - 1].key] + run == [v for k in names for v in (k, "")]:
+        return last
+    if run == [""] * len(names) and cell.starts_with(names) and first - cell.first == len(names):
+        return last
+    return -1
+
+
+def numbered_answers(ref: Reference, out: Out) -> tuple[Readings, dict[int, int]]:
+    """Match choices and follow-up entries under a common numbered question."""
     if ref.source != "rules":
         return {}, {}
-    for x, it in enumerate(ref.items):
-        if it.kind not in ("text", "box") or it.table >= 0 or it.ctx or it.indexed_cell or it.location:
-            continue
-        if not (m := re.fullmatch(r"(?:Part (\d+)\. )?(\d+\.(?:[a-z]\.)?) (.+)", it.label)):
+    prompts: dict[tuple[str, str], dict[int, str]] = {}
+    groups: dict[tuple[str, str, str], dict[int, str]] = {}
+    tails: dict[tuple[str, str, str], tuple[int, str, str]] = {}
+    for x, it in ref.unpositioned:
+        if it.table >= 0 or not (m := re.fullmatch(r"(?:Part (\d+)\. )?(\d+\.(?:[A-Za-z]\.)?) (.+)", it.path)):
             continue
         part, number, path = m.groups("")
+        number = number.casefold()
+        if part and it.group < 0 and it.kind in ("text", "box", "sig") and not out.grids:
+            prompts.setdefault((part, number), {})[x] = path
+        if it.ctx:
+            continue
         if it.kind == "box":
             title, _, label = path.rpartition(" ")
-            if re.fullmatch(r"[a-zA-Z]{2,}\.", label):
+            if label.rstrip(".").isalpha():
                 groups.setdefault((part, number, title), {})[x] = label
-        elif tail := re.fullmatch(r"((?:[a-zA-Z]{2,}\./){2,}[a-zA-Z]{2,}\.) (\w+)", path):
+        elif it.kind == "text" and (tail := re.fullmatch(r"((?:[a-zA-Z]{2,}\./){2,}[a-zA-Z]{2,}\.) (\w+)", path)):
             tails[part, number, ""] = x, tail[1], tail[2]
             groups.setdefault((part, number, ""), {})
-    values: dict[int, Reading | None] = {}
-    marks: dict[int, int] = {}
+    if not prompts and not groups:
+        return {}, {}
+    questions = _questions(out)
+    values, marks = _part_readings(ref, out, questions, prompts)
     for owner, fields in groups.items():
         part, number, title = owner
         field, names, caption = tails.get(owner, (-1, "/".join(fields.values()), ""))
         labels = names.split("/")
-        if len(set(labels)) < 3 or len(set(labels)) != len(labels) or (fields and list(fields.values()) != labels):
+        keys = word_keys(" ".join(labels))
+        if len(keys) < 3 or len(set(keys)) != len(labels) or (fields and list(fields.values()) != labels):
             continue
-        # The heading can repeat the whole list before the individually marked captions.
-        terms = [re.escape(label) for label in labels]
-        heading = r"\s*".join(terms)
-        mark = rf"[{CHECKED_CHARS}{UNCHECKED_CHARS}]\ufe0f?"
-        prefix = r"\s+".join(mark + r"\s*" + term for term in terms)
-        suffix = r"\s+".join(term + r"\s*" + mark for term in terms)
-        line = re.compile(rf"\s*(?:{heading}:?\s*)?(?:{prefix}|{suffix})(?:\s+(\[__+\]|[\w-]+))?\s*", re.I)
-        found: list[tuple[list[int], Reading | None]] = []
-        copies = 0
-        active = heading_text = ""
-        in_block = False
-        for ci, c in enumerate(out.cells):
-            if c.table >= 0:
-                heading_text = ""
-                in_block = False
+        # The question owns the entire checklist. Mark placement may change
+        # between outputs, but each label and its box must occur exactly once.
+        title_words = word_keys(title)
+        rows = [
+            c
+            for q in questions
+            if q.number == number
+            and (not part or part == q.part)
+            and (not title or title_words in (q.title, q.previous))
+            for c in q.lines
+            if c.marks and any(label in c.words for label in keys)
+        ]
+        tokens = [j for c in rows for j in c.marks]
+        if len(tokens) < len(keys):
+            continue
+        duplicate = len(tokens) > len(keys)
+        tokens = tokens[: len(keys)]
+        last = _option_run(out, tokens, keys)
+        if last < 0:
+            continue
+        if fields:
+            marks.update(zip(fields, [-1] * len(keys) if duplicate else tokens, strict=True))
+        if field >= 0:
+            values[field] = None
+            if duplicate:
                 continue
-            start = 0
-            if h := re.match(r"^[#* ]*Part (\d+)\.", c.text, re.I):
-                active = h[1]
-                in_block = False
-                heading_text = ""
-                continue
-            if q := re.match(r"^[#* ]*(\d+\.(?:[a-z]\.)?)\**(?:\s+|$)", c.text):
-                start = q.end()
-                printed = c.text[start:].strip() or heading_text
-                heading_text = ""
-                in_block = (
-                    q[1] == number
-                    and (not part or part == active)
-                    and (not title or word_keys(title) == word_keys(printed))
-                )
-            elif c.text.startswith("#"):
-                heading_text = c.text
-                in_block = False
-            if not in_block:
-                continue
-            # A second, incomplete checklist can contradict a complete one.
-            # Count both before binding any mark to the numbered question.
-            tokens = [j for j in range(c.first, c.last + 1) if out.toks[j].box]
-            if tokens and any(label.casefold() in c.text.casefold() for label in labels):
-                copies += 1
-            if not (row := line.fullmatch(c.text, start)):
-                continue
-            if len(tokens) != len(labels):
-                continue
-            rd = None
-            if row[1] and row[1].casefold() != caption.casefold():
-                rd = _line_reading(out, c, row.start(1))
-            elif caption and (next_ci := _next_cell(out, ci)) >= 0:
-                following = out.cells[next_ci]
-                if value := re.fullmatch(re.escape(caption) + r":?\s+(\[__+\]|[\w-]+)\s*", following.text):
-                    rd = _line_reading(out, following, value.start(1))
-            found.append((tokens, rd))
-        if found:
-            tokens, rd = found[0] if copies == 1 else ([-1] * len(labels), None)
-            if fields:
-                marks.update(zip(fields, tokens, strict=True))
-            if field >= 0:
-                values[field] = rd
+            c = out.token_cell(last)
+            end = out.toks[last].end
+            # A trailing field can be on the next line under its own caption.
+            if (
+                not c.text[end:].strip(" .*:")
+                and (j := out.next_line(out.tcell[last])) >= 0
+                and out.cells[j].words[:1] == word_keys(caption)
+            ):
+                c, end = out.cells[j], 0
+            value = re.compile(rf"[\s.*:]*(?:{re.escape(caption)}[:\s]+)?(\[__+\]|[\w-]+)\s*", re.I).fullmatch(
+                c.text, end
+            )
+            values[field] = out.read(c, value.start(1)) if value and value[1].casefold() != caption.casefold() else None
     return values, marks
 
 
 def _section_questions(ref: Reference, out: Out) -> dict[int, int]:
     """Bind standalone option lines to the complete printed question under its numbered heading."""
     result: dict[int, int] = {}
-    for x, it in enumerate(ref.items):
-        if it.kind != "box" or it.location or it.indexed_cell or it.group >= 0 or not ref.page_text:
+    for x, it in ref.option_fields:
+        if it.indexed_cell or it.group >= 0 or not ref.page_text:
             continue
-        m = re.fullmatch(r"(\d+) ([^—]+) — ([^—]+\?) — (\w+)", _rule_path(it))
+        m = re.fullmatch(r"(\d+) ([^—]+) — ([^—]+\?) — (\w+)", it.path)
         if not m or len(word_keys(m[3])) < 5:
             continue
         heading = m[1] + " " + m[2]
@@ -447,7 +602,7 @@ def _section_questions(ref: Reference, out: Out) -> dict[int, int]:
             continue
         lines = []
         for c in out.cells[starts[0] + 1 :]:
-            if c.table >= 0 or c.text.startswith("#"):
+            if c.section_break:
                 break
             if c.text.strip():
                 lines.append(c)
@@ -464,8 +619,8 @@ def _section_questions(ref: Reference, out: Out) -> dict[int, int]:
         if " " + " ".join([m[1], *word_keys(lines[j].text)]) + " " not in " " + printed + " ":
             continue
         line, other = lines[j + 1 : j + 3]
-        sibling = _rule_path(it).rsplit(" — ", 1)[0] + " — " + other.text.strip()
-        if ref.items[x + 1].kind != "box" or _rule_path(ref.items[x + 1]) != sibling:
+        sibling = it.path.rsplit(" — ", 1)[0] + " — " + other.text.strip()
+        if ref.items[x + 1].kind != "box" or ref.items[x + 1].path != sibling:
             continue
         if j + 3 < len(lines) and any(t.box for t in out.toks[lines[j + 3].first : lines[j + 3].last + 1]):
             continue
@@ -482,10 +637,10 @@ def section_option_marks(ref: Reference, out: Out) -> dict[int, int]:
     followups: dict[int, int] = {}
     pairs: dict[tuple[str, str], dict[str, int]] = {}
     ids: dict[str, int] = {}
-    for x, it in enumerate(ref.items):
-        if it.kind != "box" or it.location or it.indexed_cell or it.group >= 0:
+    for x, it in ref.option_fields:
+        if it.indexed_cell or it.group >= 0:
             continue
-        path = _rule_path(it)
+        path = it.path
         if m := re.fullmatch(r"(\d+) — .+", path):
             ids[m[1]] = x if m[1] not in ids else -1
         elif m := re.fullmatch(r"([^—]+) — ([^—]+) ([A-Z])", path):
@@ -528,7 +683,7 @@ def section_option_marks(ref: Reference, out: Out) -> dict[int, int]:
                 headings[active] += 1
             elif level <= depth or re.match(r"^#+\s+\d", c.text):
                 active = ""
-        elif active in groups and any(t.box for t in out.toks[c.first : c.last + 1]):
+        elif active in groups and c.marks:
             lines.setdefault(active, []).append(c)
     for section, rows in lines.items():
         options = groups[section]
@@ -542,7 +697,7 @@ def section_option_marks(ref: Reference, out: Out) -> dict[int, int]:
         )
         hits: dict[int, list[int]] = {}
         for c in rows:
-            marks = [t for t in range(c.first, c.last + 1) if out.toks[t].box]
+            marks = c.marks
             start = c.first
             first: list[str] = []
             line: list[tuple[int, int]] = []
@@ -588,19 +743,19 @@ def section_option_marks(ref: Reference, out: Out) -> dict[int, int]:
 def _paired_input_marks(ref: Reference, out: Out) -> dict[int, int]:
     """A mark can introduce a pair of labelled inputs followed by an alternative mark."""
     result: dict[int, int] = {}
-    for x, it in enumerate(ref.items):
-        if it.kind != "box" or it.location or x + 4 >= len(ref.items):
+    for x, it in ref.option_fields:
+        if x + 4 >= len(ref.items):
             continue
         a, b, heading, other = ref.items[x + 1 : x + 5]
         if (a.kind, b.kind, heading.kind, other.kind) != ("text", "text", "anchor", "box"):
             continue
-        owner, _, name = _rule_path(it).rpartition(" — ")
+        owner, _, name = it.path.rpartition(" — ")
         if not owner or owner != other.ctx or owner != heading.label or not name.endswith(f"({a.label}/{b.label})"):
             continue
         title = word_keys(owner)
         labels = word_keys(a.label + " " + b.label)
-        keys = [t.key for t in out.toks]
-        starts = [i for i in range(len(keys)) if keys[i : i + len(title)] == title]
+        keys = out.token_keys
+        starts = phrase_starts(keys, title)
         if len(starts) != 1:
             continue
         start = starts[0] + len(title)
@@ -608,7 +763,7 @@ def _paired_input_marks(ref: Reference, out: Out) -> dict[int, int]:
         if len(boxes) < 2:
             continue
         left, right = boxes[:2]
-        alternative = word_keys(other.label)
+        alternative = other.label_words
         # Both sublabels can sit on the line above the two controls.
         # Require the paired caption, printed instructions and one unique
         # alternative on an otherwise complete two-mark line.
@@ -621,8 +776,8 @@ def _paired_input_marks(ref: Reference, out: Out) -> dict[int, int]:
                 and keys[right + 1 : line.last + 1] == alternative
                 and start <= prior.first
                 and keys[prior.first : prior.last + 1] == labels
-                and (not note or " " + " ".join(note) + " " in " " + " ".join(word_keys(ref.page_text)) + " ")
-                and sum(keys[j : j + len(alternative)] == alternative for j in range(len(keys))) == 1
+                and (not note or " " + " ".join(note) + " " in ref.printed_words)
+                and len(phrase_starts(keys, alternative)) == 1
             ):
                 result[x], result[x + 4] = left, right
         if [k for k in keys[left + 1 : right] if not _isdigits(k)] == labels and keys[
@@ -635,8 +790,8 @@ def _paired_input_marks(ref: Reference, out: Out) -> dict[int, int]:
 def _embedded_alternatives(ref: Reference, out: Out) -> dict[int, int]:
     """Recover a marked alternative interleaved with a multi-line instruction."""
     result: dict[int, int] = {}
-    for x, it in enumerate(ref.items):
-        if not x or it.kind != "box" or it.location or ref.items[x - 1].kind != "text":
+    for x, it in ref.option_fields:
+        if not x or ref.items[x - 1].kind != "text":
             continue
         p = ref.items[x - 1].location
         if not p or not p.anchor or not p.until or p.width or p.header:
@@ -644,10 +799,10 @@ def _embedded_alternatives(ref: Reference, out: Out) -> dict[int, int]:
         title, separator, caption = map(word_keys, (p.anchor, p.until, it.label))
         if not separator or len(caption) < 2:
             continue
-        for c in out.cells:
-            if c.table >= 0 or c.last - c.first < len(title):
+        for _, c in out.lines:
+            if c.last - c.first < len(title):
                 continue
-            keys = [t.key for t in out.toks[c.first : c.last + 1]]
+            keys = out.token_keys[c.first : c.last + 1]
             marks = [
                 i
                 for i in range(len(keys))
@@ -670,10 +825,10 @@ def _embedded_alternatives(ref: Reference, out: Out) -> dict[int, int]:
 def _repeated_routing_marks(ref: Reference, out: Out) -> dict[int, int]:
     """Bind a repeated routing instruction to a full question on the preceding line."""
     groups: dict[tuple[str, ...], dict[tuple[str, ...], int]] = {}
-    for x, it in enumerate(ref.items):
-        if it.kind != "box" or it.location or it.group >= 0 or not it.ctx.endswith("?"):
+    for x, it in ref.option_fields:
+        if it.group >= 0 or not it.ctx.endswith("?"):
             continue
-        label = tuple(word_keys(it.label))
+        label = tuple(it.label_words)
         prompt = tuple(word_keys(it.ctx))
         if len(label) >= 3 and len(prompt) >= 3:
             owners = groups.setdefault(label, {})
@@ -686,7 +841,7 @@ def _repeated_routing_marks(ref: Reference, out: Out) -> dict[int, int]:
         for i, cell in enumerate(out.cells[:-1]):
             if cell.table >= 0 or "?" not in cell.text:
                 continue
-            keys = tuple(_cell_keys(out, i))
+            keys = tuple(out.cells[i].words)
             matches = [x for q, x in owners.items() if keys[-len(q) :] == q]
             if len(matches) != 1 or (x := matches[0]) < 0:
                 continue
@@ -699,7 +854,7 @@ def _repeated_routing_marks(ref: Reference, out: Out) -> dict[int, int]:
                 start, end = answer.first, answer.last
                 if answer.table >= 0 or start >= end or "?" in answer.text:
                     break
-                words = tuple(_cell_keys(out, j))
+                words = tuple(out.cells[j].words)
                 if words == label:
                     mark = start if out.toks[start].box else end
                     valid = end == start + len(label) and out.toks[mark].box
@@ -717,8 +872,8 @@ def _repeated_routing_marks(ref: Reference, out: Out) -> dict[int, int]:
 def circled_option_marks(ref: Reference, out: Out) -> tuple[dict[int, int], set[int]]:
     """Return each bound mark and the caption indices of complete rows missing all states."""
     groups: dict[str, dict[tuple[str, ...], list[int]]] = {}
-    for x, it in enumerate(ref.items):
-        if it.kind != "box" or it.ctx or it.location or it.table >= 0:
+    for x, it in ref.option_fields:
+        if it.ctx or it.table >= 0:
             continue
         if m := re.fullmatch(r"(.+) ([一-鿿ぁ-ヿ]+)（○）", it.label):
             groups.setdefault(m[1], {}).setdefault(tuple(word_keys(m[2])), []).append(x)
@@ -789,7 +944,7 @@ def circled_option_marks(ref: Reference, out: Out) -> tuple[dict[int, int], set[
             ]
             if len(runs) == 1:
                 end = runs[0] + len(names) - 1
-                last = out.cells[out.tcell[end]]
+                last = out.token_cell(end)
                 if (
                     last.table < 0
                     and last.last == end
@@ -806,7 +961,7 @@ def circled_option_marks(ref: Reference, out: Out) -> tuple[dict[int, int], set[
                 if len(full) > 1 or separate:
                     continue
                 cell, skip = full[0]
-                marks = [j for j in range(cell.first, cell.last + 1) if out.toks[j].box]
+                marks = cell.marks
                 if len(marks) == 1:
                     if marks[0] == cell.first + skip:
                         result[owners[labels[0]][0]] = marks[0]
@@ -824,7 +979,7 @@ def circled_option_marks(ref: Reference, out: Out) -> tuple[dict[int, int], set[
                 and (
                     (j and out.toks[j - 1].box)
                     or (j + len(label) < len(keys) and out.toks[j + len(label)].box)
-                    or tuple(_cell_keys(out, out.tcell[j])) == label
+                    or tuple(out.token_cell(j).words) == label
                 )
             ]
             if len(positions) != 1:
@@ -834,7 +989,7 @@ def circled_option_marks(ref: Reference, out: Out) -> tuple[dict[int, int], set[
             continue
         # A single choice per line identifies the mark even if
         # different lines put it on different sides of the label.
-        cells = [out.cells[out.tcell[j]] for j in starts]
+        cells = [out.token_cell(j) for j in starts]
         if (
             len(owners) == len(labels)
             and all(a.last + 1 == b.first for a, b in zip(cells, cells[1:], strict=False))
@@ -892,7 +1047,7 @@ def _trailing_square_marks(ref: Reference, out: Out, labels: dict[tuple[str, ...
         if sum(line.count("□") == 2 and word_keys(line) == words for line in ref.page_text.splitlines()) != 1:
             continue
         pair: dict[int, int] = {}
-        marks = [j for j in range(c.first, c.last + 1) if out.toks[j].box]
+        marks = list(c.marks)
         if len(marks) != 2 + sum(part.rstrip().endswith(("✓", "✔")) for part in (first, last)):
             continue
         for part in (first.strip(), last.strip()):
@@ -907,11 +1062,9 @@ def _trailing_square_marks(ref: Reference, out: Out, labels: dict[tuple[str, ...
         if len(pair) != 2 or len({ref.items[x].ctx for x in pair}) != 1:
             continue
         # A second marked copy could contradict either alternative.
-        titles = [word_keys(ref.items[x].label) for x in pair]
+        titles = [ref.items[x].label_words for x in pair]
         duplicate = any(
-            other is not c
-            and any(t.box for t in out.toks[other.first : other.last + 1])
-            and any(_cell_keys(out, j)[: len(title)] == title for title in titles)
+            other is not c and other.marks and any(out.cells[j].starts_with(title) for title in titles)
             for j, other in enumerate(out.cells)
         )
         for x, mark in pair.items():
@@ -926,34 +1079,34 @@ def printed_option_marks(ref: Reference, out: Out) -> dict[int, int]:
     labels: dict[tuple[str, ...], list[int]] = {}
     for x, it in enumerate(ref.items):
         if it.kind == "box" and it.ctx and it.group < 0 and not it.location:
-            labels.setdefault(tuple(word_keys(it.label)), []).append(x)
+            labels.setdefault(tuple(it.label_words), []).append(x)
     result = _letter_marks(ref, out)
     result.update(_paired_input_marks(ref, out))
     result.update(_embedded_alternatives(ref, out))
     # A list of alternatives can share one trailing mark before the next
     # heading. Require every word of the multi-line caption in order.
     lists = [
-        (x, word_keys(it.label))
+        (x, it.label_words)
         for x, it in enumerate(ref.items)
         if it.kind == "box" and not it.ctx and not it.location and ":" in it.label and it.group < 0
     ]
     if lists:
-        for i, c in enumerate(out.cells):
-            if c.table >= 0 or c.first != c.last or not out.toks[c.first].box:
+        for i, c in out.lines:
+            if c.first != c.last or not out.toks[c.first].box:
                 continue
-            after = _next_cell(out, i)
+            after = out.next_line(i)
             if after < 0 or not out.cells[after].text.startswith("#"):
                 continue
             for x, caption in lists:
                 first = c.first - len(caption)
                 if first < 0 or not caption or out.tcell[first] == out.tcell[c.first - 1]:
                     continue
-                start_cell = out.cells[out.tcell[first]]
+                start_cell = out.token_cell(first)
                 if (
                     start_cell.table < 0
                     and start_cell.text.strip("* ").endswith(":")
                     and start_cell.first == first
-                    and [t.key for t in out.toks[first : c.first]] == caption
+                    and out.token_keys[first : c.first] == caption
                 ):
                     result[x] = c.first if x not in result else -1
     if not labels:
@@ -967,10 +1120,10 @@ def printed_option_marks(ref: Reference, out: Out) -> dict[int, int]:
         if c.table < 0 and c.first < c.last and out.toks[c.first].key.isdigit():
             ids = [t for t in range(c.first + 1, c.last + 1) if out.toks[t].box]
             if len(ids) == 2 and ids[1] < c.last:
-                action = tuple(t.key for t in out.toks[ids[1] + 1 : c.last + 1])
+                action = tuple(out.token_keys[ids[1] + 1 : c.last + 1])
                 pair = {}
                 for start, end in zip([c.first + 1, ids[0] + 1], ids, strict=True):
-                    choice = tuple(t.key for t in out.toks[start:end])
+                    choice = tuple(out.token_keys[start:end])
                     items = [x for x in labels.get(choice, []) if tuple(word_keys(ref.items[x].ctx)) == action]
                     if len(items) == 1:
                         pair[items[0]] = end
@@ -988,7 +1141,7 @@ def printed_option_marks(ref: Reference, out: Out) -> dict[int, int]:
         if len(label) < 3 or len(labels.get(label, [])) != 1:
             continue
         if not paper:
-            paper = " " + " ".join(word_keys(ref.page_text)) + " "
+            paper = ref.printed_words
         prefix = " " + " ".join(label) + " "
         if paper.count(prefix) != 1 or prefix + code.key + " " + " ".join(word_keys(note[1])) + " " not in paper:
             continue
@@ -1004,16 +1157,16 @@ def _followup_mark(out: Out, question: str, letter: str, prompt: str) -> int | N
     before, _, after = prompt.partition("☒")
     keys = [*word_keys(before), "☒", *word_keys(after)]
     for ci, c in enumerate(out.cells):
-        if c.table >= 0 or c.text.startswith("#"):
+        if c.section_break:
             section = ""
         elif heading := re.match(r"(\d+)\.\s+", c.text):
             section = heading[1]
         elif section == question and (option := re.match(r"\(([a-z])\)\s+", c.text)):
-            nxt = _next_cell(out, ci)
+            nxt = out.next_line(ci)
             if nxt < 0:
                 continue
             line = out.cells[nxt]
-            tokens = [t.key for t in out.toks[line.first : line.last + 1]]
+            tokens = out.token_keys[line.first : line.last + 1]
             if tokens[: len(keys)] == keys:
                 valid = option[1] == letter and len(tokens) == len(keys) + 1 and out.toks[line.last].box
                 hits.append(line.last if valid else -1)
@@ -1023,8 +1176,8 @@ def _followup_mark(out: Out, question: str, letter: str, prompt: str) -> int | N
 def _letter_marks(ref: Reference, out: Out) -> dict[int, int]:
     """A long question can end with a dotted leader, a printed option code and one box."""
     labels: dict[str, list[tuple[int, str]]] = {}
-    for x, it in enumerate(ref.items):
-        if it.kind != "box" or it.location or it.group >= 0:
+    for x, it in ref.option_fields:
+        if it.group >= 0:
             continue
         if m := re.fullmatch(r"(.+) \(([A-Z])\)", it.label):
             caption = word_keys(m[1].split(" — ")[-1])
@@ -1033,8 +1186,8 @@ def _letter_marks(ref: Reference, out: Out) -> dict[int, int]:
     marks: dict[int, int] = {}
     if len(labels) < 2:
         return marks
-    for ci, c in enumerate(out.cells):
-        if c.table >= 0 or c.last < c.first + 1 or not out.toks[c.last].box:
+    for ci, c in out.lines:
+        if c.last < c.first + 1 or not out.toks[c.last].box:
             continue
         code = out.toks[c.last - 1]
         xs = labels.get(c.text[code.start : code.end], [])
@@ -1044,12 +1197,12 @@ def _letter_marks(ref: Reference, out: Out) -> dict[int, int]:
         left = out.cells[max(ci - 4, 0)].first
         start = next((t + 1 for t in range(c.last - 1, left - 1, -1) if out.toks[t].box), left)
         x, title = xs[0]
-        if title in " " + " ".join(t.key for t in out.toks[start : c.last - 1]) + " ":
+        if title in " " + " ".join(out.token_keys[start : c.last - 1]) + " ":
             marks[x] = c.last if x not in marks else -1
     return marks
 
 
-def _inline_box_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _inline_box_readings(ref: Reference, out: Out) -> Readings:
     """Bind whole-pound rows and captions with a trailing dotted box number.
 
     Some amount columns are flattened into a heading followed by bare
@@ -1059,9 +1212,7 @@ def _inline_box_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
     fields: dict[str, tuple[int, list[str]]] = {}
     headings: dict[str, list[str]] = {}
     codes = Counter(it.label.partition(" ")[0] for it in ref.items)
-    for x, it in enumerate(ref.items):
-        if it.kind != "text" or it.ctx or it.table >= 0 or it.location or it.indexed_cell:
-            continue
+    for x, it in ref.root_fields:
         code, _, caption = it.label.partition(" ")
         if codes[code] != 1 or not re.fullmatch(r"\d{1,3}(?:\.\d{1,3}[A-Z]?)?", code):
             continue
@@ -1082,8 +1233,8 @@ def _inline_box_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
     formula = rf"(?=box){operand}(?:\s+(?:to|minus|\+)\s+\(?{operand}\)?)+"
     money = re.compile(rf"£\s*(?:{formula}\s+)?" r"([-+−]?\d[\d,]*|\[_{2,}\])\s*$")
     for ci, c in enumerate(out.cells):
-        if c.table >= 0 or c.text.startswith("#"):
-            heading = [] if c.table >= 0 else _cell_keys(out, ci)
+        if c.section_break:
+            heading = [] if c.table >= 0 else c.words
             continue
         # A conflicting copy may put the code first, as in the rule.
         prefix = re.match(r"\**(\d{1,3}(?:\.\d{1,3}[A-Z]?)?)\**(?:\s|:)", c.text)
@@ -1101,7 +1252,7 @@ def _inline_box_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
             match = re.fullmatch(r"\s*([-+−]?\d[\d,]*|\[_{2,}\])\s*[•·]\s*00\s*", tail)
             if match:
                 start = len(label) + 1 + match.start(1)
-                toks = [j for j in _cell_tokens(out, ci) if start <= out.toks[j].start < start + len(match[1])]
+                toks = [j for j in out.cells[ci].word_tokens if start <= out.toks[j].start < start + len(match[1])]
                 found[code] = Reading(toks, match[1])
             elif re.fullmatch(r"\s*[•·]\s*00\s*\[_{2,}\]\s*", tail):
                 found[code] = Reading([], "")
@@ -1112,20 +1263,16 @@ def _inline_box_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 continue
             caption_keys = fields[code][1]
             pos = c.first + len(caption_keys)
-            if (
-                pos > c.last
-                or out.toks[pos].start != match.start(1)
-                or _cell_keys(out, ci)[: len(caption_keys)] != caption_keys
-            ):
+            if pos > c.last or out.toks[pos].start != match.start(1) or not c.starts_with(caption_keys):
                 continue
             seen[code] += 1
             tail = c.text[match.end() :]
             if re.fullmatch(r"(?:\[_{2,}\]\s*)+", tail):
                 found[code] = Reading([], "")
             elif slot := money.fullmatch(tail):
-                found[code] = _line_reading(out, c, match.end() + slot.start(1))
+                found[code] = out.read(c, match.end() + slot.start(1))
             elif "£" not in tail and ";" not in tail and word_keys(tail):
-                found[code] = _line_reading(out, c, match.end())
+                found[code] = out.read(c, match.end())
             break
     return {fields[code][0]: reading if seen[code] == 1 else None for code, reading in found.items()}
 
@@ -1140,10 +1287,10 @@ def _trailing_option_ids(out: Out, groups: dict[str, dict[int, list[str]]]) -> d
     if not labels:
         return {}
     results: dict[int, int] = {}
-    for c in out.cells:
-        if c.table >= 0 or c.last - c.first < 2:
+    for _, c in out.lines:
+        if c.last - c.first < 2:
             continue
-        marks = [i for i in range(c.first, c.last + 1) if out.toks[i].box]
+        marks = c.marks
         line: list[tuple[int, int]] = []
         if marks == [c.last] and c.last - c.first >= 4:
             line.append((c.last, c.last - 1))
@@ -1152,7 +1299,7 @@ def _trailing_option_ids(out: Out, groups: dict[str, dict[int, list[str]]]) -> d
         hits = []
         start = c.first
         for mark, code in line:
-            caption = [t.key for t in out.toks[start : min(mark, code)]]
+            caption = out.token_keys[start : min(mark, code)]
             if start == c.first and len(line) > 1:
                 caption = word_keys(c.text[: out.toks[mark].start].rpartition(":")[2])
             matches = labels.get((out.toks[code].key, *caption), [])
@@ -1166,16 +1313,16 @@ def _trailing_option_ids(out: Out, groups: dict[str, dict[int, list[str]]]) -> d
     return results
 
 
-def _option_text_readings(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _option_text_readings(ref: Reference, out: Out) -> Readings:
     """Resolve a field attached to a marked option or its instruction directly below."""
-    result: dict[int, Reading | None] = {}
-    for x, it in enumerate(ref.items):
-        if not x or it.kind != "text" or it.table >= 0 or it.location or it.indexed_cell:
+    result: Readings = {}
+    for x, it in ref.caption_fields:
+        if not x:
             continue
         option = ref.items[x - 1]
         if option.kind != "box" or not option.ctx:
             continue
-        title, label, name = word_keys(option.ctx), word_keys(option.label), word_keys(it.label)
+        title, label, name = word_keys(option.ctx), option.label_words, it.label_words
         combined = not it.ctx and len(label) >= 2 and name[: len(label)] == label
         follow = it.ctx == option.ctx and len(name) >= 2 and name != label
         paired = (
@@ -1192,11 +1339,11 @@ def _option_text_readings(ref: Reference, out: Out) -> dict[int, Reading | None]
             if c.table >= 0 or not c.text.strip():
                 owner = False
                 continue
-            keys = _cell_keys(out, ci)
+            keys = c.words
             if combined and keys == title:
                 owner = True
                 continue
-            marks = [t for t in range(c.first, c.last + 1) if out.toks[t].box]
+            marks = c.marks
             if not marks:
                 owner = False
                 continue
@@ -1206,15 +1353,12 @@ def _option_text_readings(ref: Reference, out: Out) -> dict[int, Reading | None]
             if combined and owner and len(marks) == 1 and marks[0] == c.first and keys[: len(name)] == name:
                 end = out.toks[c.first + len(name)].end
                 if c.text[end:].strip(" :.*()"):
-                    result[x] = _line_reading(out, c, end) if x not in result else None
+                    record_slot(result, x, out.read(c, end))
             if paired and len(marks) == 2:
-                heading = [t.key for t in out.toks[c.first : marks[0]]]
+                heading = out.token_keys[c.first : marks[0]]
                 if heading and heading[0].isdigit():
                     heading = heading[1:]
-                if (
-                    heading == title + word_keys(ref.items[x - 2].label)
-                    and [t.key for t in out.toks[marks[0] + 1 : marks[1]]] == label
-                ):
+                if heading == title + ref.items[x - 2].label_words and out.token_keys[marks[0] + 1 : marks[1]] == label:
                     end = out.toks[marks[1]].end
                     # A printed arrow can lead into the next question when a
                     # parser flattens the whole row. Keep its missing-field charge.
@@ -1223,12 +1367,8 @@ def _option_text_readings(ref: Reference, out: Out) -> dict[int, Reading | None]
                         if " ".join(words[:5]) in " ".join(word_keys(ref.page_text)):
                             continue
                     if c.text[end:].strip():
-                        result[x] = _line_reading(out, c, end) if x not in result else None
-            if (
-                follow
-                and keys[: len(title)] == title
-                and [t.key for t in out.toks[marks[-1] + 1 : c.last + 1]] == label + name
-            ):
+                        record_slot(result, x, out.read(c, end))
+            if follow and keys[: len(title)] == title and out.token_keys[marks[-1] + 1 : c.last + 1] == label + name:
                 sep = marks[-1] + len(label)
                 if c.text[out.toks[sep].end : out.toks[sep + 1].start].strip() not in ("-", "–", "—"):
                     continue
@@ -1237,37 +1377,35 @@ def _option_text_readings(ref: Reference, out: Out) -> dict[int, Reading | None]
                 following = next((row for row in out.cells[ci + 1 : ci + 3] if row.text.strip()), None)
                 if (
                     following
-                    and not any(t.box for t in out.toks[following.first : following.last + 1])
+                    and not following.marks
                     and following.table < 0
                     and not following.text.startswith("#")
                     and "?" not in following.text
                 ):
-                    result[x] = _line_reading(out, following, 0) if x not in result else None
+                    record_slot(result, x, out.read(following))
                 else:
                     result[x] = None
     return result
 
 
-def _input_below_choices(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _input_below_choices(ref: Reference, out: Out) -> Readings:
     """Read the single input below the complete list of printed choices."""
-    results: dict[int, Reading | None] = {}
-    for x, it in enumerate(ref.items):
-        loc = it.location
-        if not loc or not loc.anchor or it.kind != "text" or it.table >= 0:
+    results: Readings = {}
+    for x, loc in ref.positioned_fields:
+        it = ref.items[x]
+        if not loc.anchor or it.table >= 0:
             continue
         anchor = word_keys(loc.anchor)
         if loc.after and "/" in loc.anchor:
             labels = [word_keys(label) for label in loc.anchor.split("/")]
-            for ci, c in enumerate(out.cells):
-                if c.table >= 0 or _cell_keys(out, ci) != anchor:
+            for ci, c in out.lines:
+                if out.cells[ci].words != anchor:
                     continue
                 rows = out.cells[ci + 1 : ci + 2 + len(labels)]
                 if len(rows) != len(labels) + 1 or any(r.table >= 0 for r in rows):
                     continue
                 if any(
-                    c.first > c.last
-                    or not out.toks[c.first].box
-                    or [t.key for t in out.toks[c.first + 1 : c.last + 1]] != label
+                    c.first > c.last or not out.toks[c.first].box or out.token_keys[c.first + 1 : c.last + 1] != label
                     for c, label in zip(rows[:-1], labels, strict=True)
                 ):
                     continue
@@ -1277,26 +1415,26 @@ def _input_below_choices(ref: Reference, out: Out) -> dict[int, Reading | None]:
                 if end < len(out.cells) and re.fullmatch(slot, out.cells[end].text):
                     results[x] = None
                 elif m := re.fullmatch(slot, answer.text):
-                    results[x] = _line_reading(out, answer, m.start(1)) if x not in results else None
+                    record_slot(results, x, out.read(answer, m.start(1)))
     return results
 
 
-def _shared_option_inputs(ref: Reference, out: Out) -> dict[int, Reading | None]:
+def _shared_option_inputs(ref: Reference, out: Out) -> Readings:
     """A selected or empty mark can share its printed caption with a text field."""
     fields: dict[str, list[int]] = {}
-    for x, it in enumerate(ref.items):
-        if not x or it.kind != "text" or not it.ctx or it.location or it.indexed_cell or it.table >= 0:
+    for x, it in ref.caption_fields:
+        if not x or not it.ctx:
             continue
         peer = ref.items[x - 1]
-        if peer.kind == "box" and it.ctx == peer.ctx and it.label == peer.label and len(word_keys(it.label)) >= 2:
+        if peer.kind == "box" and it.ctx == peer.ctx and it.label == peer.label and len(it.label_words) >= 2:
             fields.setdefault(it.label, []).append(x)
-    result: dict[int, Reading | None] = {}
+    result: Readings = {}
     for label, xs in fields.items():
         if len(xs) != 1:
             continue
         x = xs[0]
-        for c in out.cells:
-            if c.table >= 0 or c.last < c.first or not out.toks[c.first].box:
+        for _, c in out.lines:
+            if c.last < c.first or not out.toks[c.first].box:
                 continue
             start = out.toks[c.first].end
             stop = next((out.toks[j].start for j in range(c.first + 1, c.last + 1) if out.toks[j].box), len(c.text))
@@ -1306,7 +1444,7 @@ def _shared_option_inputs(ref: Reference, out: Out) -> dict[int, Reading | None]
             raw = span[len(label) :].strip()
             a = c.text.index(raw, start + len(label))
             tokens = [j for j in range(c.first + 1, c.last + 1) if a <= out.toks[j].start < stop]
-            result[x] = Reading(tokens, raw) if x not in result else None
+            record_slot(result, x, Reading(tokens, raw))
     return result
 
 

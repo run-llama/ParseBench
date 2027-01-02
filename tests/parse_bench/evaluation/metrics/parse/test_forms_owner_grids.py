@@ -202,3 +202,25 @@ def test_family_name_parts_and_personal_number_do_not_leak_into_child_rows() -> 
     assert score_forms(ref, md.replace("Brown Reed", "Reed Brown")).score < 1
     assert score_forms(ref, md.replace("172", "204")).score < 1
     assert score_forms(ref, md + "\n\nID number: 999").score < 1
+
+
+def test_repeated_captions_use_both_heading_positions_before_comparing_values() -> None:
+    ref = reference_from_rules(
+        [
+            {"type": "form_field", "label": f"{owner} — Case number", "value_type": "text", "value": value}
+            for owner, value in [("First parent", "134"), ("Other parent", None)]
+        ]
+    )
+    assert ref
+    for sep in (" ", "\n\n"):
+        md = f"**First parent**\n**Other parent**\nCase number: 134{sep}Case number: [___]"
+        assert score_forms(ref, md).score == 1
+        for wrong in [
+            md.replace("[___]", "409"),
+            md.replace("134", "154"),
+            md.replace("First parent**\n**Other parent", "Other parent**\n**First parent"),
+            md.replace("First parent", "Other parent"),
+            md.replace("134", "[___]").removesuffix("[___]") + "134",
+            md + "\nCase number: 123",
+        ]:
+            assert score_forms(ref, wrong).score < 1
