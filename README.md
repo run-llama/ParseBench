@@ -69,8 +69,8 @@ _Top 10 by Overall score. For the full sortable, filterable leaderboard, see [pa
 | 6 | Gemini 4 argon (low) | Vision Models | 86.25 | 89.87 | 89.24 | 93.04 | 68.22 | 91.22 | 85.92 | 2.68¢ |
 | 7 | OCRia-1 | Open Weight | 86.06 | 88.04 | 91.61 | 86.57 | 77.66 | 87.22 | 85.25 | — |
 | 8 | Reducto | Document Parsers | 85.67 | 81.83 | 82.55 | 85.20 | 89.47 | 86.66 | 88.33 | 3.00¢ |
-| 9 | Extend (Parse 2) | Document Parsers | 85.00 | 80.27 | 83.40 | 84.55 | 85.27 | 87.18 | 89.31 | 2.50¢ |
-| 10 | Pulse (Ultra 2) | Document Parsers | 84.69 | 86.17 | 88.70 | 85.09 | 86.89 | 77.05 | 84.21 | 1.50¢ |
+| 9 | ReadAnyDoc | Document Parsers | 85.05 | 89.52 | 88.97 | 92.69 | 78.90 | 74.33 | 85.87 | 0.54¢ |
+| 10 | Extend (Parse 2) | Document Parsers | 85.00 | 80.27 | 83.40 | 84.55 | 85.27 | 87.18 | 89.31 | 2.50¢ |
 <!-- LEADERBOARD-V2:END -->
 
 Verified rows are re-scored from their published outputs in [ParseBench-2-results](https://huggingface.co/datasets/llamaindex/ParseBench-2-results) whenever the scorers change (see [leaderboard/README.md](leaderboard/README.md)); rows marked † carry the scores reported in the ParseBench 2 paper until their outputs are published. Systems that do not score all six dimensions are not ranked. To add an open-weight model to the [Hugging Face leaderboard](https://huggingface.co/datasets/llamaindex/ParseBench-2), see [Submit Results to the Leaderboard](https://huggingface.co/datasets/llamaindex/ParseBench-2#submit-results-to-the-leaderboard).
