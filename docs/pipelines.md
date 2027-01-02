@@ -404,6 +404,20 @@ These pipelines require you to deploy the model on your own infrastructure (e.g.
 |---|---|---|
 | `nemotron_parse_3_5_sdk` | Nemotron 3.5 Parse SDK server (triple pass: full page + detection + Table/Chart crops; layout) | `NEMOTRON_PARSE_3_5_SERVER_URL` |
 
+### Infinity-Parser3
+
+`infinity_parser3` uses `PROMPT_DOC2JSON_WITH_FORMAT` for every whole-page request to a vLLM chat completions endpoint. It renders PDF CropBoxes at 300 DPI with Poppler and accepts image files directly. The `chart` and `charts` groups also extract HTML tables from cropped figures.
+
+```bash
+export INFINITY_PARSER3_API_URL=http://localhost:8000/v1/chat/completions
+export INFINITY_PARSER3_MODEL_NAME=infly/Infinity-Parser3-Preview
+uv run --extra infinity-parser3 parse-bench run infinity_parser3 --dataset parsebench-2
+```
+
+The example shows the default endpoint and model. If your server uses a different `--served-model-name`, set `INFINITY_PARSER3_MODEL_NAME` to match it. For authentication, set `INFINITY_PARSER3_API_KEY` or `VLLM_API_KEY`.
+
+For a local ParseBench 2 dataset, add `--input_dir /path/to/ParseBench-2`. Set `INFINITY_PARSER3_TIMEOUT` to override the 180-second request timeout.
+
 ### MiniCPM-OCR 1.0
 
 | Pipeline | Description | Env Var |

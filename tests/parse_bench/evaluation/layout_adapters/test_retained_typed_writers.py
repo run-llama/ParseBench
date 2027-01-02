@@ -31,6 +31,7 @@ from parse_bench.schemas.pipeline_io import InferenceRequest, InferenceResult
         "GoogleDocAILayoutAdapter",
         "GoogleLayoutAdapter",
         "InfinityParser2LayoutAdapter",
+        "InfinityParser3LayoutAdapter",
         "KdlFrontierNanoLayoutAdapter",
         "LandingAILayoutAdapter",
         "LiteParseLayoutAdapter",
@@ -54,7 +55,8 @@ from parse_bench.schemas.pipeline_io import InferenceRequest, InferenceResult
 def test_retained_typed_writer(name, angle, confidence, reverse):
     pages = []
     for number, width, height in [(1, 200, 100), (2, 100, 200)]:
-        sx, sy = (width, height) if name in {"OIParserLayoutAdapter", "InfinityParser2LayoutAdapter"} else (1, 1)
+        pixel_adapters = {"OIParserLayoutAdapter", "InfinityParser2LayoutAdapter", "InfinityParser3LayoutAdapter"}
+        sx, sy = (width, height) if name in pixel_adapters else (1, 1)
         segment = LayoutSegmentIR(
             x=0.2 * sx,
             y=0.45 * sy,

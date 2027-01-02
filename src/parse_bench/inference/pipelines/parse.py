@@ -3232,8 +3232,24 @@ def register_parse_pipelines(register_fn) -> None:  # type: ignore[no-untyped-de
     )
 
     # =========================================================================
-    # Databricks ai_parse_document
+    # Infinity-Parser3 (OpenAI-compatible vLLM server)
     # =========================================================================
+
+    register_fn(
+        PipelineSpec(
+            pipeline_name="infinity_parser3",
+            provider_name="infinity_parser3",
+            product_type=ProductType.PARSE,
+            config={
+                "model_name": "infly/Infinity-Parser3-Preview",
+                "backend": "vllm-server",
+                "task_type": "doc2json",
+                "output_format": "json",
+                "use_cropbox": True,
+                "timeout": 180,
+            },
+        )
+    )
 
     # Infinity-Parser2-Flash (infly/Infinity-Parser2-Flash, vLLM server)
     register_fn(
@@ -3282,6 +3298,7 @@ def register_parse_pipelines(register_fn) -> None:  # type: ignore[no-untyped-de
             )
         )
 
+    # Databricks ai_parse_document
     register_fn(
         PipelineSpec(
             pipeline_name="databricks_ai_parse",

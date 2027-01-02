@@ -321,6 +321,7 @@ class LayoutDetectionModel(StrEnum):
     OVISOCR3_LAYOUT = "ovisocr3_layout"
     DATABRICKS_LAYOUT = "databricks_layout"
     INFINITY_PARSER2_LAYOUT = "infinity_parser2_layout"
+    INFINITY_PARSER3_LAYOUT = "infinity_parser3_layout"
     OI_PARSER_LAYOUT = "oi_parser_layout"
     UPSTAGE_LAYOUT = "upstage_layout"
     OPENAI_COMPATIBLE_VLM_LAYOUT = "openai_compatible_vlm_layout"
@@ -492,6 +493,9 @@ LAYOUT_MODEL_INFO: dict[LayoutDetectionModel, dict[str, str]] = {
     LayoutDetectionModel.INFINITY_PARSER2_LAYOUT: {
         "name": "Infinity-Parser2 Layout",
         "hf_url": "https://huggingface.co/collections/infly/infinity-parser2",
+    },
+    LayoutDetectionModel.INFINITY_PARSER3_LAYOUT: {
+        "name": "Infinity-Parser3 Layout",
     },
     LayoutDetectionModel.PYMUPDF4LLM_LAYOUT: {
         "name": "PyMuPDF4LLM Layout",

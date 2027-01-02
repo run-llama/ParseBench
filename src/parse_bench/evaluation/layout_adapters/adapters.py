@@ -3895,6 +3895,61 @@ class InfinityParser2LayoutAdapter(LayoutAdapter):
         )
 
 
+@register_layout_adapter("infinity_parser3", priority=91)
+class InfinityParser3LayoutAdapter(LayoutAdapter):
+    """Convert Parser3's page-pixel segments into canonical layout predictions."""
+
+    @classmethod
+    def matches(cls, inference_result: InferenceResult) -> bool:
+        config = inference_result.raw_output.get("_config")
+        return isinstance(inference_result.output, ParseOutput) and (
+            inference_result.pipeline_name == "infinity_parser3"
+            or (isinstance(config, dict) and config.get("provider") == "infinity_parser3")
+        )
+
+    def to_layout_output(
+        self,
+        inference_result: InferenceResult,
+        *,
+        page_filter: int | None = None,
+    ) -> LayoutOutput:
+        output = inference_result.output
+        if isinstance(output, LayoutOutput):
+            return filter_layout_output(output, page_filter)
+        if not isinstance(output, ParseOutput) or not output.layout_pages:
+            raise ValueError("InfinityParser3LayoutAdapter requires non-empty layout_pages")
+
+        pages = [p for p in output.layout_pages if page_filter is None or p.page_number == page_filter]
+        frame = pages[0] if pages else output.layout_pages[0]
+        predictions: list[LayoutPrediction] = []
+        for page in pages:
+            for item in page.items:
+                for seg in item.layout_segments:
+                    label = seg.label or item.type or "Text"
+                    predictions.append(
+                        LayoutPrediction(
+                            bbox=[seg.x, seg.y, seg.x + seg.w, seg.y + seg.h],
+                            r=seg.r,
+                            score=1.0 if seg.confidence is None else seg.confidence,
+                            label=label,
+                            page=page.page_number,
+                            content=_build_vendor_content(label, item.value),
+                            provider_metadata={"order_index": len(predictions)},
+                        )
+                    )
+
+        return LayoutOutput(
+            task_type="layout_detection",
+            example_id=inference_result.request.example_id,
+            pipeline_name=inference_result.pipeline_name,
+            model=LayoutDetectionModel.INFINITY_PARSER3_LAYOUT,
+            image_width=max(int(frame.width or 1), 1),
+            image_height=max(int(frame.height or 1), 1),
+            predictions=predictions,
+            layout_pages=[page.model_copy(update={"items": []}) for page in pages],
+        )
+
+
 @register_layout_adapter("liteparse", "indra", "marker", priority=90)
 class LiteParseLayoutAdapter(LayoutAdapter):
     """Extract layout predictions from LiteParse ``--extract-blocks`` output.

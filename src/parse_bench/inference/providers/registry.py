@@ -61,8 +61,18 @@ def create_provider(pipeline: PipelineSpec) -> Provider:
     :return: Concrete Provider instance
     :raises ProviderConfigError: If provider is not registered
     """
-    load_builtin_providers()
     provider_name = pipeline.provider_name
+    # Resolve exact parse module names without importing unrelated providers or SDKs.
+    # Aliases and providers in other packages still use full discovery.
+    if provider_name not in _PROVIDER_REGISTRY:
+        from parse_bench.inference.providers.parse import load_provider
+
+        try:
+            load_provider(provider_name)
+        except ImportError as exc:
+            raise ProviderConfigError(f"Cannot load provider '{provider_name}': {exc}") from exc
+    if provider_name not in _PROVIDER_REGISTRY:
+        load_builtin_providers()
     provider_cls = _PROVIDER_REGISTRY.get(provider_name)
     if provider_cls is None:
         raise ProviderConfigError(f"No provider registered for '{provider_name}'")
