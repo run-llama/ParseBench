@@ -475,6 +475,7 @@ These run entirely locally and do not require API keys.
 | `liteparse_text` | LiteParse plain text (no OCR) | same as above |
 | `pymupdf_markdown` (v2), `pymupdf4llm_markdown` (v1) | PyMuPDF Markdown with native HTML tables and RapidOCR at 150 DPI | Python 3.12, `pymupdf==2.2`, and `rapidocr==3.10.0` |
 | `warp_ingest` | Warp-Ingest local parser | `warp-ingest[ocr]>=2.0.1` installed |
+| `binnocr` | [BiNN-OCR](https://github.com/prateekstark/BiNN-OCR), CPU pipeline of geometric rules and four 1-bit networks (5 MB); charts are read by rules from the vector drawing | a running `binnocr-server` (`BINNOCR_URL`, default `http://127.0.0.1:8080`) |
 | `tesseract_eng` | Tesseract OCR (English) | `tesseract` installed |
 | `tesseract_fast` | Tesseract OCR (fast) | `tesseract` installed |
 | `tesseract_high_quality` | Tesseract OCR (high quality) | `tesseract` installed |

@@ -48,6 +48,7 @@ Claude Haiku 5.5,Vision Models,71.81,89.50,87.46,83.59,12.17,74.71,83.42,0.155,y
 MiniCPM-OCR-1.0,Open Weight,71.39,74.50,77.87,80.85,40.26,80.92,73.93,,yes
 Extend (Parse),Document Parsers,71.20,80.08,78.79,88.97,2.61,87.07,89.67,2.501,yes
 GPT-5.6 luna (low),Vision Models,70.84,81.07,88.48,76.79,40.78,56.13,81.78,0.296,yes
+BiNN-OCR,Open Weight,70.73,64.11,83.98,66.45,63.54,72.80,73.48,,yes
 Mistral OCR 4.1,Document Parsers,69.52,85.15,81.93,81.79,1.22,84.43,82.62,0.400,yes
 surya-ocr-2,Open Weight,69.36,85.02,86.34,72.50,20.67,70.25,81.39,,yes
 HunyuanOCR,Open Weight,68.49,62.97,80.44,60.70,58.76,73.37,74.70,,yes

@@ -11,6 +11,7 @@ _PROVIDER_MODULES = [
     "anthropic",
     "anyformat",
     "azure_document_intelligence",
+    "binnocr",
     "chandra2",
     "chunkr",
     "cohere_parse",

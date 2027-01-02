@@ -569,6 +569,16 @@ def register_parse_pipelines(register_fn) -> None:  # type: ignore[no-untyped-de
         )
     )
 
+    # BiNN-OCR: a CPU pipeline of rules and three 1-bit networks (4 MB); needs a running `binnocr-server`.
+    register_fn(
+        PipelineSpec(
+            pipeline_name="binnocr",
+            provider_name="binnocr",
+            product_type=ProductType.PARSE,
+            config={"output_format": "markdown"},
+        )
+    )
+
     # Marker run locally on CPU ("fast" is Marker's CPU mode); `datalab_*` are Datalab's hosted API.
     register_fn(
         PipelineSpec(
