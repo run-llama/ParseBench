@@ -29,6 +29,7 @@ from parse_bench.evaluation.metrics.parse.table_parsing import (
 from parse_bench.evaluation.metrics.parse.table_title_stripping import (
     HeaderHints,
     HeaderInfo,
+    _remove_rows,
     extract_header_info,
     strip_title_rows,
 )
@@ -979,10 +980,81 @@ def _resolve_header_row_values(
 # ===========================================================================
 
 
+def _row_nonempty_texts(table: TableData, row: int) -> set[str]:
+    """Return distinct non-empty cell texts in a row of ``table``."""
+    return {str(table.data[row, c]).strip() for c in range(table.data.shape[1]) if str(table.data[row, c]).strip()}
+
+
+def _drop_top_pred_banner_row(
+    pred_table: TableData,
+    pred_hints: HeaderHints,
+) -> tuple[TableData, HeaderHints] | None:
+    """Strip a split multi-column top banner row from the predicted header block.
+
+    ``detect_th_title_rows`` only recognizes a spanning title row when every
+    non-empty cell in it has the same text.  When a parser emits a banner as
+    several ``<th>`` cells (e.g. ``Weekdays`` + ``to Downtown``), the banner
+    stays in ``col_header_rows`` and prefixes every flattened column key,
+    making column matching impossible.  Returns the trimmed table plus
+    remapped hints, or ``None`` when there is no such banner row to drop.
+    """
+    col_rows = set(pred_hints.col_header_rows)
+    if len(col_rows) < 2 or min(col_rows) != 0:
+        return None
+    banner_texts = _row_nonempty_texts(normalize_table(pred_table), 0)
+    if len(banner_texts) < 2:
+        return None
+
+    trimmed, old_to_new = _remove_rows(pred_table, frozenset({0}))
+    new_col_rows = frozenset(old_to_new[r] for r in col_rows if r in old_to_new)
+    if not new_col_rows:
+        return None
+    new_th_rows = frozenset(old_to_new[r] for r in pred_hints.th_title_rows if r in old_to_new)
+    new_hints = HeaderHints(
+        col_header_rows=new_col_rows,
+        th_title_rows=new_th_rows,
+        stripped_titles=frozenset(pred_hints.stripped_titles) | banner_texts,
+    )
+    return trimmed, new_hints
+
+
 class TableRecordMatchMetric:
     """Compute table_record_match: semantic equivalence of HTML tables as record collections."""
 
     def _score_table_pair(
+        self,
+        gt_table: TableData,
+        pred_table: TableData,
+        table_index: int,
+        *,
+        gt_hints: HeaderHints,
+        pred_hints: HeaderHints,
+    ) -> tuple[float, dict[str, Any]]:
+        """Score a GT/pred table pair with a guarded split-banner fallback.
+
+        The fallback runs only when baseline column matching finds zero matches;
+        its result replaces the baseline only when it strictly improves TRM.
+        """
+        score, detail = self._score_table_pair_once(
+            gt_table, pred_table, table_index, gt_hints=gt_hints, pred_hints=pred_hints
+        )
+        if score > 0.0 or detail.get("reason") != "no column matches":
+            return score, detail
+
+        trimmed = _drop_top_pred_banner_row(pred_table, pred_hints)
+        if trimmed is None:
+            return score, detail
+
+        trial_pred, trial_hints = trimmed
+        trial_score, trial_detail = self._score_table_pair_once(
+            gt_table, trial_pred, table_index, gt_hints=gt_hints, pred_hints=trial_hints
+        )
+        if trial_score > score:
+            trial_detail["split_banner_row_stripped"] = True
+            return trial_score, trial_detail
+        return score, detail
+
+    def _score_table_pair_once(
         self,
         gt_table: TableData,
         pred_table: TableData,

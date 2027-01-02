@@ -223,10 +223,22 @@ class TextOrderRule(ParseTestRule):
     # the word/sentence bag rules already treat markup.
     _HTML_TAG_PATTERN = re.compile(r"</?[^>]+>")
 
+    # Periods after single-letter initials are typographic variants (e.g.
+    # "J. F. Walker" vs "J F Walker").  Normalizing them symmetrically on the
+    # anchor and the content keeps identical reading order from hitting a
+    # fuzzy-match cliff, while the diff budget stays anchored to the original
+    # anchor length so shortening the anchor cannot tighten the budget.
+    _INITIAL_PERIOD_PATTERN = re.compile(r"(?<!\S)([A-Za-z])\.(?=\s|$|[A-Za-z]\.)")
+
     @classmethod
     def _strip_html(cls, text: str) -> str:
         """Replace residual HTML tags with a space and collapse the runs."""
         return re.sub(r" +", " ", cls._HTML_TAG_PATTERN.sub(" ", text)).strip()
+
+    @classmethod
+    def _normalize_initials(cls, text: str) -> str:
+        """Drop periods after single-letter initials."""
+        return cls._INITIAL_PERIOD_PATTERN.sub(r"\1", text)
 
     def __init__(self, rule_data: ParseOrderRule | dict):
         super().__init__(rule_data)
@@ -262,6 +274,15 @@ class TextOrderRule(ParseTestRule):
         if self.max_diffs > len(self.before) // 2 or self.max_diffs > len(self.after) // 2:
             raise ValueError("Max diffs is too large for this test, greater than 50% of the search string")
 
+        # Diff budgets are derived from the pre-initial-normalization anchor
+        # lengths and kept per anchor, so dropping a period cannot move an
+        # anchor across the len // 20 boundary or leak budget between anchors.
+        self.before_max_dist = min(max(len(self.before) // 20, self.max_diffs), 15)
+        self.after_max_dist = min(max(len(self.after) // 20, self.max_diffs), 15)
+
+        self.before = self._normalize_initials(self.before)
+        self.after = self._normalize_initials(self.after)
+
     def run(self, md_content: str, normalized_content: str | None = None) -> tuple[bool, str]:
         """Check if 'before' text appears before 'after' text.
 
@@ -281,6 +302,7 @@ class TextOrderRule(ParseTestRule):
         normalized_content = re.sub(r" +", " ", SentenceBagRule._MULTI_DOT_PATTERN.sub(" ", normalized_content))
         if not self.keep_formatting:
             normalized_content = self._strip_html(normalized_content)
+        normalized_content = self._normalize_initials(normalized_content)
 
         # OPTIMIZATION: Try exact match first (O(n) vs O(n*m) for fuzzy)
         # This provides ~10-100x speedup for rules that match exactly
@@ -297,8 +319,8 @@ class TextOrderRule(ParseTestRule):
         # here as the annotation fail quite a lot on typo / unicode chars
         # Cap at 30 to avoid combinatorial explosion in fuzzysearch for long strings
         # (e.g. 7k pattern on 30k text with max_l_dist=350 is ~73B operations)
-        before_max_dist = min(max(len(self.before) // 20, self.max_diffs), 15)
-        after_max_dist = min(max(len(self.after) // 20, self.max_diffs), 15)
+        before_max_dist = self.before_max_dist
+        after_max_dist = self.after_max_dist
 
         # Only do expensive fuzzy search if exact match failed
         if before_pos == -1:
