@@ -8,6 +8,9 @@ from parse_bench.evaluation.metrics.qa.answer_comparison import AnswerComparison
 @pytest.mark.parametrize(
     ("predicted", "expected", "score"),
     [
+        ("−3.5", "-3.5", 1.0),
+        ("−3.5", "3.5", 0.0),
+        ("1e−3", "0.001", 1.0),
         (".25", "0.25", 1.0),
         ("0.25", ".25", 1.0),
         (".25", "25", 0.0),
